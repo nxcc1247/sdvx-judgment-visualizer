@@ -9,6 +9,12 @@ using System.Windows.Forms;
 namespace VoltexScope {
     internal class Studio : Form {
         readonly Highway highway=new Highway();
+        readonly TableLayoutPanel root=new TableLayoutPanel();
+        readonly SongBrowser browser;
+        readonly SongAudio music=new SongAudio();
+        bool musicPlaying;
+        string songTitle;
+        double Duration {get{return Math.Max(chart.Duration,music.Length);}}
         readonly Label title=new Label(), source=new Label(), detail=new Label(), network=new Label(), recent=new Label();
         readonly TrackBar seek=new TrackBar();
         readonly TrackBar scrollSpeed=new TrackBar();
@@ -41,7 +47,7 @@ namespace VoltexScope {
             StartPosition=FormStartPosition.CenterScreen;MinimumSize=new Size(700,575);
             var area=Screen.FromPoint(Cursor.Position).WorkingArea;
             ClientSize=new Size(Math.Min(800,area.Width-36),Math.Min(895,area.Height-72));
-            var root=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(16),ColumnCount=1,RowCount=4};
+            root.Dock=DockStyle.Fill;root.Padding=new Padding(16);root.ColumnCount=1;root.RowCount=4;
             root.RowStyles.Add(new RowStyle(SizeType.Absolute,62));root.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute,52));root.RowStyles.Add(new RowStyle(SizeType.Absolute,30));Controls.Add(root);
             var header=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Margin=Padding.Empty};
@@ -53,7 +59,7 @@ namespace VoltexScope {
             LabelStyle(title,16,Palette.Text);LabelStyle(source,9,Palette.Muted);
             title.Text="SDVX 判定工作台";titles.Controls.Add(title,0,0);titles.Controls.Add(source,0,1);
             header.Controls.Add(titles,0,0);
-            header.Controls.Add(Btn("打开谱面 / CSV",delegate{OpenFile();}),1,0);
+            header.Controls.Add(Btn("本地选曲",delegate{OpenLibrary();}),1,0);
             header.Controls.Add(Btn("演示",delegate{SetChart(Chart.Demo(),"演示回放",true);}),2,0);
             root.Controls.Add(header,0,0);
             var content=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,Margin=Padding.Empty};
@@ -94,11 +100,12 @@ namespace VoltexScope {
             StyleButton(save,"保存本次估算记录…",delegate{Save();});Add(controls,save,34);
             var transport=Pair(88);StyleButton(play,"暂停",delegate{TogglePlay();});
             seek.Dock=DockStyle.Fill;seek.Maximum=10000;seek.TickStyle=TickStyle.None;seek.BackColor=Palette.Bg;
-            seek.ValueChanged+=delegate{if(!adjusting && input.Length==0)Seek(chart.Duration*seek.Value/10000.0);};
+            seek.ValueChanged+=delegate{if(!adjusting && input.Length==0)Seek(Duration*seek.Value/10000.0);};
             transport.Controls.Add(play,0,0);transport.Controls.Add(seek,1,0);root.Controls.Add(transport,0,2);
             LabelStyle(detail,9,Palette.Muted);root.Controls.Add(detail,0,3);
-            FormClosing+=delegate{timer.Stop();if(reader!=null)reader.Dispose();CloseHud();};
-            Shown+=delegate{SetChart(chart,mode,true);if(file!=null)LoadPath(file);};
+            browser=new SongBrowser(PickSong,CloseLibrary,OpenFile){Visible=false};Controls.Add(browser);
+            FormClosing+=delegate{timer.Stop();if(reader!=null)reader.Dispose();music.Dispose();CloseHud();};
+            Shown+=delegate{SetChart(chart,mode,false);if(file!=null)LoadPath(file);else OpenLibrary();};
             timer.Interval=16;timer.Tick+=delegate{UpdateView();};timer.Start();
         }
         static TableLayoutPanel Pair(int first){
@@ -130,21 +137,59 @@ namespace VoltexScope {
                 if(dialog.ShowDialog(this)==DialogResult.OK)LoadPath(dialog.FileName);
             }
         }
+        void OpenLibrary(){
+            if(input.Length>0)StopInput("采集已结束，可返回工作台回放或保存。");
+            else if(running)TogglePlay();
+            root.Visible=false;browser.EnterLibrary();
+        }
+        void CloseLibrary(){browser.LeaveLibrary();root.Visible=true;}
+        void PickSong(Song song,SongChart selection,bool controller){
+            try{
+                var next=Readers.Load(selection.Path);
+                SetChart(next,"谱面预览",false);
+                songTitle=song.Title+"  ·  "+selection;
+                string audioIssue="";
+                try{music.Open(selection.Audio);}catch(Exception e){audioIssue=e.Message;}
+                CloseLibrary();
+                if(controller)BeginInput(false);else TogglePlay();
+                if(audioIssue.Length>0)message=audioIssue;
+                UpdateView();
+            }catch(Exception e){MessageBox.Show(this,e.Message,"载入曲目失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+        }
         void LoadPath(string file){
-            try{var c=Readers.Load(file);SetChart(c,c.Estimated?"估算回放":c.Replay?"判定记录":"谱面预览",false);}
+            try{var c=Readers.Load(file);CloseLibrary();SetChart(c,c.Estimated?"估算回放":c.Replay?"判定记录":"谱面预览",false);}
             catch(Exception e){MessageBox.Show(this,e.Message,"打开失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
         }
         void SetChart(Chart value,string name,bool autoPlay){
-            StopInput("");chart=value;mode=name;baseTime=0;running=autoPlay;origin=Stopwatch.GetTimestamp();
+            StopInput("");music.Dispose();musicPlaying=false;songTitle=null;chart=value;mode=name;baseTime=0;running=autoPlay;origin=Stopwatch.GetTimestamp();
             message=value.Replay?"空心为谱面位置，蓝色为打早，橙色为打晚。":"打开悬浮窗可预览谱面。连接或试打后，用第一组 BT / FX 按键对时。";
             UpdateView();
         }
-        double At(long stamp){return baseTime+(running?(stamp-origin)/Hz:0);}
-        void Seek(double t){baseTime=t;origin=Stopwatch.GetTimestamp();}
+        double At(long stamp){return Math.Max(0,baseTime+(running?(stamp-origin)/Hz:0));}
+        void StopMusic(){
+            if(!musicPlaying)return;
+            musicPlaying=false;
+            try{music.Pause();}catch(IOException e){message=e.Message;}
+        }
+        void Seek(double t){
+            StopMusic();
+            if(running && music.IsOpen && input!="SpiceAPI" && t<music.Length){
+                try{music.Play(t);musicPlaying=true;}catch(IOException e){message=e.Message;}
+            }
+            baseTime=t;origin=Stopwatch.GetTimestamp();
+        }
+        void ReadMusicClock(){
+            if(!musicPlaying)return;
+            try{
+                double position=music.Position;
+                baseTime=position;origin=Stopwatch.GetTimestamp();
+                if(position>=music.Length-.025)musicPlaying=false;
+            }catch(IOException e){StopMusic();message=e.Message;}
+        }
         void TogglePlay(){
             if(input.Length>0){StopInput("采集结束，可回放或保存已记录打击。");return;}
-            if(running){baseTime=At(Stopwatch.GetTimestamp());running=false;}
-            else{if(baseTime>=chart.Duration-.001)baseTime=0;origin=Stopwatch.GetTimestamp();running=true;}
+            if(running){ReadMusicClock();baseTime=At(Stopwatch.GetTimestamp());running=false;StopMusic();}
+            else{running=true;Seek(baseTime>=Duration-.001?0:baseTime);}
         }
         void BeginInput(bool external){
             if(!external){
@@ -160,14 +205,16 @@ namespace VoltexScope {
             armed=true;running=false;baseTime=anchor.Time;mask=0;liveKnobs=new Knobs();
             message=anchor.Lane>=6?"首次转动对时 · "+Chart.Lanes[anchor.Lane]:
                 "首组按键对时 · "+string.Join(" + ",AnchorGroup().Select(n=>Chart.Lanes[n.Lane]));
+            if(!external && music.IsOpen){baseTime=0;message="正在连接手台，连接后从曲首开始。";}
             reader=external?(IInputReader)new SpiceReader((int)port.Value,password.Text):new ControllerReader(bindings);
             reader.Start();
             highway.Focus();
         }
         void StopInput(string text){
+            StopMusic();
             if(input.Length>0){
-                baseTime=Math.Min(chart.Duration,At(Stopwatch.GetTimestamp()));
-                if(running)chart.RecordKnobs(baseTime,new Knobs());
+                baseTime=Math.Min(Duration,At(Stopwatch.GetTimestamp()));
+                if(running)RecordInputKnobs(baseTime,new Knobs());
                 running=false;mode="估算回放";
             }
             if(reader!=null){reader.Dispose();reader=null;}
@@ -199,7 +246,11 @@ namespace VoltexScope {
             if(armed && anchor.Lane>=6 && (anchor.Lane==6?knobs.Left:knobs.Right).Direction!=0){
                 StartClock(stamp);message="已按旋钮起点对时。";
             }
-            if(running && input.Length>0)chart.RecordKnobs(Math.Min(chart.Duration,At(stamp)),knobs);
+            if(running && input.Length>0)RecordInputKnobs(Math.Min(Duration,At(stamp)),knobs);
+        }
+        void RecordInputKnobs(double time,Knobs knobs){
+            if(chart.KnobTrace.Count>0)time=Math.Max(time,chart.KnobTrace[chart.KnobTrace.Count-1].Time);
+            chart.RecordKnobs(time,knobs);
         }
         void LoadBindings(){
             bindings=null;
@@ -228,20 +279,24 @@ namespace VoltexScope {
         }
         void UpdateView(){
             timer.Interval=running || input.Length>0?16:80;
+            ReadMusicClock();
             if(reader!=null){
                 foreach(var s in reader.Drain()){
                     if(s.Mask<0){
                         if(!armed){StopInput("连接中断，已保留此前的记录。");break;}
                         mask=0;liveKnobs=new Knobs();continue;
                     }
+                    if(armed && input=="控制器" && music.IsOpen && s.Baseline){
+                        armed=false;running=true;message="跟随音乐试打 · 显示按键相对谱面的估算偏差。";Seek(0);
+                    }
                     SetKnobs(s.Knobs,s.Stamp);
                     InputSample(s.Mask,s.Stamp,s.Baseline);
                 }
             }
             double now=At(Stopwatch.GetTimestamp());
-            if(now>=chart.Duration && mode=="演示回放" && running){Seek(0);now=0;}
-            if(now>=chart.Duration){if(input.Length>0)StopInput("采集结束，可保存本次估算记录。");
-                running=false;now=baseTime=chart.Duration;}
+            if(now>=Duration && mode=="演示回放" && running){Seek(0);now=0;}
+            if(now>=Duration){if(input.Length>0)StopInput("采集结束，可保存本次估算记录。");
+                running=false;StopMusic();now=baseTime=Duration;}
             var frame=new Frame{Time=now,ScrollSpeed=scrollSpeed.Value*.25f,Source=armed?mode+" · 等待对时":mode,
                 Knobs=input.Length>0?liveKnobs:chart.KnobsAt(now),Mask=mask,Corner=corner.SelectedIndex,Monitor=monitor.SelectedIndex};
             var visible=chart.Visible(now-Math.Max(1.5,frame.Behind),now+Math.Max(.15,frame.Ahead)).Take(4096).ToList();
@@ -249,14 +304,14 @@ namespace VoltexScope {
                 .OrderByDescending(n=>n.Hit).Take(3).ToArray();
             frame.Notes=visible;frame.Latest=hits.Length==0?"":Description(hits[0]);
             highway.Current=frame;highway.Invalidate();
-            source.Text=chart.Title+"   /   "+mode+"   /   "+Chart.Clock(chart.Duration);
+            source.Text=(songTitle??chart.Title)+"   /   "+mode+"   /   "+Chart.Clock(Duration);
             detail.Text=message; recent.Text=hits.Length==0?"—":string.Join(Environment.NewLine,hits.Select(Description));
             network.Text=reader==null?"仅连接本机 · 读取按键和旋钮":reader.Status;
             connect.Text=input=="SpiceAPI"?"断开 spice2x":"连接 spice2x";practice.Text=input=="控制器"?"结束试打":"控制器试打";
             connect.Enabled=input!="控制器";practice.Enabled=input!="SpiceAPI";port.Enabled=password.Enabled=input.Length==0;
             play.Text=input.Length>0?"结束采集":running?"暂停":"播放";
             save.Enabled=input.Length==0 && chart.Estimated;seek.Enabled=input.Length==0;
-            if(!seek.Capture){adjusting=true;seek.Value=Math.Max(0,Math.Min(10000,(int)(10000*now/chart.Duration)));adjusting=false;}
+            if(!seek.Capture){adjusting=true;seek.Value=Math.Max(0,Math.Min(10000,(int)(10000*now/Duration)));adjusting=false;}
             if(hud!=null && hud.HasExited)CloseHud();
             if(channel!=null)channel.Write(frame);
         }

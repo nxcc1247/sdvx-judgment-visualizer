@@ -1,4 +1,4 @@
-param([int]$StudioId, [string]$PreviewPng, [switch]$TestController)
+param([int]$StudioId, [string]$PreviewPng, [switch]$TestController, [switch]$TestLibrary)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Drawing
 Add-Type @'
@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 public static class VoltexWindowTest {
     public struct Rect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h,int m,IntPtr w,IntPtr l);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode,EntryPoint="SendMessageW")] public static extern IntPtr SetText(IntPtr h,int m,IntPtr w,string value);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,int m,IntPtr w,IntPtr l);
     [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h,int i);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(IntPtr c,string t);
@@ -36,6 +37,42 @@ function Snapshot([intptr]$handle,[string]$path) {
     try {$bmp.Save($path,[Drawing.Imaging.ImageFormat]::Png)}finally{$bmp.Dispose()}
 }
 try {
+    if($TestLibrary){
+        for($i=0;$i -lt 60 -and !(FindControl 'ALBIDA Powerless Mix');$i++){Start-Sleep -Milliseconds 100}
+        if(!(FindControl 'ALBIDA Powerless Mix')){throw 'Expected installed ALBIDA chart in the song library'}
+        $controls=$form.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
+        $edit=$controls | Where-Object {$_.Current.ClassName -like '*WindowsForms10.EDIT*'} | Select-Object -First 1
+        $null=[VoltexWindowTest]::SetText([intptr]$edit.Current.NativeWindowHandle,12,[intptr]::Zero,'Powerless 0001')
+        Start-Sleep -Milliseconds 180
+        $names=$form.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)|ForEach-Object {$_.Current.Name}
+        if(!($names -match '^1 / \d+ 首$')){throw 'Multiword music search failed'}
+        $cat=FindControl '全部难度'
+        $null=[VoltexWindowTest]::SendMessage([intptr]$cat.Current.NativeWindowHandle,0x100,[intptr]40,[intptr]1)
+        $null=[VoltexWindowTest]::SendMessage([intptr]$cat.Current.NativeWindowHandle,0x101,[intptr]40,[intptr]1)
+        Start-Sleep -Milliseconds 120
+        if(!(FindControl 'NOV  5') -or (FindControl 'EXH  13')){throw 'Difficulty filter failed'}
+        $grade=FindControl '全部等级'
+        $gradeHandle=[intptr]$grade.Current.NativeWindowHandle
+        for($i=1;$i -le 5;$i++){
+            $null=[VoltexWindowTest]::SendMessage($gradeHandle,0x100,[intptr]40,[intptr]1)
+            $null=[VoltexWindowTest]::SendMessage($gradeHandle,0x101,[intptr]40,[intptr]1)
+            if($i -eq 1 -and !(FindControl '没有匹配的曲目，试试其他关键词或难度。')){throw 'Empty filtered result failed'}
+        }
+        if(!(FindControl 'NOV  5')){throw 'Matched level and difficulty expected'}
+        Press '播放谱面';Start-Sleep -Milliseconds 700
+        if(!(FindControl '暂停') -or (FindControl '本地曲库')){throw 'Song did not open in workbench'}
+        Press '暂停';Start-Sleep -Milliseconds 120
+        if(!(FindControl '播放')){throw 'Song pause failed'}
+        Press '本地选曲';Start-Sleep -Milliseconds 400
+        if($TestController){
+            Press '手台试打';Start-Sleep -Milliseconds 800
+            $names=$form.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)|ForEach-Object {$_.Current.Name}
+            if(!($names -match '跟随音乐试打') -or !($names -match '已连接')){throw 'Controller-backed music practice failed'}
+            Press '结束试打';Start-Sleep -Milliseconds 150
+            Press '本地选曲';Start-Sleep -Milliseconds 150
+        }
+    }
+    if(FindControl '返回工作台'){Press '返回工作台'}
     Press '演示';Start-Sleep -Milliseconds 1680;Press '暂停';Start-Sleep -Milliseconds 130
     if(!(FindControl '播放')){throw 'Pause did not activate'}
     $caption=FindControl '谱面流速   1.00×'

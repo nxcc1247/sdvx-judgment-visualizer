@@ -1,0 +1,98 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Xml;
+
+namespace VoltexScope {
+    internal sealed class SongChart {
+        public string Kind, Path, Jacket, Audio, Preview;
+        public decimal Level;
+        public override string ToString(){return Kind+"  "+(Level>0?Level.ToString("0.#",CultureInfo.InvariantCulture):"—");}
+        public bool Matches(string kind,int level){return (kind==null || Kind==kind) && (level==0 || (int)Level==level);}
+    }
+    internal sealed class Song {
+        public int Id;
+        public string Title,Artist,Bpm,SearchKey;
+        public readonly List<SongChart> Charts=new List<SongChart>();
+        public override string ToString(){return Title;}
+    }
+    internal static class Library {
+        static readonly string[] Codes={"1n","2a","3e","4i","5m","6u"};
+        static readonly string[] Nodes={"novice","advanced","exhaust","infinite","maximum","ultimate"};
+        static readonly string[] Labels={"NOV","ADV","EXH","INF","MXM","ULT"};
+        static readonly string[] Specials={"INF","INF","INF","GRV","HVN","VVD","XCD","NBL"};
+        static readonly string Settings=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"VoltexStudio","library.txt");
+        public static string DefaultRoot(){
+            string saved=null;
+            try{if(File.Exists(Settings))saved=File.ReadAllText(Settings);}catch(IOException){}
+            return new[]{saved,Environment.GetEnvironmentVariable("SDVX_CONTENTS"),AppDomain.CurrentDomain.BaseDirectory,@"D:\sdvx\LAZY_KFC\contents"}.FirstOrDefault(IsRoot);
+        }
+        public static bool IsRoot(string dir){return !string.IsNullOrEmpty(dir) && Directory.Exists(Path.Combine(dir,"data","music"));}
+        public static void Remember(string dir){Directory.CreateDirectory(Path.GetDirectoryName(Settings));File.WriteAllText(Settings,dir);}
+        public static string SearchText(string s){return (s??"").Normalize(NormalizationForm.FormKC).ToUpperInvariant();}
+        static string Value(XmlNode node,string path){var x=node==null?null:node.SelectSingleNode(path);return x==null?"":x.InnerText.Trim();}
+        static int Number(string value){int n;return int.TryParse(value,out n)?n:0;}
+        static void ReadDatabase(string file,Dictionary<int,XmlNode> metadata){
+            if(!File.Exists(file))return;
+            var doc=new XmlDocument{XmlResolver=null};
+            using(var r=XmlReader.Create(file,new XmlReaderSettings{XmlResolver=null,DtdProcessing=DtdProcessing.Prohibit}))doc.Load(r);
+            foreach(XmlElement song in doc.SelectNodes("/mdb/music"))metadata[Number(song.GetAttribute("id"))]=song;
+        }
+        static string Asset(Dictionary<string,string> files, params string[] candidates){
+            foreach(var name in candidates){string p;if(files.TryGetValue(name,out p))return p;}return null;
+        }
+        static string Music(Dictionary<string,string> files,params string[] stems){
+            return Asset(files,stems.SelectMany(s=>new[]{s+".s3v",s+".2dx",s+".wav",s+".mp3"}).ToArray());
+        }
+        public static List<Song> Read(string root){
+            if(!IsRoot(root))throw new DirectoryNotFoundException("请选择包含 data/music 的游戏 contents 目录。");
+            var layers=new List<string>{Path.Combine(root,"data")};
+            string mods=Path.Combine(root,"data_mods");
+            if(Directory.Exists(mods))layers.AddRange(Directory.GetDirectories(mods).Where(p=>!Path.GetFileName(p).StartsWith("_")).OrderBy(p=>p,StringComparer.OrdinalIgnoreCase));
+            var metadata=new Dictionary<int,XmlNode>();
+            var folders=new Dictionary<int,List<string>>();
+            foreach(var layer in layers){
+                ReadDatabase(Path.Combine(layer,"others","music_db.xml"),metadata);
+                ReadDatabase(Path.Combine(layer,"others","music_db.merged.xml"),metadata);
+                var music=Path.Combine(layer,"music");if(!Directory.Exists(music))continue;
+                foreach(string path in Directory.EnumerateDirectories(music)){
+                    int id;if(!int.TryParse(Path.GetFileName(path).Split('_')[0],out id))continue;
+                    List<string> group;if(!folders.TryGetValue(id,out group))folders[id]=group=new List<string>();
+                    group.Add(path);
+                }
+            }
+            bool tenths=metadata.Values.Any(n=>Number(Value(n,"difficulty/exhaust/difnum"))>20);
+            var songs=new List<Song>();
+            foreach(var group in folders.OrderBy(p=>p.Key)){
+                var files=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+                foreach(var folder in group.Value)foreach(var f in Directory.EnumerateFiles(folder))files[Path.GetFileName(f)]=f;
+                XmlNode meta;metadata.TryGetValue(group.Key,out meta);
+                string stem=Path.GetFileName(group.Value.Last()),idText=stem.Split('_')[0];
+                var song=new Song{Id=group.Key,Title=Value(meta,"info/title_name"),Artist=Value(meta,"info/artist_name")};
+                if(song.Title.Length==0)song.Title=stem;
+                int min=Number(Value(meta,"info/bpm_min")),max=Number(Value(meta,"info/bpm_max"));
+                if(max>0)song.Bpm=(min>0 && min!=max?(min/100m).ToString("0.##")+"–":"")+(max/100m).ToString("0.##");
+                song.SearchKey=SearchText(string.Join(" ",song.Title,song.Artist,stem,Value(meta,"info/title_yomigana"),Value(meta,"info/artist_yomigana")));
+                for(int i=0;i<Codes.Length;i++){
+                    var suffix="_"+Codes[i]+".vox";
+                    string vox=Asset(files,stem+suffix)??files.Values.FirstOrDefault(f=>f.EndsWith(suffix,StringComparison.OrdinalIgnoreCase));
+                    if(vox==null)continue;
+                    string chartStem=Path.GetFileNameWithoutExtension(vox),baseStem=chartStem.Substring(0,chartStem.Length-3);
+                    int ver=Number(Value(meta,"info/inf_ver"));
+                    string jk="jk_"+idText+"_";
+                    string jacket=Asset(files,jk+(i+1)+".png",jk+(i+1)+"_b.png",jk+(i+1)+"_s.png",
+                        jk+"1.png",jk+"1_b.png",jk+"1_s.png")??files.Values.FirstOrDefault(f=>Path.GetExtension(f).Equals(".png",StringComparison.OrdinalIgnoreCase));
+                    song.Charts.Add(new SongChart{Kind=i==3 && ver>=0 && ver<Specials.Length?Specials[ver]:Labels[i],
+                        Level=Number(Value(meta,"difficulty/"+Nodes[i]+"/difnum"))/(tenths?10m:1m),
+                        Path=vox,Jacket=jacket,Audio=Music(files,chartStem,baseStem),
+                        Preview=Music(files,baseStem+"_pre_"+Codes[i],chartStem+"_pre",baseStem+"_pre")});
+                }
+                if(song.Charts.Count>0)songs.Add(song);
+            }
+            return songs;
+        }
+    }
+}

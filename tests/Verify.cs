@@ -12,11 +12,30 @@ using System.Web.Script.Serialization;
 namespace VoltexScope {
     internal static class Verify {
         static void Check(bool pass,string message){if(!pass)throw new Exception(message);}
-        static void Main(string[] args){
+        [STAThread] static void Main(string[] args){
             try{Run(args);}catch(Exception e){Console.WriteLine("FAIL "+e.GetType().FullName);try{Console.WriteLine(e.Message);}catch{}
                 Console.WriteLine(new StackTrace(e,false).ToString());Environment.ExitCode=1;}
         }
         static void Run(string[] args){
+            if(args.Length>0 && args[0]=="--library"){
+                var songs=Library.Read(args[1]);var charts=songs.SelectMany(s=>s.Charts).ToArray();
+                Check(songs.Count>0 && songs.Select(s=>s.Id).Distinct().Count()==songs.Count,"song index");
+                Console.WriteLine("{0} songs, {1} charts, {2} jackets, {3} soundtracks, {4} preview clips",
+                    songs.Count,charts.Length,charts.Count(c=>c.Jacket!=null),charts.Count(c=>c.Audio!=null),charts.Count(c=>c.Preview!=null));
+                foreach(var group in charts.Where(c=>c.Audio!=null && c.Preview!=null).GroupBy(c=>Path.GetExtension(c.Audio))){
+                    var c=group.First();var song=songs.First(s=>s.Charts.Contains(c));
+                    Check(c.Level>0 && c.Jacket!=null && song.SearchKey.Contains(Library.SearchText(song.Title)),"indexed metadata");
+                    using(var a=new SongAudio()){
+                        a.Open(c.Preview);Check(a.Length>1,"preview length");a.Play(0);Thread.Sleep(400);
+                        Check(a.Position>0,"preview transport");
+                        a.Open(c.Audio);Check(a.Length>2,"full track length");a.Play(1);Thread.Sleep(400);
+                        Check(a.Position>1,"full track transport");a.Pause();double paused=a.Position;Thread.Sleep(140);
+                        Check(Math.Abs(a.Position-paused)<.03,"audio pause");a.Play(2);Thread.Sleep(300);
+                        Check(a.Position>2,"seek and resume");
+                    }
+                    Console.WriteLine("PASS "+group.Key+" preview, full track, pause and seek: "+song.Title);
+                }return;
+            }
             if(args.Length>0 && args[0]=="--controller"){
                 var binding=ControllerBindings.Load(args[1]);
                 using(var reader=new ControllerReader(binding)){
