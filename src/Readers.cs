@@ -24,13 +24,25 @@ namespace VoltexScope {
         }
         static Chart ReadCsv(string path) {
             var notes = new List<Note>();
+            var knobs = new List<KnobSample>();
             Dictionary<string,int> cols=null;
-            bool local=false;
+            bool local=false, readingKnobs=false;
             using(var reader = new TextFieldParser(path)) {
                 reader.SetDelimiters(","); reader.HasFieldsEnclosedInQuotes=true;
                 while(!reader.EndOfData) {
                     var row=reader.ReadFields();
                     if (row==null || row.Length<2) continue;
+                    if(local && row[0]=="KnobTimeSec"){
+                        if(!row.SequenceEqual(new[]{"KnobTimeSec","LeftPosition","LeftDirection","RightPosition","RightDirection"}))
+                            throw new FormatException("旋钮记录表头无效。");
+                        readingKnobs=true;continue;
+                    }
+                    if(readingKnobs){
+                        if(row.Length!=5)throw new FormatException("旋钮采样行不完整。");
+                        knobs.Add(new KnobSample{Time=Number(row[0]),State=new Knobs{
+                            Left=ReadKnob(row[1],row[2]),Right=ReadKnob(row[3],row[4])}});
+                        continue;
+                    }
                     if (cols==null) {
                         if(!row.Contains("TargetTimeSec") || !row.Contains("OffsetMs")) continue;
                         cols=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
@@ -69,7 +81,16 @@ namespace VoltexScope {
                 }
             }
             if(cols==null) throw new FormatException("找不到 sdvx_accuracy 导出的逐音符表头。");
-            return new Chart(Path.GetFileNameWithoutExtension(path),notes,true){Estimated=local};
+            var chart=new Chart(Path.GetFileNameWithoutExtension(path),notes,true){Estimated=local};
+            foreach(var k in knobs)chart.RecordKnobs(k.Time,k.State);
+            return chart;
+        }
+        static KnobState ReadKnob(string pos,string direction){
+            if(direction.Length==0 && pos.Length==0)return new KnobState();
+            return new KnobState(pos.Length==0?(float?)null:(float)Number(pos),Int(direction));
+        }
+        static string KnobFields(KnobState k){
+            return (k.Position.HasValue?k.Position.Value.ToString("R",Inv):"")+","+(k.Known?k.Direction.ToString(Inv):"");
         }
         public static void SaveEstimate(Chart chart,string path) {
             if(!chart.Estimated)throw new InvalidOperationException("请选择一段已采集的估算记录。");
@@ -82,6 +103,10 @@ namespace VoltexScope {
                             n.Hit.HasValue?n.Hit.Value.ToString("R",Inv):"",Chart.Lanes[n.Lane],
                             n.Segment?"Laser":n.Tick?"Tick":n.Chip?"Chip":"Hold",n.Grade.Replace(","," "),
                             n.Offset.HasValue?n.Offset.Value.ToString("R",Inv):"",n.X.ToString("R",Inv),n.EndX.ToString("R",Inv)}));
+                    if(chart.KnobTrace.Count>0){
+                        w.WriteLine("KnobTimeSec,LeftPosition,LeftDirection,RightPosition,RightDirection");
+                        foreach(var k in chart.KnobTrace)w.WriteLine(k.Time.ToString("R",Inv)+","+KnobFields(k.State.Left)+","+KnobFields(k.State.Right));
+                    }
                 }
                 if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
             } finally {if(File.Exists(temp))File.Delete(temp);}

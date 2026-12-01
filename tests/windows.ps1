@@ -1,4 +1,4 @@
-param([int]$StudioId, [string]$PreviewPng)
+param([int]$StudioId, [string]$PreviewPng, [switch]$TestController)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Drawing
 Add-Type @'
@@ -36,8 +36,19 @@ function Snapshot([intptr]$handle,[string]$path) {
     try {$bmp.Save($path,[Drawing.Imaging.ImageFormat]::Png)}finally{$bmp.Dispose()}
 }
 try {
-    Press '演示';Start-Sleep -Milliseconds 2100;Press '暂停';Start-Sleep -Milliseconds 130
+    Press '演示';Start-Sleep -Milliseconds 1680;Press '暂停';Start-Sleep -Milliseconds 130
     if(!(FindControl '播放')){throw 'Pause did not activate'}
+    $caption=FindControl '谱面流速   1.00×'
+    $speed=if($caption){[Windows.Automation.TreeWalker]::RawViewWalker.GetNextSibling($caption)}
+    if(!$speed){throw 'Scroll speed slider missing'}
+    $slider=[intptr]$speed.Current.NativeWindowHandle
+    $null=[VoltexWindowTest]::SendMessage($slider,0x100,[intptr]39,[intptr]1)
+    $null=[VoltexWindowTest]::SendMessage($slider,0x101,[intptr]39,[intptr]1)
+    Start-Sleep -Milliseconds 80
+    if(!(FindControl '谱面流速   1.25×') -or !(FindControl '播放')){throw 'Paused scroll adjustment failed'}
+    $null=[VoltexWindowTest]::SendMessage($slider,0x100,[intptr]37,[intptr]1)
+    $null=[VoltexWindowTest]::SendMessage($slider,0x101,[intptr]37,[intptr]1)
+    Start-Sleep -Milliseconds 100
     if($PreviewPng){Snapshot $studio.MainWindowHandle $PreviewPng}
     $prevFocus=[VoltexWindowTest]::GetForegroundWindow()
     Press '打开悬浮窗';Start-Sleep -Milliseconds 650
@@ -49,23 +60,20 @@ try {
     if([VoltexWindowTest]::SendMessage($hwnd,0x84,[intptr]::Zero,[intptr]::Zero).ToInt64() -ne -1){throw 'HUD hit test'}
     Press '关闭悬浮窗';Start-Sleep -Milliseconds 200
     if([VoltexWindowTest]::FindWindow([intptr]::Zero,'SDVX 判定悬浮窗') -ne [intptr]::Zero){throw 'HUD did not close'}
-    Press '键盘试打'; Start-Sleep -Milliseconds 100
-    $h=$studio.MainWindowHandle
-    $null=[VoltexWindowTest]::PostMessage($h,0x100,[intptr]68,[intptr]1)
-    Start-Sleep -Milliseconds 35
-    $null=[VoltexWindowTest]::PostMessage($h,0x101,[intptr]68,[intptr]1)
-    Start-Sleep -Milliseconds 235
-    $null=[VoltexWindowTest]::PostMessage($h,0x100,[intptr]74,[intptr]1)
-    Start-Sleep -Milliseconds 40
-    $null=[VoltexWindowTest]::PostMessage($h,0x101,[intptr]74,[intptr]1)
-    Start-Sleep -Milliseconds 90
-    $names=$form.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) | ForEach-Object {$_.Current.Name}
-    if(!($names -match 'BT-C\s+估算\s+[-+\d]+ ms')){throw ('Missing estimated hit. '+($names -join ' / '))}
-    Press '结束试打';Start-Sleep -Milliseconds 100
-    if(!(FindControl '保存本次估算记录…').Current.IsEnabled){throw 'Save disabled after input'}
+    if(FindControl '键盘试打'){throw 'Keyboard play is still available'}
+    if($TestController){
+        Press '控制器试打';Start-Sleep -Milliseconds 350
+        $h=$studio.MainWindowHandle
+        $null=[VoltexWindowTest]::PostMessage($h,0x100,[intptr]68,[intptr]1)
+        $null=[VoltexWindowTest]::PostMessage($h,0x101,[intptr]68,[intptr]1)
+        Start-Sleep -Milliseconds 120
+        $names=$form.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) | ForEach-Object {$_.Current.Name}
+        if(!($names -match '已连接') -or !($names -match '首组按键对时')){throw 'Controller unavailable or keyboard triggered the chart'}
+        Press '结束试打';Start-Sleep -Milliseconds 130
+    }
     Press '打开悬浮窗';Start-Sleep -Milliseconds 300
     $null=$studio.CloseMainWindow(); if(!$studio.WaitForExit(4000)){throw 'Studio did not exit'}
     Start-Sleep -Milliseconds 350
     if([VoltexWindowTest]::FindWindow([intptr]::Zero,'SDVX 判定悬浮窗') -ne [intptr]::Zero){throw 'Orphan HUD'}
-    Write-Output 'PASS: play/pause, keyboard to estimate, overlay open/close, pass-through, focus, owner exit.'
+    Write-Output 'PASS: play/pause, scroll speed, overlay open/close, pass-through, focus, owner exit.'
 }finally{if(!$studio.HasExited){$null=$studio.CloseMainWindow()};$studio.Dispose()}

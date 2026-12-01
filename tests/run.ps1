@@ -1,15 +1,15 @@
-param([string[]]$Music, [int]$SpicePort)
+param([string[]]$Music, [int]$SpicePort, [string]$ControllerFile)
 $ErrorActionPreference='Stop'
 $project=Split-Path $PSScriptRoot
 $testDir=Join-Path ([IO.Path]::GetTempPath()) ('voltex-verify-'+[guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $testDir
 try {
     $exe=Join-Path $testDir 'Verify.exe'
-    $sources=@('Model','Readers','Spice','Display') | ForEach-Object { Join-Path $project "src\$_.cs" }
+    $sources=@('Model','Readers','Spice','Display','Controller') | ForEach-Object { Join-Path $project "src\$_.cs" }
     $vb=Get-ChildItem -LiteralPath (Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\Microsoft.VisualBasic') -Filter Microsoft.VisualBasic.dll -Recurse | Select-Object -First 1 -ExpandProperty FullName
     & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /utf8output /codepage:65001 /optimize+ "/out:$exe" /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll "/r:$vb" @sources (Join-Path $PSScriptRoot 'Verify.cs')
     if($LASTEXITCODE){throw 'Test compilation failed.'}
-    if($SpicePort){& $exe --spice $SpicePort}else{& $exe $testDir @Music}
+    if($ControllerFile){& $exe --controller $ControllerFile}elseif($SpicePort){& $exe --spice $SpicePort}else{& $exe $testDir @Music}
     if($LASTEXITCODE){throw 'Verification failed.'}
 } finally {
     $absolute=[IO.Path]::GetFullPath($testDir)

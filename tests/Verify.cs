@@ -17,6 +17,20 @@ namespace VoltexScope {
                 Console.WriteLine(new StackTrace(e,false).ToString());Environment.ExitCode=1;}
         }
         static void Run(string[] args){
+            if(args.Length>0 && args[0]=="--controller"){
+                var binding=ControllerBindings.Load(args[1]);
+                using(var reader=new ControllerReader(binding)){
+                    reader.Start();
+                    for(int i=0;i<80;i++){
+                        Thread.Sleep(50);
+                        foreach(var sample in reader.Drain())if(sample.Knobs.Left.Position.HasValue && sample.Knobs.Right.Position.HasValue){
+                            Console.WriteLine(reader.Status+" · "+binding.Summary+" · "+sample.Knobs.Left.Position.Value.ToString("P1")+" / "+sample.Knobs.Right.Position.Value.ToString("P1"));
+                            return;
+                        }
+                    }
+                    throw new Exception("No physical axis report: "+reader.Status);
+                }
+            }
             if(args.Length>0 && args[0]=="--spice"){
                 using(var reader=new SpiceReader(int.Parse(args[1]),Environment.GetEnvironmentVariable("VOLTEX_TEST_PASSWORD")??"")){
                     reader.Start();bool ok=false;
@@ -26,6 +40,7 @@ namespace VoltexScope {
                 }return;
             }
             string dir=args[0],p=Path.Combine(dir,"tempo.vox");
+            CheckControllerMapping(dir);
             File.WriteAllText(p,"#FORMAT VERSION\n12\n#END\n#BEAT INFO\n001,01,00 4 4\n002,01,00 3 4\n#END\n#BPM INFO\n001,01,00 120 4\n002,01,00 60 4\n#END\n#TRACK3\n001,02,00 0 0\n002,01,00 48 0\n003,01,00 0 0\n#END\n#TRACK1\n001,01,00 0.0 1\n001,02,00 1.0 2\n#END\n");
             var chart=Readers.Load(p);var keys=chart.Notes.Where(n=>n.Lane==0).ToList();
             Check(keys.Count==3 && keys[0].Time==.5 && keys[1].End==3 && keys[2].Time==5,"VOX clock / meter / hold");
@@ -38,17 +53,23 @@ namespace VoltexScope {
             Check(chart.Match(0,.475)!=null && Math.Abs(keys[0].Offset.Value+25)<.0001,"signed timing");
             Check(chart.Match(0,.49)==null && chart.Match(1,5)==null && chart.Match(0,2)==null,"no duplicate / cross-lane / hold matches");
             var estimate=chart.CopyForInput();estimate.Match(0,5.03);
+            var turn=new Knobs{Left=new KnobState(.98f,1),Right=new KnobState(null,-1)};
+            estimate.RecordKnobs(.8,turn);estimate.RecordKnobs(1.4,new Knobs());
             string csv=Path.Combine(dir,"estimate.csv");Readers.SaveEstimate(estimate,csv);Readers.SaveEstimate(estimate,csv);
             var back=Readers.Load(csv);Check(back.Estimated && back.Replay && back.Notes.Count==4 &&
                 Math.Abs(back.Notes.Single(n=>n.Offset.HasValue).Offset.Value-30)<.0001,"estimate round trip");
+            Check(back.KnobsAt(1).Same(turn) && !back.KnobsAt(.1).Left.Known && !back.KnobsAt(2).Right.Known,"knob trace seek");
+            var motion=new KnobMotion();long t=Stopwatch.Frequency;
+            Check(motion.Read(.98f,0,false,t).Direction==0 && motion.Read(.02f,0,false,t+1).Direction==1 &&
+                motion.Read(.98f,0,false,t+2).Direction==-1 && motion.Read(.98f,0,false,t*2).Direction==0,"knob wrap and rest");
             File.WriteAllText(csv,"Summary,Total,4\nTickIdx,NoteID,NoteTickIdx,Measure,SectionIdx,TargetTimeSec,JudgeTimeSec,Lane,NoteType,GradeId,GradeName,OffsetMs\n0,1,0,1,1,1,0.98,BT-A,Chip,3,CRITICAL (EARLY),-20\n1,2,0,1,1,2,2.1,BT-B,Chip,10,ERROR (MISS),0\n2,3,0,1,1,3,3,VOL-R,HoldOrLaser,5,S-CRITICAL (HOLD/LASER),0\n3,4,0,1,1,4,0,FX-L,Chip,0,NONE,0");
             var rec=Readers.Load(csv);Check(!rec.Estimated && rec.Notes[0].Offset==-20 &&
                 !rec.Notes[1].Offset.HasValue && !rec.Notes[2].Offset.HasValue && !rec.Notes[3].Hit.HasValue,"CSV grade semantics");
             string id=Guid.NewGuid().ToString("N");
             using(var sender=new FrameChannel(id,true))using(var receiver=new FrameChannel(id,false)){
-                sender.Write(new Frame{Time=1.5,Source="test",Notes=rec.Notes,Mask=4});
+                sender.Write(new Frame{Time=1.5,Source="test",Notes=rec.Notes,Mask=4,ScrollSpeed=2,Knobs=turn});
                 var received=receiver.Read();Check(received.Time==1.5 && received.Mask==4 && received.Notes[0].Offset==-20 &&
-                    receiver.Read()==null,"IPC");
+                    received.Ahead==1.3 && received.Behind==.275 && received.Knobs.Same(turn) && receiver.Read()==null,"IPC / scroll / knobs");
             }
             byte[] v=Encoding.ASCII.GetBytes("Plaintext");new SpiceCipher("Key").Transform(v,v.Length);
             Check(BitConverter.ToString(v)=="BB-F3-16-E8-D9-40-AF-0A-D3","RC4 test vector");
@@ -64,7 +85,29 @@ namespace VoltexScope {
                 Console.WriteLine("VOX library: "+complete+"/"+files.Length+", objects "+notes);
                 Check(complete==files.Length && complete>0,"VOX library regressions");
             }
-            Console.WriteLine("PASS: chart timing, grades, estimates, IPC, fragmented plain/encrypted API, reconnect.");
+            Console.WriteLine("PASS: controller mappings, chart timing, grades, knobs, estimates, IPC, fragmented plain/encrypted API, reconnect.");
+        }
+        static void CheckControllerMapping(string dir){
+            string file=Path.Combine(dir,"controller.xml");
+            string[] lanes=Chart.Lanes.Take(6).ToArray();
+            const string device=@"\\?\HID#test";
+            string buttons=string.Concat(lanes.Select((lane,i)=>string.Format("<button name='{0}' devid='{1}' vkey='{2}' analogtype='0'/>",lane,device,i+1)));
+            File.WriteAllText(file,"<games><game name='Sound Voltex'><buttons>"+buttons+
+                "<button name='BT-A' devid='keyboard' vkey='68'/></buttons><analogs>"+
+                "<analog name='VOL-L' devid='"+device+"' index='1' invert='true'/>"+
+                "<analog name='VOL-R' devid='"+device+"' index='0'/></analogs></game></games>");
+            var binding=ControllerBindings.Load(file);
+            Check(binding.Device==device && binding.Axes.SequenceEqual(new[]{1,0}) && binding.Inverted[0],"configured HID and axis order");
+            var caps=Enumerable.Range(0,7).Select(i=>new Hid.Capability{DataIndex=(ushort)(20+i),Report=(byte)(i<5?1:2)}).ToList();
+            var values=new Dictionary<ushort,uint>();
+            for(int lane=0;lane<6;lane++){
+                var cap=caps[lane+1];values.Clear();values[cap.DataIndex]=1;
+                int pressed=binding.ReadButtons(0,cap.Report,caps,values);
+                Check(pressed==(1<<lane),"HID to "+lanes[lane]);
+                values.Clear();
+                Check(binding.ReadButtons(pressed,(byte)(3-cap.Report),caps,values)==pressed &&
+                    binding.ReadButtons(pressed,cap.Report,caps,values)==0,"report-specific release for "+lanes[lane]);
+            }
         }
         static void Peer(string password){
             var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();
@@ -73,14 +116,19 @@ namespace VoltexScope {
                 try{for(int session=0;session<2;session++){
                     using(var c=listener.AcceptTcpClient())using(var s=c.GetStream()){
                         var cipher=password.Length>0?new SpiceCipher(password):null;
-                        for(int frame=0;frame<2;frame++){
+                        int buttons=0;
+                        while(buttons<3){
                             var data=new List<byte>();
                             for(;;){int b=s.ReadByte();if(b<0)throw new EndOfStreamException();byte[] one={(byte)b};
                                 if(cipher!=null)cipher.Transform(one,1);if(one[0]==0)break;data.Add(one[0]);}
                             var j=new JavaScriptSerializer();var req=j.Deserialize<Dictionary<string,object>>(Encoding.UTF8.GetString(data.ToArray()));
-                            Check("buttons".Equals(req["module"]) && "read".Equals(req["function"]),"read-only wire");
-                            var rows=Chart.Lanes.Take(6).Select((n,i)=>new object[]{n,frame==1 && i<2?1:0,false}).ToArray();
-                            byte[] reply=Encoding.UTF8.GetBytes(j.Serialize(new{id=req["id"],errors=new object[0],data=rows})+"\0");
+                            string module=(string)req["module"];
+                            Check((module=="buttons" || module=="analogs") && "read".Equals(req["function"]),"read-only wire");
+                            var rows=module=="buttons"?Chart.Lanes.Take(6).Select((n,i)=>new object[]{n,buttons>0 && i<2?1:0,false}).ToArray():
+                                new[]{new object[]{"VOL-L",.23,false},new object[]{"VOL-R",.54,false}};
+                            if(module=="buttons")buttons++;
+                            var errors=module=="analogs" && session==1?new[]{"unsupported"}:new string[0];
+                            byte[] reply=Encoding.UTF8.GetBytes(j.Serialize(new{id=req["id"],errors=errors,data=rows})+"\0");
                             if(cipher!=null)cipher.Transform(reply,reply.Length);
                             s.Write(reply,0,3);Thread.Sleep(3);s.Write(reply,3,reply.Length-3);
                         }
@@ -89,7 +137,7 @@ namespace VoltexScope {
             });server.IsBackground=true;server.Start();
             try{using(var reader=new SpiceReader(((IPEndPoint)listener.LocalEndpoint).Port,password)){
                 reader.Start();Check(server.Join(7000),"reconnect timeout");Thread.Sleep(60);
-                var samples=reader.Drain();Check(fail==null && samples.Count(s=>s.Mask==3)==2 &&
+                var samples=reader.Drain();Check(fail==null && samples.Count(s=>s.Mask==3)>=2 && samples.Any(s=>s.Knobs.Left.Position==.23f && s.Knobs.Right.Position==.54f) &&
                     samples.Count(s=>s.Baseline && s.Mask==0)==2 && samples.Any(s=>s.Mask==-1),
                     "polling / reconnect: "+reader.Status+" samples "+string.Join(",",samples.Select(s=>s.Mask))+" server "+(fail==null?"OK":fail.GetType().Name+" "+fail.Message));
             }}finally{listener.Stop();}

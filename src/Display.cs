@@ -12,6 +12,10 @@ namespace VoltexScope {
     internal sealed class Frame {
         public double Time;
         public int Mask, Corner, Monitor;
+        public float ScrollSpeed=1;
+        public Knobs Knobs;
+        public double Ahead {get{return 2.6/ScrollSpeed;}}
+        public double Behind {get{return .55/ScrollSpeed;}}
         public string Source="", Latest="";
         public List<Note> Notes=new List<Note>();
         public byte[] Encode() {
@@ -23,6 +27,8 @@ namespace VoltexScope {
                     b.Write(n.Segment); b.Write(n.Tick); b.Write(n.Hit ?? double.NaN);
                     b.Write(n.Offset ?? double.NaN); b.Write(n.Grade);
                 }
+                // Append the display options so the original overlay can still read the note list.
+                b.Write(ScrollSpeed);WriteKnob(b,Knobs.Left);WriteKnob(b,Knobs.Right);
                 return ms.ToArray();
             }
         }
@@ -38,8 +44,20 @@ namespace VoltexScope {
                     double h=b.ReadDouble(),d=b.ReadDouble(); n.Grade=b.ReadString();
                     if(!double.IsNaN(h))n.Hit=h; if(!double.IsNaN(d))n.Offset=d; f.Notes.Add(n);
                 }
+                if(b.BaseStream.Position<b.BaseStream.Length){
+                    f.ScrollSpeed=b.ReadSingle();
+                    if(!(f.ScrollSpeed>=.5f && f.ScrollSpeed<=4))throw new InvalidDataException();
+                    f.Knobs=new Knobs{Left=ReadKnob(b),Right=ReadKnob(b)};
+                }
                 return f;
             }
+        }
+        static void WriteKnob(BinaryWriter b,KnobState k){
+            b.Write(k.Known);b.Write(k.Position??float.NaN);b.Write((sbyte)k.Direction);
+        }
+        static KnobState ReadKnob(BinaryReader b){
+            bool known=b.ReadBoolean();float p=b.ReadSingle();int dir=b.ReadSByte();
+            return known?new KnobState(float.IsNaN(p)?(float?)null:p,dir):new KnobState();
         }
     }
     // One bounded snapshot. A slow or stopped HUD can never block the producer.
@@ -92,20 +110,21 @@ namespace VoltexScope {
         protected override void OnPaint(PaintEventArgs e){
             var f=Current; var g=e.Graphics; g.Clear(Palette.Bg); if(f==null || Height<100 || Width<140)return;
             g.SmoothingMode=SmoothingMode.AntiAlias;
-            float pad=Math.Max(12,Math.Min(40,Width*0.07f)),left=pad,right=Width-pad;
-            float top=35,bottom=Height-42,w=right-left,h=bottom-top;
+            float top=31,bottom=Height-85,h=bottom-top;
             if(h<45)return;
-            float unit=w/4,scale=h/2.35f,judge=top+scale*1.6f;
+            float w=Math.Min(Width-18,Math.Min(290,h*.38f)),left=(Width-w)/2,right=left+w;
+            float unit=w/4,scale=(float)(h/(f.Ahead+f.Behind)),judge=top+(float)f.Ahead*scale;
             Func<double,float> y=t=>judge-(float)(t-f.Time)*scale;
             using(var grid=new Pen(Palette.Edge)) using(var muted=new SolidBrush(Palette.Muted))
             using(var white=new SolidBrush(Palette.Text)) using(var mint=new Pen(Palette.Mint,2)){
-                g.DrawString(f.Source,small,muted,left,7);
+                float infoLeft=Math.Max(6,Math.Min(left,(Width-276)/2));
+                g.DrawString(f.Source,small,muted,new RectangleF(infoLeft,5,Width-2*infoLeft-61,22));
                 string time=Chart.Clock(f.Time);
-                g.DrawString(time,mono,white,right-g.MeasureString(time,mono).Width,8);
+                g.DrawString(time,mono,white,Width-infoLeft-g.MeasureString(time,mono).Width,7);
                 var old=g.Save(); g.SetClip(new RectangleF(left,top,w,h));
                 using(var b=new SolidBrush(Palette.Panel))g.FillRectangle(b,left,top,w,h);
                 for(int k=0;k<=4;k++)g.DrawLine(grid,left+k*unit,top,left+k*unit,bottom);
-                for(double t=Math.Floor((f.Time-.75)*2)/2;t<f.Time+1.65;t+=.5){
+                for(double t=Math.Floor((f.Time-f.Behind)*2)/2;t<=f.Time+f.Ahead;t+=.5){
                     float py=y(t);g.DrawLine(grid,left,py,right,py);
                 }
                 foreach(var n in f.Notes.Where(n=>n.Segment)){
@@ -136,6 +155,7 @@ namespace VoltexScope {
                         if(py>top && py+17<bottom && lastLabel[n.Lane]-py>17){
                             string tag=n.Offset.HasValue?Chart.Ms(n.Offset.Value):n.ShortGrade;
                             if(nw>84 && n.Offset.HasValue)tag=n.ShortGrade+" "+tag;
+                            if(n.Offset.HasValue && g.MeasureString(tag,small).Width>nw)tag=n.Offset.Value.ToString("+0;-0;0");
                             float tagWidth=Math.Min(nw,g.MeasureString(tag,small).Width+3);
                             using(var back=new SolidBrush(Color.FromArgb(222,Palette.Bg)))g.FillRectangle(back,px,py+3,tagWidth,16);
                             using(var ink=new SolidBrush(cc))g.DrawString(tag,small,ink,new RectangleF(px,py+2,nw,18));
@@ -151,8 +171,28 @@ namespace VoltexScope {
                 }
                 g.Restore(old);
                 for(int i=0;i<4;i++){string s=((char)('A'+i)).ToString();g.DrawString(s,mono,muted,left+(i+.5f)*unit-4,bottom+2);}
-                g.DrawString(f.Latest,small,white,left,Height-22);
+                float cell=(Width-2*infoLeft)/2;
+                DrawKnob(g,"VOL-L",f.Knobs.Left,Palette.Blue,infoLeft,bottom+22,cell);
+                DrawKnob(g,"VOL-R",f.Knobs.Right,Palette.Pink,infoLeft+cell,bottom+22,cell);
+                g.DrawString(f.Latest,small,white,infoLeft,Height-20);
             }
+        }
+        void DrawKnob(Graphics g,string name,KnobState knob,Color color,float x,float y,float cellWidth){
+            const float radius=9;
+            float cx=x+radius+1,cy=y+17;
+            using(var ring=new Pen(knob.Known?color:Palette.Edge,2)){
+                g.DrawEllipse(ring,cx-radius,cy-radius,2*radius,2*radius);
+                if(knob.Position.HasValue){
+                    double angle=knob.Position.Value*Math.PI*2-Math.PI/2;
+                    g.DrawLine(ring,cx,cy,cx+(float)Math.Cos(angle)*radius,cy+(float)Math.Sin(angle)*radius);
+                }
+            }
+            string direction=!knob.Known?"无读数":knob.Direction<0?"左转":knob.Direction>0?"右转":"静止";
+            string value=knob.Position.HasValue?knob.Position.Value.ToString("0%")+" ":"";
+            float tx=x+24;
+            using(var ink=new SolidBrush(color))g.DrawString(name,mono,ink,tx,y-2);
+            using(var ink=new SolidBrush(knob.Direction==0?Palette.Muted:Palette.Text))
+                g.DrawString(value+direction,small,ink,new RectangleF(tx,y+14,cellWidth-24,20));
         }
     }
 }

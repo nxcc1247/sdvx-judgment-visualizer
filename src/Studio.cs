@@ -11,19 +11,23 @@ namespace VoltexScope {
         readonly Highway highway=new Highway();
         readonly Label title=new Label(), source=new Label(), detail=new Label(), network=new Label(), recent=new Label();
         readonly TrackBar seek=new TrackBar();
+        readonly TrackBar scrollSpeed=new TrackBar();
         readonly Button play=new Button(), overlay=new Button(), connect=new Button(), practice=new Button(), save=new Button();
         readonly ComboBox corner=new ComboBox(), monitor=new ComboBox();
         readonly NumericUpDown port=new NumericUpDown(); readonly TextBox password=new TextBox();
+        readonly Label mapping=new Label();
+        string bindingFile=ControllerBindings.FindFile();
+        ControllerBindings bindings;
         readonly Timer timer=new Timer();
         Chart chart=Chart.Demo();
         string mode="演示回放",input="",message="";
         double baseTime=0; long origin;
         bool running,armed,adjusting;
         int mask;
-        SpiceReader spice; FrameChannel channel; Process hud;
+        Knobs liveKnobs;
+        IInputReader reader; FrameChannel channel; Process hud;
         System.Threading.EventWaitHandle hudStop;
         string token; Note anchor;
-        readonly Keys[] practiceKeys={Keys.D,Keys.F,Keys.J,Keys.K,Keys.C,Keys.M};
         static readonly double Hz=Stopwatch.Frequency;
         const string LocalMusic=@"D:\sdvx\LAZY_KFC\contents\data\music";
         [DllImport("user32.dll")] internal static extern bool SetProcessDPIAware();
@@ -34,7 +38,9 @@ namespace VoltexScope {
         public Studio(string file) {
             Text="SDVX 判定工作台";BackColor=Palette.Bg;ForeColor=Palette.Text;
             Font=new Font("Microsoft YaHei UI",9); AutoScaleMode=AutoScaleMode.Dpi;
-            StartPosition=FormStartPosition.CenterScreen;MinimumSize=new Size(806,620);ClientSize=new Size(932,658);KeyPreview=true;
+            StartPosition=FormStartPosition.CenterScreen;MinimumSize=new Size(700,575);
+            var area=Screen.FromPoint(Cursor.Position).WorkingArea;
+            ClientSize=new Size(Math.Min(800,area.Width-36),Math.Min(895,area.Height-72));
             var root=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(16),ColumnCount=1,RowCount=4};
             root.RowStyles.Add(new RowStyle(SizeType.Absolute,62));root.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute,52));root.RowStyles.Add(new RowStyle(SizeType.Absolute,30));Controls.Add(root);
@@ -58,6 +64,13 @@ namespace VoltexScope {
             var controls=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,
                 ColumnCount=1,Padding=new Padding(12,8,12,12),BackColor=Palette.Panel};
             scroll.Controls.Add(controls); content.Controls.Add(scroll,1,0);root.Controls.Add(content,0,1);
+            var speedCaption=Caption("");
+            scrollSpeed.Minimum=2;scrollSpeed.Maximum=16;scrollSpeed.Value=4;scrollSpeed.LargeChange=2;
+            scrollSpeed.TickFrequency=2;scrollSpeed.Dock=DockStyle.Fill;scrollSpeed.AccessibleName="谱面流速";
+            scrollSpeed.BackColor=Palette.Panel;
+            speedCaption.Text="谱面流速   1.00×";
+            scrollSpeed.ValueChanged+=delegate{speedCaption.Text="谱面流速   "+(scrollSpeed.Value*.25).ToString("0.00")+"×";UpdateView();};
+            Add(controls,speedCaption,28);Add(controls,scrollSpeed,35);
             Add(controls,Caption("实况输入"),28);
             var settings=Pair(118);
             port.Minimum=1;port.Maximum=65535;port.Value=1337;port.Dock=DockStyle.Fill;port.AccessibleName="SpiceAPI 本机端口";
@@ -65,10 +78,13 @@ namespace VoltexScope {
             settings.Controls.Add(port,0,0);settings.Controls.Add(password,1,0);
             var labels=Pair(118);labels.Controls.Add(Hint("本机 API 端口"),0,0);labels.Controls.Add(Hint("密码（可留空）"),1,0);
             Add(controls,labels,23);Add(controls,settings,31);
-            StyleButton(connect,"连接 spice2x",delegate{if(spice!=null)StopInput("已停止采集");else BeginInput(true);});Add(controls,connect,36);
+            StyleButton(connect,"连接 spice2x",delegate{if(input=="SpiceAPI")StopInput("已停止采集");else BeginInput(true);});Add(controls,connect,36);
             LabelStyle(network,8,Palette.Muted);Add(controls,network,25);
-            StyleButton(practice,"键盘试打",delegate{if(input=="键盘")StopInput("已停止试打");else BeginInput(false);});
-            Add(controls,practice,35);Add(controls,Hint("BT  用 D F J K　　　 FX  用 C M"),23);
+            var practiceRow=Pair(144);
+            StyleButton(practice,"控制器试打",delegate{if(input=="控制器")StopInput("已停止试打");else BeginInput(false);});
+            practiceRow.Controls.Add(practice,0,0);practiceRow.Controls.Add(Btn("绑定文件…",delegate{ChooseBindings();}),1,0);
+            Add(controls,practiceRow,35);LabelStyle(mapping,8,Palette.Muted);Add(controls,mapping,24);
+            LoadBindings();
             Add(controls,Caption("悬浮窗"),29);
             var placement=Pair(95);SetCombo(corner,new[]{"右上","左上","右下","左下"});
             SetCombo(monitor,Screen.AllScreens.Select((s,i)=>"显示器 "+(i+1)+(s.Primary?" · 主":"")).ToArray());
@@ -81,8 +97,7 @@ namespace VoltexScope {
             seek.ValueChanged+=delegate{if(!adjusting && input.Length==0)Seek(chart.Duration*seek.Value/10000.0);};
             transport.Controls.Add(play,0,0);transport.Controls.Add(seek,1,0);root.Controls.Add(transport,0,2);
             LabelStyle(detail,9,Palette.Muted);root.Controls.Add(detail,0,3);
-            Deactivate+=delegate{if(input=="键盘")mask=0;};
-            FormClosing+=delegate{timer.Stop();if(spice!=null)spice.Dispose();CloseHud();};
+            FormClosing+=delegate{timer.Stop();if(reader!=null)reader.Dispose();CloseHud();};
             Shown+=delegate{SetChart(chart,mode,true);if(file!=null)LoadPath(file);};
             timer.Interval=16;timer.Tick+=delegate{UpdateView();};timer.Start();
         }
@@ -132,19 +147,31 @@ namespace VoltexScope {
             else{if(baseTime>=chart.Duration-.001)baseTime=0;origin=Stopwatch.GetTimestamp();running=true;}
         }
         void BeginInput(bool external){
-            string name=external?"SpiceAPI":"键盘";
+            if(!external){
+                if(bindingFile==null)ChooseBindings();else LoadBindings();
+                if(bindings==null){message=mapping.Text;return;}
+            }
+            string name=external?"SpiceAPI":"控制器";
             var first=chart.Notes.FirstOrDefault(n=>n.Lane<6 && !n.Tick);
-            if(first==null){message="这份谱面没有可用于对时的 BT / FX 起点。";return;}
+            if(first==null)first=chart.Notes.FirstOrDefault(n=>n.Lane>=6);
+            if(first==null){message="这份谱面没有可用于对时的按键或旋钮起点。";return;}
             StopInput("");chart=chart.CopyForInput();input=name;mode=name+" · 估算";
-            anchor=chart.Notes.First(n=>n.Lane<6 && !n.Tick);armed=true;running=false;baseTime=anchor.Time;mask=0;
-            message="首组按键对时 · "+string.Join(" + ",AnchorGroup().Select(n=>Chart.Lanes[n.Lane]));
-            if(external){spice=new SpiceReader((int)port.Value,password.Text);spice.Start();}
+            anchor=first;
+            armed=true;running=false;baseTime=anchor.Time;mask=0;liveKnobs=new Knobs();
+            message=anchor.Lane>=6?"首次转动对时 · "+Chart.Lanes[anchor.Lane]:
+                "首组按键对时 · "+string.Join(" + ",AnchorGroup().Select(n=>Chart.Lanes[n.Lane]));
+            reader=external?(IInputReader)new SpiceReader((int)port.Value,password.Text):new ControllerReader(bindings);
+            reader.Start();
             highway.Focus();
         }
         void StopInput(string text){
-            if(input.Length>0){baseTime=Math.Min(chart.Duration,At(Stopwatch.GetTimestamp()));running=false;mode="估算回放";}
-            if(spice!=null){spice.Dispose();spice=null;}
-            input="";armed=false;mask=0;message=text;
+            if(input.Length>0){
+                baseTime=Math.Min(chart.Duration,At(Stopwatch.GetTimestamp()));
+                if(running)chart.RecordKnobs(baseTime,new Knobs());
+                running=false;mode="估算回放";
+            }
+            if(reader!=null){reader.Dispose();reader=null;}
+            input="";armed=false;mask=0;liveKnobs=new Knobs();message=text;
         }
         System.Collections.Generic.IEnumerable<Note> AnchorGroup(){
             return chart.Visible(anchor.Time-.00001,anchor.Time+.00001)
@@ -153,23 +180,41 @@ namespace VoltexScope {
         void InputSample(int next,long stamp,bool baseline) {
             int pressed=next&~mask;mask=next;if(baseline || pressed==0)return;
             if(armed){
+                if(anchor.Lane>=6)return;
                 var first=AnchorGroup().Where(n=>(pressed&(1<<n.Lane))!=0).ToArray();
                 if(first.Length==0)return;
-                origin=stamp;baseTime=anchor.Time;running=true;armed=false;
+                StartClock(stamp);
                 foreach(var n in first){n.Hit=anchor.Time;n.Grade="对时";pressed &= ~(1<<n.Lane);}
                 message="相对首键的时间偏差 · 采样与首键误差会影响结果。";
             }
             double t=At(stamp);
             for(int i=0;i<6;i++)if((pressed&(1<<i))!=0)chart.Match(i,t);
         }
-        bool PracticeKey(KeyEventArgs e,bool down){
-            if(input!="键盘")return false;
-            int lane=Array.IndexOf(practiceKeys,e.KeyCode);if(lane<0)return false;
-            int value=down?mask|(1<<lane):mask&~(1<<lane);
-            InputSample(value,Stopwatch.GetTimestamp(),false);e.Handled=true;return true;
+        void StartClock(long stamp){
+            origin=stamp;baseTime=anchor.Time;running=true;armed=false;
+            chart.RecordKnobs(baseTime,liveKnobs);
         }
-        protected override void OnKeyDown(KeyEventArgs e){if(!PracticeKey(e,true))base.OnKeyDown(e);}
-        protected override void OnKeyUp(KeyEventArgs e){if(!PracticeKey(e,false))base.OnKeyUp(e);}
+        void SetKnobs(Knobs knobs,long stamp){
+            liveKnobs=knobs;
+            if(armed && anchor.Lane>=6 && (anchor.Lane==6?knobs.Left:knobs.Right).Direction!=0){
+                StartClock(stamp);message="已按旋钮起点对时。";
+            }
+            if(running && input.Length>0)chart.RecordKnobs(Math.Min(chart.Duration,At(stamp)),knobs);
+        }
+        void LoadBindings(){
+            bindings=null;
+            if(bindingFile==null){mapping.Text="请选择 spice2x 的 spicetools.xml";return;}
+            try{bindings=ControllerBindings.Load(bindingFile);mapping.Text=bindings.Summary;}
+            catch(Exception e){mapping.Text=e.Message;}
+        }
+        void ChooseBindings(){
+            using(var dialog=new OpenFileDialog{Title="选择游戏使用的 spice2x 绑定文件",Filter="spice2x 配置|*.xml",RestoreDirectory=true}){
+                if(bindingFile!=null && File.Exists(bindingFile))dialog.InitialDirectory=Path.GetDirectoryName(bindingFile);
+                if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+                if(input=="控制器")StopInput("绑定文件已更换，再次点击控制器试打开始采集。");
+                bindingFile=dialog.FileName;LoadBindings();
+            }
+        }
         void Save(){
             using(var d=new SaveFileDialog{Filter="估算记录 CSV|*.csv",FileName="SDVX-估算-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".csv"}){
                 if(d.ShowDialog(this)!=DialogResult.OK)return;
@@ -183,12 +228,13 @@ namespace VoltexScope {
         }
         void UpdateView(){
             timer.Interval=running || input.Length>0?16:80;
-            if(spice!=null){
-                foreach(var s in spice.Drain()){
+            if(reader!=null){
+                foreach(var s in reader.Drain()){
                     if(s.Mask<0){
                         if(!armed){StopInput("连接中断，已保留此前的记录。");break;}
-                        mask=0;continue;
+                        mask=0;liveKnobs=new Knobs();continue;
                     }
+                    SetKnobs(s.Knobs,s.Stamp);
                     InputSample(s.Mask,s.Stamp,s.Baseline);
                 }
             }
@@ -196,17 +242,18 @@ namespace VoltexScope {
             if(now>=chart.Duration && mode=="演示回放" && running){Seek(0);now=0;}
             if(now>=chart.Duration){if(input.Length>0)StopInput("采集结束，可保存本次估算记录。");
                 running=false;now=baseTime=chart.Duration;}
-            var visible=chart.Visible(now-1.5,now+1.7).Take(4096).ToList();
+            var frame=new Frame{Time=now,ScrollSpeed=scrollSpeed.Value*.25f,Source=armed?mode+" · 等待对时":mode,
+                Knobs=input.Length>0?liveKnobs:chart.KnobsAt(now),Mask=mask,Corner=corner.SelectedIndex,Monitor=monitor.SelectedIndex};
+            var visible=chart.Visible(now-Math.Max(1.5,frame.Behind),now+Math.Max(.15,frame.Ahead)).Take(4096).ToList();
             var hits=visible.Where(n=>n.Hit.HasValue && n.Hit.Value<=now && n.Hit.Value>=now-1.5)
                 .OrderByDescending(n=>n.Hit).Take(3).ToArray();
-            var frame=new Frame{Time=now,Source=armed?mode+" · 等待首键":mode,Latest=hits.Length==0?"":Description(hits[0]),
-                Notes=visible,Mask=mask,Corner=corner.SelectedIndex,Monitor=monitor.SelectedIndex};
+            frame.Notes=visible;frame.Latest=hits.Length==0?"":Description(hits[0]);
             highway.Current=frame;highway.Invalidate();
             source.Text=chart.Title+"   /   "+mode+"   /   "+Chart.Clock(chart.Duration);
             detail.Text=message; recent.Text=hits.Length==0?"—":string.Join(Environment.NewLine,hits.Select(Description));
-            network.Text=spice==null?"仅连接 127.0.0.1 · 只读按键":spice.Status;
-            connect.Text=spice==null?"连接 spice2x":"断开 spice2x";practice.Text=input=="键盘"?"结束试打":"键盘试打";
-            connect.Enabled=input!="键盘";practice.Enabled=spice==null;port.Enabled=password.Enabled=input.Length==0;
+            network.Text=reader==null?"仅连接本机 · 读取按键和旋钮":reader.Status;
+            connect.Text=input=="SpiceAPI"?"断开 spice2x":"连接 spice2x";practice.Text=input=="控制器"?"结束试打":"控制器试打";
+            connect.Enabled=input!="控制器";practice.Enabled=input!="SpiceAPI";port.Enabled=password.Enabled=input.Length==0;
             play.Text=input.Length>0?"结束采集":running?"暂停":"播放";
             save.Enabled=input.Length==0 && chart.Estimated;seek.Enabled=input.Length==0;
             if(!seek.Capture){adjusting=true;seek.Value=Math.Max(0,Math.Min(10000,(int)(10000*now/chart.Duration)));adjusting=false;}

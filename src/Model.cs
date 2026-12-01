@@ -4,6 +4,30 @@ using System.Globalization;
 using System.Linq;
 
 namespace VoltexScope {
+    internal struct KnobState {
+        public readonly float? Position;
+        public readonly int Direction;
+        public readonly bool Known;
+
+        public KnobState(float? position,int direction) {
+            if(position.HasValue && !(position>=0 && position<=1) || direction < -1 || direction > 1)
+                throw new FormatException("旋钮状态超出范围。");
+            Position=position;Direction=direction;Known=true;
+        }
+        public bool Same(KnobState other) {
+            return Known==other.Known && Position==other.Position && Direction==other.Direction;
+        }
+    }
+
+    internal struct Knobs {
+        public KnobState Left,Right;
+        public bool Same(Knobs other){return Left.Same(other.Left) && Right.Same(other.Right);}
+    }
+
+    internal struct KnobSample {
+        public double Time;
+        public Knobs State;
+    }
     internal sealed class Note {
         public int Lane;
         public double Time, End;
@@ -25,6 +49,21 @@ namespace VoltexScope {
         public readonly double Duration;
         public readonly bool Replay;
         public bool Estimated;
+        public readonly List<KnobSample> KnobTrace=new List<KnobSample>();
+        public void RecordKnobs(double time,Knobs state) {
+            if(!(time>=0 && time<=86400))throw new FormatException("旋钮记录时间无效。");
+            int count=KnobTrace.Count;
+            if(count>0){
+                if(time<KnobTrace[count-1].Time)throw new FormatException("旋钮记录的时间顺序无效。");
+                if(KnobTrace[count-1].State.Same(state))return;
+            }
+            KnobTrace.Add(new KnobSample{Time=time,State=state});
+        }
+        public Knobs KnobsAt(double time) {
+            int lo=0,hi=KnobTrace.Count;
+            while(lo<hi){int mid=lo+(hi-lo)/2;if(KnobTrace[mid].Time<=time)lo=mid+1;else hi=mid;}
+            return lo==0?new Knobs():KnobTrace[lo-1].State;
+        }
         public Chart(string title, List<Note> notes, bool replay) {
             if (notes.Count == 0) throw new FormatException("文件中没有可显示的音符。");
             if(notes.Any(n=>!(n.Time>=0 && n.End>=n.Time && n.End<=86400)
@@ -73,7 +112,18 @@ namespace VoltexScope {
                 if(i%8==1) notes.Add(new Note {Lane=(i%16==1?6:7),Time=t,End=t+0.91,Segment=true,
                     X=(i%16==1?0.08f:0.92f),EndX=(i%16==1?0.63f:0.37f)});
             }
-            return new Chart("示例谱面",notes,true);
+            var chart=new Chart("示例谱面",notes,true);
+            var knobs=new Knobs{Left=new KnobState(.08f,0),Right=new KnobState(.92f,0)};
+            chart.RecordKnobs(0,knobs);
+            foreach(var slide in chart.Notes.Where(n=>n.Segment)){
+                for(int step=0;step<=36;step++){
+                    float progress=step/36f;
+                    var state=new KnobState(slide.X+(slide.EndX-slide.X)*progress,step==36?0:Math.Sign(slide.EndX-slide.X));
+                    if(slide.Lane==6)knobs.Left=state;else knobs.Right=state;
+                    chart.RecordKnobs(slide.Time+(slide.End-slide.Time)*progress,knobs);
+                }
+            }
+            return chart;
         }
     }
 }
