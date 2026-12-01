@@ -15,6 +15,12 @@ namespace VoltexScope {
         readonly TableLayoutPanel root=new TableLayoutPanel();
         readonly SongBrowser browser;
         bool gameDesk,showingGame;
+        readonly FlowLayoutPanel gameTools=new FlowLayoutPanel{AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,
+            WrapContents=false,Padding=new Padding(4),BackColor=Palette.Panel};
+        IntPtr gameWindow;
+        long showToolsUntil;
+        Rectangle normalBounds,toolsBounds;
+        FormWindowState normalState;
         readonly Button pictureButton=new Button();
         readonly SongAudio music=new SongAudio();
         bool musicPlaying;
@@ -58,18 +64,23 @@ namespace VoltexScope {
         }
         protected override void WndProc(ref Message m){
             if(browser!=null && (uint)m.Msg==GameWorkspace.EnterGameView){
-                gameDesk=true;pictureButton.Visible=true;
+                if(!gameDesk){
+                    normalState=WindowState;normalBounds=WindowState==FormWindowState.Normal?Bounds:RestoreBounds;
+                }
+                gameDesk=true;pictureButton.Visible=true;gameWindow=m.WParam;
                 if(m.WParam!=IntPtr.Zero){
-                    if(Screen.FromHandle(Handle).DeviceName!=Screen.FromHandle(m.WParam).DeviceName){
-                        WindowState=FormWindowState.Normal;Location=Screen.FromHandle(m.WParam).WorkingArea.Location;
-                    }
-                    WindowState=FormWindowState.Maximized;
+                    WindowState=FormWindowState.Normal;FormBorderStyle=FormBorderStyle.None;
+                    Bounds=Screen.FromHandle(m.WParam).Bounds;
                     if(practiceDialog==null)ShowGame();
                 }else if(practiceDialog==null && !OpenLatestGame())OpenLibrary();
                 return;
             }
             if(browser!=null && (uint)m.Msg==GameWorkspace.LeaveGameView){
-                gameDesk=false;ClosePicture();pictureButton.Visible=false;return;
+                gameDesk=false;gameWindow=IntPtr.Zero;ClosePicture();pictureButton.Visible=false;
+                FormBorderStyle=FormBorderStyle.Sizable;
+                if(!normalBounds.IsEmpty)Bounds=normalBounds;
+                if(WindowState!=FormWindowState.Minimized)WindowState=normalState;
+                return;
             }
             if(browser!=null && (uint)m.Msg==GameWorkspace.ViewUnavailable){
                 ClosePicture();message=m.WParam==IntPtr.Zero?"等待 SDVX 启动。":"当前为独占全屏。请用窗口模式重新启动 SDVX。";UpdateView();return;
@@ -175,6 +186,10 @@ namespace VoltexScope {
             transport.Controls.Add(play,0,0);transport.Controls.Add(seek,1,0);root.Controls.Add(timeline,0,2);root.Controls.Add(transport,0,3);
             LabelStyle(detail,9,Palette.Muted);root.Controls.Add(detail,0,4);
             browser=new SongBrowser(PickSong,delegate{CloseLibrary();if(gameDesk)ShowGame();},OpenFile){Visible=false};Controls.Add(browser);
+            AddGameTool("本地选曲",OpenLibrary);
+            AddGameTool("我的回放",delegate{ClosePicture();BrowseTakes();});
+            AddGameTool("谱面预览",delegate{ClosePicture();UpdateView();});
+            gameTools.Visible=false;Controls.Add(gameTools);
             Application.AddMessageFilter(this);FormClosed+=delegate{Application.RemoveMessageFilter(this);};
             FormClosing+=delegate(object sender,FormClosingEventArgs e){
                 if(practiceDialog!=null && practiceDialog.Writing && e.CloseReason==CloseReason.UserClosing){e.Cancel=true;return;}
@@ -183,16 +198,38 @@ namespace VoltexScope {
             Shown+=delegate{if(!gameDesk && file!="--game-view"){
                 SetChart(chart,mode,false);if(file!=null && file!="--standalone")LoadPath(file);else if(!OpenLatestGame())OpenLibrary();}
                 try{LocalTakes.MigrateLast();}catch(Exception e){message="旧回放迁移失败 · "+e.Message;}};
-            Activated+=delegate{if(showingGame)GameWorkspace.SetViewport(Handle,trackHost.Handle);};
-            trackHost.SizeChanged+=delegate{if(showingGame)GameWorkspace.SetViewport(Handle,trackHost.Handle);};
             timer.Interval=16;timer.Tick+=delegate{UpdateView();};timer.Start();
+        }
+        void AddGameTool(string name,Action action){
+            var button=Btn(name,delegate{action();});
+            button.Dock=DockStyle.None;button.AutoSize=true;button.MinimumSize=new Size(86,32);gameTools.Controls.Add(button);
+        }
+        void SetToolsVisible(bool visible){
+            if(visible)gameTools.Location=new Point((ClientSize.Width-gameTools.Width)/2,0);
+            if(gameTools.Visible==visible && Region!=null && (!visible || gameTools.Bounds==toolsBounds))return;
+            gameTools.Visible=visible;
+            if(visible)gameTools.BringToFront();
+            toolsBounds=gameTools.Bounds;
+            // The live screen underneath keeps native hit testing everywhere except the open toolbar.
+            Region=new Region(visible?toolsBounds:Rectangle.Empty);TopMost=visible;
+        }
+        void UpdateGameTools(){
+            if(WindowState==FormWindowState.Minimized)return;
+            var bounds=Screen.FromHandle(gameWindow).Bounds;
+            if(Bounds!=bounds)Bounds=bounds;
+            IntPtr foreground=GameWorkspace.GetForegroundWindow();
+            var mouse=PointToClient(Cursor.Position);
+            long now=Stopwatch.GetTimestamp();
+            if(ClientRectangle.Contains(mouse) && mouse.Y<8)showToolsUntil=Math.Max(showToolsUntil,now+Stopwatch.Frequency);
+            SetToolsVisible((foreground==gameWindow || foreground==Handle) &&
+                (now<showToolsUntil || (gameTools.Visible && gameTools.Bounds.Contains(mouse))));
         }
         void ShowGame(){
             if(!gameDesk)return;
             if(running)TogglePlay();
-            CloseLibrary();showingGame=true;highway.Visible=false;play.Enabled=seek.Enabled=false;
-            pictureButton.Text="返回谱面画面";UpdateView();
-            GameWorkspace.SetViewport(Handle,trackHost.Handle);
+            browser.LeaveLibrary();root.Visible=false;showingGame=true;
+            showToolsUntil=Stopwatch.GetTimestamp()+3*Stopwatch.Frequency;
+            SetToolsVisible(true);GameWorkspace.SetGameView(Handle,true);UpdateView();
         }
         static TableLayoutPanel Pair(int first){
             var t=new TableLayoutPanel{ColumnCount=2,RowCount=1,Dock=DockStyle.Fill,Margin=Padding.Empty};
@@ -252,8 +289,8 @@ namespace VoltexScope {
         }
         void ClosePicture(){
             if(!showingGame)return;
-            showingGame=false;GameWorkspace.SetViewport(Handle,IntPtr.Zero);
-            highway.Visible=true;play.Enabled=seek.Enabled=true;pictureButton.Text="游戏画面";
+            showingGame=false;gameTools.Visible=false;TopMost=false;Region=null;root.Visible=true;
+            if(gameDesk && !Disposing && WindowState!=FormWindowState.Minimized)GameWorkspace.SetGameView(Handle,false);
         }
         void OpenLibrary(){
             ClosePicture();
@@ -378,6 +415,7 @@ namespace VoltexScope {
             }catch(Exception e){message="无法读取本机回放 · "+e.Message;}
         }
         void UpdateView(){
+            if(showingGame){timer.Interval=150;UpdateGameTools();return;}
             timer.Interval=running?24:180;
             if(!running && (WindowState==FormWindowState.Minimized || !root.Visible) && channel==null)return;
             if(Stopwatch.GetTimestamp()-statusChecked>Hz*2){
@@ -385,12 +423,6 @@ namespace VoltexScope {
                 shortcut.Text="游戏中呼出 / 收起  "+GameWorkspace.Shortcut();
                 try{autoStatus.Text=File.Exists(GameRecorder.StatusFile)?File.ReadAllText(GameRecorder.StatusFile):"自动录制 · 尚未启用后台";}
                 catch(IOException){}
-            }
-            if(showingGame){
-                timer.Interval=300;source.Text="SDVX · 实时游戏画面";
-                timeline.Visible=false;if(root.RowStyles[2].Height!=0)root.RowStyles[2].Height=0;
-                recent.Text="—";reviewLegend.Text="";detail.Text="点击游戏画面操作 · Esc 打开 spice2x 菜单 · "+GameWorkspace.Shortcut()+" 返回游戏";
-                return;
             }
             ReadMusicClock();
             double now=At(Stopwatch.GetTimestamp());

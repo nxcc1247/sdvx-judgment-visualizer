@@ -13,7 +13,7 @@ namespace VoltexScope {
         [DllImport("user32")] static extern bool RegisterHotKey(IntPtr h,int id,uint mods,uint key);
         [DllImport("user32")] static extern bool UnregisterHotKey(IntPtr h,int id);
         [DllImport("user32")] static extern bool SetForegroundWindow(IntPtr h);
-        [DllImport("user32")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32")] internal static extern IntPtr GetForegroundWindow();
         [DllImport("user32")] static extern bool PostMessage(IntPtr h,uint msg,IntPtr w,IntPtr l);
         [DllImport("user32",CharSet=CharSet.Unicode)] static extern uint RegisterWindowMessage(string name);
         [DllImport("user32",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string caption);
@@ -31,11 +31,11 @@ namespace VoltexScope {
             try{if(File.Exists(KeyFile))return File.ReadAllText(KeyFile);}catch(IOException){}
             return "后台就绪后可用";
         }
-        internal static bool SetViewport(IntPtr caller,IntPtr surface){
+        internal static bool SetGameView(IntPtr caller,bool live){
             IntPtr controls=FindWindowEx(new IntPtr(-3),IntPtr.Zero,null,ControlsTitle);
             if(controls==IntPtr.Zero)return false;
             uint pid;GetWindowThreadProcessId(controls,out pid);AllowSetForegroundWindow(pid);
-            return PostMessage(controls,Viewport,caller,surface);
+            return PostMessage(controls,Viewport,caller,live?new IntPtr(1):IntPtr.Zero);
         }
 
         internal static IntPtr GameWindow(string root){
@@ -53,17 +53,16 @@ namespace VoltexScope {
             return GetForegroundWindow()==h;
         }
         internal static string LatestGame(){return LocalTakes.List().FirstOrDefault(p=>Path.GetFileName(p).Contains("  游戏  "));}
-        readonly GamePicture picture=new GamePicture();
-        readonly System.Windows.Forms.Timer monitor=new System.Windows.Forms.Timer{Interval=350};
+        readonly System.Windows.Forms.Timer monitor=new System.Windows.Forms.Timer{Interval=2000};
         readonly GameRecorder recorder;
-        IntPtr shown,surface; Process game,starting;
-        bool enterPending,focusOnEnter,reportedUnavailable;
+        IntPtr shown,main; Process game,starting;
+        bool enterPending,reportedUnavailable;
         bool? windowed;
         long nextProbe;
         internal GameWorkspace(){
             CreateHandle(new CreateParams{Caption=ControlsTitle,Parent=new IntPtr(-3)});
             ChangeWindowMessageFilterEx(Handle,Viewport,1,IntPtr.Zero);
-            recorder=new GameRecorder();monitor.Tick+=delegate{RefreshWindows(false);};BindHotkey();
+            recorder=new GameRecorder();monitor.Tick+=delegate{RefreshWindows();};BindHotkey();monitor.Start();
         }
         void BindHotkey(){
             var used=new HashSet<int>();
@@ -99,19 +98,16 @@ namespace VoltexScope {
             return IntPtr.Zero;
         }
         void ForgetGame(){
-            picture.Release();
             if(game!=null){game.Dispose();game=null;}
-            windowed=null;nextProbe=0;
+            main=IntPtr.Zero;windowed=null;nextProbe=0;
         }
         void Leave(bool minimize){
-            IntPtr main=picture.Main,sub=picture.Sub;
-            ForgetGame();monitor.Stop();
             if(GamePicture.IsWindow(shown)){
                 PostMessage(shown,LeaveGameView,IntPtr.Zero,IntPtr.Zero);
                 if(minimize)GamePicture.ShowWindow(shown,7);
             }
-            if(minimize && GamePicture.IsWindow(main)){GamePicture.RaiseGame(main,sub);SetForegroundWindow(main);}
-            shown=surface=IntPtr.Zero;enterPending=focusOnEnter=reportedUnavailable=false;
+            if(minimize && GamePicture.IsWindow(main))SetForegroundWindow(main);
+            shown=IntPtr.Zero;enterPending=reportedUnavailable=false;monitor.Interval=2000;
         }
         // The D3D9 parameters printed before spice2x overrides them still say Windowed: 0.
         // Read the effective launcher switch or the final swap-chain mode instead.
@@ -129,39 +125,41 @@ namespace VoltexScope {
             }catch(IOException){}catch(UnauthorizedAccessException){}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
             return null;
         }
-        void RefreshWindows(bool force){
+        void RefreshWindows(){
+            if(game!=null && game.HasExited){ForgetGame();reportedUnavailable=false;}
+            if(game==null)game=GameRecorder.FindGame();
+            if(game!=null && !GamePicture.IsWindow(main))main=GamePicture.Find(game.Id,"- Main Screen",true);
+            if(main!=IntPtr.Zero && !windowed.HasValue && Stopwatch.GetTimestamp()>=nextProbe){
+                windowed=ReadWindowMode(game);nextProbe=Stopwatch.GetTimestamp()+5*Stopwatch.Frequency;
+            }
+            if(windowed==true)GamePicture.Fullscreen(main);
             if(starting!=null){
                 shown=GamePicture.Find(starting.Id,StudioTitle,false);
                 if(shown==IntPtr.Zero && !starting.HasExited)return;
                 starting.Dispose();starting=null;
             }
+            if(shown==IntPtr.Zero)return;
             if(!GamePicture.IsWindow(shown) || GamePicture.IsIconic(shown)){Leave(false);return;}
-            if(game!=null && game.HasExited){ForgetGame();reportedUnavailable=false;}
-            if(game==null)game=GameRecorder.FindGame();
-            IntPtr main=game==null?IntPtr.Zero:GamePicture.Find(game.Id,"- Main Screen",true);
             if(enterPending){
                 enterPending=false;SetForegroundWindow(shown);
                 PostMessage(shown,EnterGameView,main,IntPtr.Zero);
                 return;
             }
-            if(main!=IntPtr.Zero && !windowed.HasValue && Stopwatch.GetTimestamp()>=nextProbe){
-                windowed=ReadWindowMode(game);nextProbe=Stopwatch.GetTimestamp()+5*Stopwatch.Frequency;
-            }
             if(main==IntPtr.Zero || windowed==false){
-                picture.Release();
                 if(!reportedUnavailable){PostMessage(shown,ViewUnavailable,main,IntPtr.Zero);reportedUnavailable=true;}
                 return;
             }
             if(reportedUnavailable){reportedUnavailable=false;PostMessage(shown,EnterGameView,main,IntPtr.Zero);}
-            if(surface!=IntPtr.Zero || picture.Main!=IntPtr.Zero){
-                picture.Display(main,GamePicture.Find(game.Id,"- Sub Screen",true),shown,surface,force);
-                if(surface!=IntPtr.Zero && focusOnEnter){focusOnEnter=false;SetForegroundWindow(main);}
-            }
         }
         protected override void WndProc(ref Message m){
             if((uint)m.Msg==Viewport){
-                if(shown!=IntPtr.Zero && m.WParam==shown && (m.LParam==IntPtr.Zero || GamePicture.GetAncestor(m.LParam,2)==shown)){
-                    surface=m.LParam;RefreshWindows(true);
+                if(shown!=IntPtr.Zero && m.WParam==shown && !GamePicture.IsIconic(shown)){
+                    if(m.LParam==IntPtr.Zero)SetForegroundWindow(shown);
+                    else if(windowed!=false && GamePicture.IsWindow(main)){
+                        if(GamePicture.IsIconic(main))GamePicture.ShowWindow(main,9);
+                        if(windowed==true)GamePicture.Fullscreen(main);
+                        SetForegroundWindow(main);
+                    }
                 }
                 return;
             }
@@ -172,7 +170,7 @@ namespace VoltexScope {
             shown=FindStudio(IntPtr.Zero);
             if(shown==IntPtr.Zero)starting=Process.Start(new ProcessStartInfo(AppPath,"--game-view"){UseShellExecute=false});
             else if(GamePicture.IsIconic(shown))GamePicture.ShowWindow(shown,9);
-            enterPending=focusOnEnter=true;monitor.Start();RefreshWindows(true);
+            enterPending=true;monitor.Interval=350;RefreshWindows();
         }
         internal static void Run(){
             bool owner;using(var single=new Mutex(true,@"Local\VoltexStudio.AutomaticRecorder",out owner)){
@@ -181,7 +179,7 @@ namespace VoltexScope {
             }
         }
         public void Dispose(){
-            Leave(false);monitor.Dispose();if(starting!=null)starting.Dispose();
+            Leave(false);ForgetGame();monitor.Dispose();if(starting!=null)starting.Dispose();
             UnregisterHotKey(Handle,1);DestroyHandle();recorder.Dispose();
         }
     }

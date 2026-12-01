@@ -26,8 +26,9 @@ if($SpiceConfig){
     if(!$options){throw '所选绑定文件没有 Sound Voltex 显示设置。'}
     [IO.File]::WriteAllText((Join-Path $local 'bindings-path.txt'),$configPath)
     $changed=$false
-    foreach($pair in @(@('w','/ENABLED'),@('sp2x-windowborder','1'))){
+    foreach($pair in @(@('w','/ENABLED'),@('sp2x-windowborder','1'),@('sp2x-sdvxnosub','/ENABLED'),@('sp2x-autosubscreen',''))){
         $node=$options.SelectSingleNode("option[@name='$($pair[0])']")
+        if(!$node -and !$pair[1]){continue}
         if(!$node){$node=$xml.CreateElement('option');$node.SetAttribute('name',$pair[0]);$null=$options.AppendChild($node)}
         if($node.GetAttribute('value') -ne $pair[1]){$node.SetAttribute('value',$pair[1]);$changed=$true}
     }
@@ -40,7 +41,7 @@ if($SpiceConfig){
             [IO.File]::Copy($configPath,$backup)
             [IO.File]::Replace($temp,$configPath,[System.Management.Automation.Language.NullString]::Value)
         }finally{if(Test-Path -LiteralPath $temp){Remove-Item -LiteralPath $temp}}
-        Write-Output "已设为无边框窗口，下次启动游戏生效。原配置备份：$backup"
+        Write-Output "已设为无边框窗口，触控副屏由 spice2x 按需呼出。新设置在下次启动游戏时生效。原配置备份：$backup"
     }
 }
 $name='VoltexStudio Game Recorder'

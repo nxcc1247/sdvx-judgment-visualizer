@@ -14,13 +14,13 @@ namespace VoltexScope {
     internal static class Verify {
         static void Check(bool pass,string message){if(!pass)throw new Exception(message);}
         static void CheckGameViewport(){
-            var mainSize=new Size(1080,1920);
-            foreach(var box in new[]{new Rectangle(40,80,700,1550),new Rectangle(-1610,48,1200,802),new Rectangle(60,60,300,320)})
-            foreach(var subSize in new[]{Size.Empty,new Size(1920,1080)}){
-                Rectangle main,sub;GamePicture.Layout(box,mainSize,subSize,out main,out sub);
-                Check(box.Contains(main) && main.Width>0 && Math.Abs(main.Width-main.Height*9.0/16)<=1,"main fits inside workbench viewport");
-                if(subSize.IsEmpty)Check(sub.IsEmpty,"no sub window");
-                else Check(box.Contains(sub) && sub.Width>0 && !main.IntersectsWith(sub) && Math.Abs(sub.Width-sub.Height*16.0/9)<=1,"interactive sub screen fits without covering main");
+            using(var main=new System.Windows.Forms.Form())
+            using(var sub=new System.Windows.Forms.Form()){
+                IntPtr subHandle=sub.Handle;var previous=sub.Bounds;
+                var monitor=System.Windows.Forms.Screen.FromHandle(main.Handle).Bounds;
+                GamePicture.Fullscreen(main.Handle);GamePicture.Fullscreen(main.Handle);
+                Check(main.RectangleToScreen(main.ClientRectangle)==monitor,"game client fills the physical monitor including the taskbar area");
+                Check(sub.Bounds==previous && !sub.Visible && sub.Handle==subHandle,"full screen leaves the native sub screen alone");
             }
         }
         [STAThread] static void Main(string[] args){
