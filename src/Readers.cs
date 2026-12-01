@@ -1,0 +1,167 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using Microsoft.VisualBasic.FileIO;
+
+namespace VoltexScope {
+    internal static class Readers {
+        static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+        static double Number(string s) {
+            double v;
+            if (!double.TryParse(s,NumberStyles.Float,Inv,out v) || double.IsNaN(v) || double.IsInfinity(v))
+                throw new FormatException("无效数值 " + s);
+            return v;
+        }
+        static int Int(string s) { return int.Parse(s,NumberStyles.Integer,Inv); }
+        public static Chart Load(string path) {
+            if (new FileInfo(path).Length > 32000000) throw new FormatException("原型支持 32 MB 以内的单曲文件。");
+            var ext=Path.GetExtension(path).ToLowerInvariant();
+            if (ext == ".csv") return ReadCsv(path);
+            if (ext == ".vox") return ReadVox(path);
+            throw new FormatException("请选择 .vox 谱面或逐音符 .csv。");
+        }
+        static Chart ReadCsv(string path) {
+            var notes = new List<Note>();
+            Dictionary<string,int> cols=null;
+            bool local=false;
+            using(var reader = new TextFieldParser(path)) {
+                reader.SetDelimiters(","); reader.HasFieldsEnclosedInQuotes=true;
+                while(!reader.EndOfData) {
+                    var row=reader.ReadFields();
+                    if (row==null || row.Length<2) continue;
+                    if (cols==null) {
+                        if(!row.Contains("TargetTimeSec") || !row.Contains("OffsetMs")) continue;
+                        cols=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+                        for(int i=0;i<row.Length;i++) cols[row[i].Trim()]=i;
+                        local=cols.ContainsKey("ScopeEstimate");
+                        foreach(string col in local?new[]{"Lane","NoteType","GradeName","JudgeTimeSec","EndSec","X","EndX"}:new[]{"Lane","NoteType","GradeId","GradeName","JudgeTimeSec"})
+                            if(!cols.ContainsKey(col)) throw new FormatException("逐音符表缺少 " + col);
+                        continue;
+                    }
+                    if(row.Length<=cols.Values.Max()) throw new FormatException("CSV 判定行不完整。");
+                    string name=row[cols["Lane"]].Trim().ToUpperInvariant();
+                    int lane=Array.IndexOf(Chart.Lanes,name);
+                    if(lane<0) throw new FormatException("无法识别轨道 " + name);
+                    double t=Number(row[cols["TargetTimeSec"]]);
+                    bool chip=lane<6 && row[cols["NoteType"]].Equals("Chip",StringComparison.OrdinalIgnoreCase);
+                    string label=row[cols["GradeName"]].Trim();
+                    if(t<0 || t>86400) throw new FormatException("音符时间超出单曲范围。");
+                    var n=new Note {Lane=lane,Time=t,End=t,Tick=!chip,Grade=label};
+                    if(local){
+                        string type=row[cols["NoteType"]];
+                        n.End=Number(row[cols["EndSec"]]); n.Segment=type=="Laser"; n.Tick=type=="Tick";
+                        if(n.End<t || n.End>86400)throw new FormatException("记录结束时间无效。");
+                        n.X=(float)Number(row[cols["X"]]);n.EndX=(float)Number(row[cols["EndX"]]);
+                        if(row[cols["JudgeTimeSec"]].Length>0)n.Hit=Number(row[cols["JudgeTimeSec"]]);
+                        if(row[cols["OffsetMs"]].Length>0)n.Offset=Number(row[cols["OffsetMs"]]);
+                        notes.Add(n);continue;
+                    }
+                    int grade=Int(row[cols["GradeId"]]);
+                    if(grade!=0) {
+                        double hit=Number(row[cols["JudgeTimeSec"]]);
+                        if(hit<0 || hit>86400) throw new FormatException("判定时间无效。");
+                        n.Hit=hit;
+                        if(chip && grade>=1 && grade<=9 && grade!=5) n.Offset=Number(row[cols["OffsetMs"]]);
+                    }
+                    notes.Add(n);
+                }
+            }
+            if(cols==null) throw new FormatException("找不到 sdvx_accuracy 导出的逐音符表头。");
+            return new Chart(Path.GetFileNameWithoutExtension(path),notes,true){Estimated=local};
+        }
+        public static void SaveEstimate(Chart chart,string path) {
+            if(!chart.Estimated)throw new InvalidOperationException("请选择一段已采集的估算记录。");
+            string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+            try {
+                using(var w=new StreamWriter(temp,false,new System.Text.UTF8Encoding(true))){
+                    w.WriteLine("ScopeEstimate,TargetTimeSec,EndSec,JudgeTimeSec,Lane,NoteType,GradeName,OffsetMs,X,EndX");
+                    foreach(var n in chart.Notes)
+                        w.WriteLine(string.Join(",",new[]{"1",n.Time.ToString("R",Inv),n.End.ToString("R",Inv),
+                            n.Hit.HasValue?n.Hit.Value.ToString("R",Inv):"",Chart.Lanes[n.Lane],
+                            n.Segment?"Laser":n.Tick?"Tick":n.Chip?"Chip":"Hold",n.Grade.Replace(","," "),
+                            n.Offset.HasValue?n.Offset.Value.ToString("R",Inv):"",n.X.ToString("R",Inv),n.EndX.ToString("R",Inv)}));
+                }
+                if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
+            } finally {if(File.Exists(temp))File.Delete(temp);}
+        }
+
+        sealed class Row {
+            public string Section; public string[] Fields;
+            public int M, Beat, Sub;
+        }
+        sealed class Tempo { public double Tick, Bpm, Seconds; }
+        static Chart ReadVox(string path) {
+            var rows=new List<Row>(); string section=""; int maxMeasure=1, format=0, resolution=48;
+            foreach(var raw in File.ReadLines(path)) {
+                var line=raw.Split(new[]{"//"},2,StringSplitOptions.None)[0].Trim();
+                if(line.Length==0) continue;
+                if(line[0]=='#') {
+                    if(format==2 && section.StartsWith("#TRACK") && (line=="#LINE" || line=="#ITEM"))continue;
+                    section=line.ToUpperInvariant();
+                    if(format==2 && section.StartsWith("#TRACK") && section.EndsWith(" START"))section=section.Substring(0,section.Length-6);
+                    continue;
+                }
+                if(section=="#FORMAT VERSION") {format=Int(line); continue;}
+                if(section=="#BPM") {rows.Add(new Row{Section="#BPM INFO",M=1,Beat=1,Fields=new[]{"001,01,00",line}});continue;}
+                if(section=="#BEAT RESOLUTION") {
+                    resolution=Int(line);if(resolution<1 || resolution>100000)throw new FormatException("节拍精度无效。");
+                    continue;
+                }
+                if(section!="#BEAT INFO" && section!="#BPM INFO" &&
+                    !(section.Length==7 && section.StartsWith("#TRACK") && section[6]>='1' && section[6]<='8')) continue;
+                var fields=line.Split((char[])null,StringSplitOptions.RemoveEmptyEntries);
+                var ts=fields[0].Split(',');
+                if(ts.Length!=3 || fields.Length<2) throw new FormatException("VOX 行格式错误 " + line);
+                var row=new Row {Section=section,Fields=fields,M=Int(ts[0]),Beat=Int(ts[1]),Sub=Int(ts[2])};
+                if(row.M<1 || row.M>10000 || row.Beat<1 || row.Beat>192 || row.Sub<0 || row.Sub>100000)
+                    throw new FormatException("VOX 节拍位置无效。");
+                rows.Add(row); maxMeasure=Math.Max(maxMeasure,row.M);
+            }
+            var starts=new double[maxMeasure+2]; var beatTicks=new double[maxMeasure+2];
+            var meters=rows.Where(r=>r.Section=="#BEAT INFO").ToLookup(r=>r.M);
+            int top=4,bottom=4;
+            for(int m=1;m<=maxMeasure;m++) {
+                foreach(var r in meters[m]) {if(r.Fields.Length<3)throw new FormatException("拍号缺少分母。");
+                    top=Int(r.Fields[1]); bottom=Int(r.Fields[2]);}
+                if(top<1 || top>192 || bottom<1 || bottom>192) throw new FormatException("VOX 拍号无效。");
+                beatTicks[m]=4.0*resolution/bottom; starts[m+1]=starts[m]+top*beatTicks[m];
+            }
+            Func<Row,double> tick=r=>starts[r.M]+(r.Beat-1)*beatTicks[r.M]+r.Sub;
+            var tempos=rows.Where(r=>r.Section=="#BPM INFO").Select(r=>new Tempo{Tick=tick(r),Bpm=Number(r.Fields[1])})
+                .OrderBy(b=>b.Tick).ToList();
+            if(tempos.Count==0 || tempos[0].Tick!=0)throw new FormatException("谱面缺少起始 BPM。");
+            for(int i=0;i<tempos.Count;i++) {
+                if(tempos[i].Bpm<=0 || tempos[i].Bpm>10000)throw new FormatException("BPM 超出范围。");
+                if(i>0)tempos[i].Seconds=tempos[i-1].Seconds+(tempos[i].Tick-tempos[i-1].Tick)*60/(resolution*tempos[i-1].Bpm);
+            }
+            Func<double,double> seconds=t=>{
+                int lo=0,hi=tempos.Count;
+                while(lo+1<hi){int mid=(lo+hi)/2;if(tempos[mid].Tick<=t)lo=mid;else hi=mid;}
+                var b=tempos[lo];return b.Seconds+(t-b.Tick)*60/(resolution*b.Bpm);
+            };
+            int[] lanes={6,4,0,1,2,3,5,7}; var notes=new List<Note>();
+            foreach(var group in rows.Where(r=>r.Section.StartsWith("#TRACK")).GroupBy(r=>r.Section[6]-'1')) {
+                int lane=lanes[group.Key]; Row prev=null; float prevX=0;
+                bool normalized=format>=12 || group.Any(r=>r.Fields[1].Contains(".") && Number(r.Fields[1])<=1)
+                    && group.All(r=>Number(r.Fields[1])<=1);
+                foreach(var r in group.OrderBy(tick)) {
+                    double at=tick(r),t=seconds(at);
+                    if(lane<6) {
+                        double len=Number(r.Fields[1]);
+                        if(len<0 || len>1000000)throw new FormatException("长条长度无效。");
+                        notes.Add(new Note {Lane=lane,Time=t,End=seconds(at+len)});
+                    } else {
+                        if(r.Fields.Length<3)throw new FormatException("激光节点缺少类型。");
+                        int flag=Int(r.Fields[2]); float x=(float)(Number(r.Fields[1])/(normalized?1:127));
+                        if(prev!=null && flag!=1)notes.Add(new Note{Lane=lane,Time=seconds(tick(prev)),End=t,
+                            X=prevX,EndX=x,Segment=true});
+                        prev=(flag==2)?null:r; prevX=x;
+                    }
+                }
+            }
+            return new Chart(Path.GetFileNameWithoutExtension(path),notes,false);
+        }
+    }
+}
