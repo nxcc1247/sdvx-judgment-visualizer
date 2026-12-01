@@ -4,7 +4,7 @@
 
 ## 开始使用
 
-1. 从私有仓库克隆项目，把 `VoltexStudio.exe`、`VoltexOverlay.exe` 和 `NAudio.dll` 保存在同一目录。
+1. 克隆或下载本仓库，把 `VoltexStudio.exe`、`VoltexOverlay.exe` 和 `NAudio.dll` 保存在同一目录。
 2. 双击 **VoltexStudio.exe**。进入 **本地选曲** 后会自动查找本机 SDVX 并读取歌曲、曲绘和难度。游戏关闭时也可识别。装了多个版本时，可用 **曲库位置** 指定要看的那一套。
 3. 要使用自动录制和游戏内呼出，在管理员 Windows PowerShell 中运行一次 `.\Enable-GameRecorder.ps1`。自定义绑定文件可通过 `-SpiceConfig '实际路径\spicetools.xml'` 指定。无边框设置在下次正常启动游戏时生效。
 4. SDVX 主画面使用整块显示器。**Esc** 呼出 spice2x 菜单，触控设置副屏可用 spice2x 的 **Toggle Sub Screen** 绑定呼出。
