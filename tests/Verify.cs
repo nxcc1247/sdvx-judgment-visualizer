@@ -129,6 +129,7 @@ namespace VoltexScope {
             CheckGameViewport();
             CheckDeck();
             CheckComparison();
+            CheckLaserRibbon();
             CheckLaserFeedback();
             CheckAutoAlignment();
             File.WriteAllText(p,"#FORMAT VERSION\n12\n#END\n#BEAT INFO\n001,01,00 4 4\n002,01,00 3 4\n#END\n#BPM INFO\n001,01,00 120 4\n002,01,00 60 4\n#END\n#TRACK3\n001,02,00 0 0\n002,01,00 48 0\n003,01,00 0 0\n#END\n#TRACK1\n001,01,00 0.0 1\n001,02,00 1.0 2\n#END\n");
@@ -473,6 +474,43 @@ namespace VoltexScope {
                         }
                         Check(changed,"side track reflects actual input in both projections");
                     }
+                }
+                view.Current=new Frame{Review=true,Perspective=true};
+                view.DrawToBitmap(image,view.ClientRectangle);
+                Func<int,int> rightRail=y=>Enumerable.Range(view.Width/2,view.Width/3).First(x=>{
+                    var color=image.GetPixel(x,y);
+                    return color.R>150 && color.R>color.G+35 && color.B>135;
+                });
+                int before=rightRail(judge-50),after=rightRail(judge+5),foot=rightRail(judge+60);
+                Check(foot-after>3 && Math.Abs((after-before)-(foot-after))<=2,
+                    "perspective rail keeps the same slope across and below the judgment line");
+                var above=image.GetPixel(view.Width/2+12,judge-4);
+                var below=image.GetPixel(view.Width/2+12,judge+4);
+                Check(Math.Abs(above.R-below.R)<=2,"floor gradient is continuous across the judgment line");
+            }
+        }
+        static void CheckLaserRibbon(){
+            foreach(int lane in new[]{6,7}){
+                Func<double,double,float,float,Note> segment=(a,b,x,endX)=>new Note{
+                    Lane=lane,Time=a,End=b,X=x,EndX=endX,Segment=true};
+                var f=new Frame{Notes=new List<Note>{
+                    segment(1,4,.2f,.2f),segment(4,7,.2f,.5f),segment(7,7,.5f,.8f),
+                    segment(9,10,.8f,.8f)}};
+                using(var image=new Bitmap(240,220))
+                using(var g=Graphics.FromImage(image)){
+                    g.Clear(Color.Black);
+                    PreviewHighway.DrawLasers(g,f,200,0,10,5,(x,t)=>new PointF(20+200*x,210-(float)t*20),0,220);
+                    Func<int,int,bool> ink=(x,y)=>{
+                        var color=image.GetPixel(x,y);
+                        return lane==6?color.B>90 && color.B>color.R+30:color.R>90 && color.R>color.G+30;
+                    };
+                    // Sample perpendicular to the centerline, away from the direction chevrons.
+                    Func<int,int,double,double,int> widthAt=(x,y,nx,ny)=>Enumerable.Range(-16,33).Count(d=>
+                        ink(x+(int)Math.Round(d*nx),y+(int)Math.Round(d*ny)));
+                    var diagonal=Math.Sqrt(.5);
+                    foreach(var pixels in new[]{widthAt(60,160,1,0),widthAt(90,100,diagonal,diagonal),widthAt(150,70,0,1)})
+                        Check(Math.Abs(pixels-16)<=2,"vertical, diagonal and instant slam share one on-screen thickness");
+                    Check(ink(120,70) && !ink(180,50) && ink(180,20),"continuous laser corner and separate next phrase");
                 }
             }
         }
