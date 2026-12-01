@@ -6,10 +6,6 @@ namespace VoltexScope {
     internal static class PreviewHighway {
         internal const float LaserWidthRatio=.08f;
         internal static float LaserWidth(float width){return Math.Max(4,width*LaserWidthRatio);}
-        internal static float Depth(double units){
-            double z=units/8;
-            return (float)(z<0?1-z:(1-z)/(1+1.5*z));
-        }
         internal static float WidthScale(float depth){return .28f+.72f*depth;}
         internal static float X(float center,float width,float x,float d){return center+(x-.5f)*width*WidthScale(d);}
         public static void Draw(Graphics g,Rectangle area,Frame frame,Font font){
@@ -19,7 +15,7 @@ namespace VoltexScope {
         }
         internal static void Draw(Graphics g,Frame frame,Font font,double now,float cx,float width,float top,float judge,float bottom){
             double origin=frame.Units(now),from=frame.Review?now-frame.Behind:now,until=now+frame.Ahead;
-            Func<double,float> depth=t=>Depth(frame.Units(t)-origin);
+            Func<double,float> depth=t=>frame.ScrollDepth(t,origin);
             Func<float,float,float,PointF> point=(x,d,dy)=>new PointF(X(cx,width,x,d),top+(judge-top)*d+dy);
             float foot=(bottom-top)/(judge-top);
             using(var floor=new LinearGradientBrush(new PointF(0,top),new PointF(0,bottom),Color.FromArgb(16,18,29),Color.FromArgb(32,33,46)))

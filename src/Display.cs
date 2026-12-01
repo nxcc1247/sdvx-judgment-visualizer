@@ -47,6 +47,9 @@ namespace VoltexScope {
         }
         public double ScreenTime {get{return Time+(Moving?ClockRate*Math.Min(.16,Math.Max(0,(Stopwatch.GetTimestamp()-Stamp)/(double)Stopwatch.Frequency)):0);}}
         public double Units(double t){return FixedLane>0?t*FixedLane/60:Tempo==null?t*ScrollSpeed*8/2.6:Tempo.BeatAt(t)*HiSpeed;}
+        // Width can change with perspective; along the track, eight scroll units
+        // always cover the full distance from the judgment line (1) to the top (0).
+        public float ScrollDepth(double time,double originUnits){return (float)(1-(Units(time)-originUnits)/8);}
         double TimeAt(double u){return FixedLane>0?u*60/FixedLane:Tempo==null?u*2.6/(8*ScrollSpeed):Tempo.TimeAt(u/HiSpeed);}
         public double Ahead {get{return TimeAt(Units(Time)+8)-Time;}}
         public double Behind {get{return Time-TimeAt(Units(Time)-8*.55/2.6);}}
@@ -267,7 +270,7 @@ namespace VoltexScope {
             float gap=(float)Math.Round(Math.Min(56,Width*.06f));
             bool sideVisible=CompareInputs && f.Review && f.Side!=InputSide.Hidden;
             bool slope=f.Review && f.Perspective;
-            float scale=h/(8+8*.55f/2.6f),judge=top+8*scale;
+            float judge=top+h/(1+.55f/2.6f);
             // Reserve the full footprint below the judgment line and the ribbon at
             // the outside rail. Mirroring the side track keeps B/C centered on the deck.
             float railScale=slope?PreviewHighway.WidthScale(h/(judge-top)):1;
@@ -283,7 +286,7 @@ namespace VoltexScope {
             int mask=f.ReplayChart==null?f.Mask:f.ReplayChart.MaskAt(now);
             var knobs=f.ReplayChart==null?f.Knobs:f.ReplayChart.KnobsAt(now);
             float unit=w/4;
-            Func<double,float> y=t=>slope?top+(judge-top)*PreviewHighway.Depth(f.Units(t)-units):judge-(float)(f.Units(t)-units)*scale;
+            Func<double,float> y=t=>top+(judge-top)*f.ScrollDepth(t,units);
             using(var muted=new SolidBrush(Palette.Muted))
             using(var white=new SolidBrush(Palette.Text)) using(var mint=new Pen(Palette.Mint,2)){
                 float infoLeft=Math.Max(6,Math.Min(left,(Width-276)/2));

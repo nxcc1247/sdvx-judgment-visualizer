@@ -129,6 +129,7 @@ namespace VoltexScope {
             CheckGameViewport();
             CheckDeck();
             CheckComparison();
+            CheckScrollSpeed();
             CheckLaserRibbon();
             CheckLaserFeedback();
             CheckAutoAlignment();
@@ -487,6 +488,32 @@ namespace VoltexScope {
                 var above=image.GetPixel(view.Width/2+12,judge-4);
                 var below=image.GetPixel(view.Width/2+12,judge+4);
                 Check(Math.Abs(above.R-below.R)<=2,"floor gradient is continuous across the judgment line");
+            }
+        }
+        static void CheckScrollSpeed(){
+            var frame=new Frame{FixedLane=480,Notes=new List<Note>{
+                new Note{Lane=0,Time=1,End=1},
+                new Note{Lane=6,Time=1,End=1,X=.55f,EndX=.95f,Segment=true}}};
+            using(var image=new Bitmap(400,280))
+            using(var g=Graphics.FromImage(image)){
+                foreach(bool review in new[]{false,true}){
+                    frame.Review=review;
+                    for(int i=0;i<(review?5:4);i++){
+                        frame.Time=.1+i*.25;
+                        g.Clear(Color.Black);
+                        PreviewHighway.Draw(g,frame,SystemFonts.DefaultFont,frame.Time,200,200,20,220,review?260:220);
+                        // Eight scroll units per second over 200 pixels. Every quarter
+                        // second advances the chip and the slam by exactly 50 pixels.
+                        int y=40+i*50;
+                        float width=200*(.28f+.72f*(y-20)/200f);
+                        var chip=image.GetPixel((int)(200-.375f*width),y);
+                        Check(chip.R>200 && chip.G>200 && chip.B>200,"chip scrolls at straight-track speed in preview and replay");
+                        bool laser=Enumerable.Range((int)(200+.1f*width),(int)(.3f*width)).Any(x=>{
+                            var color=image.GetPixel(x,y);return color.B>120 && color.B>color.R+35;
+                        });
+                        Check(laser,"laser and chip advance together across the judgment line");
+                    }
+                }
             }
         }
         static void CheckLaserRibbon(){
