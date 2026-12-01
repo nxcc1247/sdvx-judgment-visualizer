@@ -29,18 +29,19 @@ namespace VoltexScope {
         SongChart Chart;
         string Category {get{return kind.SelectedIndex<=0?null:kind.Text;}}
         int Grade {get{return Math.Max(0,level.SelectedIndex);}}
-        public SongBrowser(Action<Song,SongChart,bool> choose,Action back,Action import){
+        public SongBrowser(Action<Song,SongChart,bool> choose,Action back,Action import,Action pair){
             this.choose=choose;
             Dock=DockStyle.Fill;BackColor=Palette.Bg;ForeColor=Palette.Text;
             Padding=new Padding(18,12,18,14);
             var layout=Table(1);layout.RowCount=4;
             Rows(layout,54,62,-1,26);Controls.Add(layout);
-            var header=Table(4);header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            foreach(int width in new[]{92,94,100})header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,width));
+            var header=Table(5);header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            foreach(int width in new[]{92,92,94,100})header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,width));
             header.Controls.Add(TextLabel("本地曲库",19,Palette.Text),0,0);
-            header.Controls.Add(Button("曲库位置",PickRoot),1,0);
-            header.Controls.Add(Button("导入文件…",import),2,0);
-            header.Controls.Add(Button("返回工作台",back),3,0);layout.Controls.Add(header,0,0);
+            header.Controls.Add(Button("游戏同屏",pair),1,0);
+            header.Controls.Add(Button("曲库位置",PickRoot),2,0);
+            header.Controls.Add(Button("导入文件…",import),3,0);
+            header.Controls.Add(Button("返回工作台",back),4,0);layout.Controls.Add(header,0,0);
             var filters=Table(3);
             filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             filters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,102));filters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,100));

@@ -47,7 +47,7 @@ $testProfile=$null
 if($StudioId){$studio=Get-Process -Id $StudioId}else{
     $testProfile=Join-Path ([IO.Path]::GetTempPath()) ('voltex-window-'+[guid]::NewGuid().ToString('N'))
     $oldProfile=$env:VOLTEX_REPLAY_DIR
-    try{$env:VOLTEX_REPLAY_DIR=$testProfile;$studio=Start-Process -FilePath (Join-Path $project 'VoltexStudio.exe') -PassThru}
+    try{$env:VOLTEX_REPLAY_DIR=$testProfile;$studio=Start-Process -FilePath (Join-Path $project 'VoltexStudio.exe') -ArgumentList '--standalone' -PassThru}
     finally{$env:VOLTEX_REPLAY_DIR=$oldProfile}
 }
 $null=$studio.WaitForInputIdle(4000)

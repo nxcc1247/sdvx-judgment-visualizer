@@ -24,7 +24,7 @@ namespace VoltexScope {
         public bool Open(){
             Close();
             using(var game=GameRecorder.FindGame()){
-                source=game==null?IntPtr.Zero:game.MainWindowHandle;
+                source=game==null?IntPtr.Zero:ScreenPair.Find(game.Id,"- Main Screen",true);
                 if(source==IntPtr.Zero || IsIconic(source) || DwmRegisterThumbnail(owner.Handle,source,out thumb)!=0)return false;
             }
             if(Place())return true;Close();return false;

@@ -50,4 +50,4 @@ $principal=New-ScheduledTaskPrincipal -UserId $user.Name -LogonType Interactive 
 $settings=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 10 -RestartInterval (New-TimeSpan -Minutes 1)
 $null=Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force
 Start-ScheduledTask -TaskName $name
-Write-Output '后台录制已启用。游戏内按 Ctrl+Alt+F10 呼出或收起工作台。'
+Write-Output '后台录制已启用。游戏内呼出或收起工作台的快捷键显示在工作台的「游戏」栏。'

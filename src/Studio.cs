@@ -48,7 +48,7 @@ namespace VoltexScope {
         static readonly double Hz=Stopwatch.Frequency;
         [DllImport("user32.dll")] internal static extern bool SetProcessDPIAware();
         string lastGameTake;
-        readonly Label autoStatus=Hint("");
+        readonly Label autoStatus=Hint(""),shortcut=Hint("");
         long statusChecked;
         bool OpenLatestGame(){
             string path=GameWorkspace.LatestGame();
@@ -134,7 +134,8 @@ namespace VoltexScope {
             };
             sideRow.Controls.Add(inputSide,1,0);Add(controls,sideRow,33);
             Add(controls,Caption("游戏"),28);
-            Add(controls,autoStatus,24);Add(controls,Hint("游戏中呼出 / 收起  Ctrl + Alt + F10"),22);
+            Add(controls,autoStatus,24);Add(controls,shortcut,22);
+            Add(controls,Btn("游戏同屏",delegate{ArrangeDesk();}),32);
             StyleButton(pictureButton,"查看游戏原画",delegate{
                 if(picture.Active){ClosePicture();return;}
                 if(picture.Open()){highway.Visible=false;pictureButton.Text="返回谱面画面";}
@@ -163,15 +164,19 @@ namespace VoltexScope {
             seek.ValueChanged+=delegate{if(!adjusting)Seek(Earliest+(Duration-Earliest)*seek.Value/10000.0);};
             transport.Controls.Add(play,0,0);transport.Controls.Add(seek,1,0);root.Controls.Add(timeline,0,2);root.Controls.Add(transport,0,3);
             LabelStyle(detail,9,Palette.Muted);root.Controls.Add(detail,0,4);
-            browser=new SongBrowser(PickSong,CloseLibrary,OpenFile){Visible=false};Controls.Add(browser);
+            browser=new SongBrowser(PickSong,CloseLibrary,OpenFile,ArrangeDesk){Visible=false};Controls.Add(browser);
             Application.AddMessageFilter(this);FormClosed+=delegate{Application.RemoveMessageFilter(this);};
             FormClosing+=delegate(object sender,FormClosingEventArgs e){
                 if(publishingPractice && e.CloseReason==CloseReason.UserClosing){e.Cancel=true;closeAfterPublish=true;return;}
                 timer.Stop();picture.Dispose();StopMusic();music.Dispose();CloseHud();
             };
-            Shown+=delegate{SetChart(chart,mode,false);if(file!=null && file!="--game-view")LoadPath(file);else if(!OpenLatestGame())OpenLibrary();
+            Shown+=delegate{SetChart(chart,mode,false);if(file!=null && file!="--game-view" && file!="--standalone")LoadPath(file);else if(!OpenLatestGame())OpenLibrary();
+                if(file==null)GameWorkspace.Pair(Handle);
                 try{LocalTakes.MigrateLast();}catch(Exception e){message="旧回放迁移失败 · "+e.Message;}};
             timer.Interval=16;timer.Tick+=delegate{UpdateView();};timer.Start();
+        }
+        void ArrangeDesk(){
+            if(!GameWorkspace.Pair(Handle))MessageBox.Show(this,"请先运行 Enable-GameRecorder.ps1 启用本机同屏后台。","游戏同屏");
         }
         static TableLayoutPanel Pair(int first){
             var t=new TableLayoutPanel{ColumnCount=2,RowCount=1,Dock=DockStyle.Fill,Margin=Padding.Empty};
@@ -383,6 +388,7 @@ namespace VoltexScope {
             if(!running && (WindowState==FormWindowState.Minimized || !root.Visible) && channel==null)return;
             if(Stopwatch.GetTimestamp()-statusChecked>Hz*2){
                 statusChecked=Stopwatch.GetTimestamp();
+                shortcut.Text="游戏中呼出 / 收起  "+GameWorkspace.Shortcut();
                 try{autoStatus.Text=File.Exists(GameRecorder.StatusFile)?File.ReadAllText(GameRecorder.StatusFile):"自动录制 · 尚未启用后台";}
                 catch(IOException){}
             }

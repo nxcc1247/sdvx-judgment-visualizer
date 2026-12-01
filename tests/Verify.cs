@@ -13,6 +13,21 @@ using System.Web.Script.Serialization;
 namespace VoltexScope {
     internal static class Verify {
         static void Check(bool pass,string message){if(!pass)throw new Exception(message);}
+        static void CheckScreenPair(){
+            var mainSize=new Size(1080,1920);
+            var subSize=new Size(1920,1080);
+            foreach(var area in new[]{new Rectangle(0,0,1080,1872),new Rectangle(-1920,48,1920,1032),new Rectangle(0,0,800,600)})
+            foreach(bool hasSub in new[]{false,true}){
+                Rectangle main,sub,studio;
+                ScreenPair.Split(area,hasSub,mainSize,subSize,out main,out sub,out studio);
+                Check(area.Contains(main) && area.Contains(studio) && !studio.IntersectsWith(main),"game and workbench fit in work area");
+                Check(main.Width>0 && main.Height>0 && Math.Abs(main.Width-main.Height*9.0/16)<=1,"main screen aspect ratio");
+                Check(area.Height>area.Width?studio.Top>=main.Bottom:studio.Left>=main.Right,"workbench side follows monitor orientation");
+                if(hasSub)Check(area.Contains(sub) && sub.Width>0 && sub.Height>0 && Math.Abs(sub.Width-sub.Height*16.0/9)<=1 &&
+                    !main.IntersectsWith(sub) && !studio.IntersectsWith(sub),"sub screen is visible in its own space");
+                else Check(sub.IsEmpty,"single-screen cabinet");
+            }
+        }
         [STAThread] static void Main(string[] args){
             try{Run(args);}catch(Exception e){Console.WriteLine("FAIL "+e.GetType().FullName);try{Console.WriteLine(e.Message);}catch{}
                 Console.WriteLine(new StackTrace(e,false).ToString());Environment.ExitCode=1;}
@@ -94,6 +109,7 @@ namespace VoltexScope {
             }
             string dir=args[0],p=Path.Combine(dir,"tempo.vox");
             CheckControllerMapping(dir);
+            CheckScreenPair();
             CheckDeck();
             CheckComparison();
             CheckLaserFeedback();
