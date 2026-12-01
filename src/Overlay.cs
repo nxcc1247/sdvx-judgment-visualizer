@@ -13,6 +13,10 @@ namespace VoltexScope {
         readonly Highway view=new Highway();
         readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer();
         [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr hwnd,uint key,byte alpha,uint flags);
+        protected override void OnHandleCreated(EventArgs e){
+            base.OnHandleCreated(e);SetLayeredWindowAttributes(Handle,0,255,2);
+        }
         [STAThread] static void Main(string[] args){
             SetProcessDPIAware();Guid id;int pid;
             if(args.Length!=2 || !Guid.TryParseExact(args[0],"N",out id) || !int.TryParse(args[1],out pid)){
@@ -36,7 +40,7 @@ namespace VoltexScope {
         Overlay(Process owner,FrameChannel channel,EventWaitHandle stop){
             this.owner=owner;this.channel=channel;this.stop=stop;
             Text="SDVX 判定悬浮窗";FormBorderStyle=FormBorderStyle.None;TopMost=true;
-            ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;Opacity=.90;BackColor=Palette.Bg;
+            ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;BackColor=Palette.Bg;
             view.Dock=DockStyle.Fill;Controls.Add(view);Place(0,0);
             timer.Interval=16;timer.Tick+=Tick;timer.Start();FormClosed+=delegate{timer.Dispose();};
         }
@@ -51,7 +55,9 @@ namespace VoltexScope {
         void Tick(object sender,EventArgs e){
             if(stop.WaitOne(0) || owner.HasExited){Close();return;}
             var f=channel.Read();if(f==null)return;
-            Place(f.Corner,f.Monitor);view.Current=f;view.Invalidate();
+            if(f.Corner!=lastCorner || f.Monitor!=lastMonitor){Place(f.Corner,f.Monitor);lastCorner=f.Corner;lastMonitor=f.Monitor;}
+            view.Current=f;
         }
+        int lastCorner=-1,lastMonitor=-1;
     }
 }

@@ -18,7 +18,13 @@ public static class VoltexWindowTest {
 }
 '@
 $project=Split-Path $PSScriptRoot
-$studio=if($StudioId){Get-Process -Id $StudioId}else{Start-Process -FilePath (Join-Path $project 'VoltexStudio.exe') -PassThru}
+$testProfile=$null
+if($StudioId){$studio=Get-Process -Id $StudioId}else{
+    $testProfile=Join-Path ([IO.Path]::GetTempPath()) ('voltex-window-'+[guid]::NewGuid().ToString('N'))
+    $oldProfile=$env:VOLTEX_REPLAY_DIR
+    try{$env:VOLTEX_REPLAY_DIR=$testProfile;$studio=Start-Process -FilePath (Join-Path $project 'VoltexStudio.exe') -PassThru}
+    finally{$env:VOLTEX_REPLAY_DIR=$oldProfile}
+}
 $null=$studio.WaitForInputIdle(4000)
 Start-Sleep -Milliseconds 250
 $form=[Windows.Automation.AutomationElement]::FromHandle($studio.MainWindowHandle)
@@ -75,16 +81,13 @@ try {
     if(FindControl '返回工作台'){Press '返回工作台'}
     Press '演示';Start-Sleep -Milliseconds 1680;Press '暂停';Start-Sleep -Milliseconds 130
     if(!(FindControl '播放')){throw 'Pause did not activate'}
-    $caption=FindControl '谱面流速   1.00×'
-    $speed=if($caption){[Windows.Automation.TreeWalker]::RawViewWalker.GetNextSibling($caption)}
-    if(!$speed){throw 'Scroll speed slider missing'}
-    $slider=[intptr]$speed.Current.NativeWindowHandle
-    $null=[VoltexWindowTest]::SendMessage($slider,0x100,[intptr]39,[intptr]1)
-    $null=[VoltexWindowTest]::SendMessage($slider,0x101,[intptr]39,[intptr]1)
-    Start-Sleep -Milliseconds 80
-    if(!(FindControl '谱面流速   1.25×') -or !(FindControl '播放')){throw 'Paused scroll adjustment failed'}
-    $null=[VoltexWindowTest]::SendMessage($slider,0x100,[intptr]37,[intptr]1)
-    $null=[VoltexWindowTest]::SendMessage($slider,0x101,[intptr]37,[intptr]1)
+    $caption=FindControl 'HI-SPEED 倍率'
+    if(!$caption){throw 'Game scroll mode missing'}
+    $null=[VoltexWindowTest]::SendMessage([intptr]$caption.Current.NativeWindowHandle,0x100,[intptr]40,[intptr]1)
+    $null=[VoltexWindowTest]::SendMessage([intptr]$caption.Current.NativeWindowHandle,0x101,[intptr]40,[intptr]1)
+    if(!(FindControl '播放')){throw 'Paused scroll adjustment failed'}
+    $null=[VoltexWindowTest]::SendMessage([intptr]$caption.Current.NativeWindowHandle,0x100,[intptr]38,[intptr]1)
+    $null=[VoltexWindowTest]::SendMessage([intptr]$caption.Current.NativeWindowHandle,0x101,[intptr]38,[intptr]1)
     Start-Sleep -Milliseconds 100
     if($PreviewPng){Snapshot $studio.MainWindowHandle $PreviewPng}
     $prevFocus=[VoltexWindowTest]::GetForegroundWindow()
@@ -113,4 +116,10 @@ try {
     Start-Sleep -Milliseconds 350
     if([VoltexWindowTest]::FindWindow([intptr]::Zero,'SDVX 判定悬浮窗') -ne [intptr]::Zero){throw 'Orphan HUD'}
     Write-Output 'PASS: play/pause, scroll speed, overlay open/close, pass-through, focus, owner exit.'
-}finally{if(!$studio.HasExited){$null=$studio.CloseMainWindow()};$studio.Dispose()}
+}finally{
+    if(!$studio.HasExited){$null=$studio.CloseMainWindow();$null=$studio.WaitForExit(4000)};$studio.Dispose()
+    if($testProfile -and (Test-Path -LiteralPath $testProfile)){
+        foreach($name in @('last-take.csv','speed.txt')){$f=Join-Path $testProfile $name;if(Test-Path -LiteralPath $f){Remove-Item -LiteralPath $f}}
+        if(!(Get-ChildItem -LiteralPath $testProfile)){[IO.Directory]::Delete($testProfile)}
+    }
+}

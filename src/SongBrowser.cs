@@ -97,6 +97,11 @@ namespace VoltexScope {
             if(songs.Count==0 && !loading)Scan(Library.DefaultRoot());else if(!loading)ShowChart();
         }
         public void LeaveLibrary(){active=false;StopSample();Visible=false;}
+        internal Song FindSong(int id){
+            if(songs.Count>0)return songs.FirstOrDefault(s=>s.Id==id);
+            string path=root??Library.DefaultRoot();
+            return path==null?null:Library.Read(path).FirstOrDefault(s=>s.Id==id);
+        }
         void PickRoot(){
             using(var d=new FolderBrowserDialog{Description="选择 SDVX 的 contents 目录",ShowNewFolderButton=false,SelectedPath=root??""}){
                 if(d.ShowDialog(this)!=DialogResult.OK)return;

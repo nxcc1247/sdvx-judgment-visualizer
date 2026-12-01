@@ -28,6 +28,32 @@ namespace VoltexScope {
         public double Time;
         public Knobs State;
     }
+    internal struct TempoPoint {public double Time,Beat,Bpm;}
+    internal sealed class TempoMap {
+        public readonly TempoPoint[] Points;
+        public TempoMap(params TempoPoint[] points){
+            if(points.Length==0 || points[0].Time!=0)throw new FormatException("缺少起始 BPM。");
+            for(int i=0;i<points.Length;i++){
+                if(!(points[i].Bpm>0 && points[i].Bpm<=10000 && points[i].Time>=0 && points[i].Time<=86400) ||
+                    i>0 && points[i].Time<points[i-1].Time)throw new FormatException("无效的 BPM 变化。");
+                if(i>0)points[i].Beat=points[i-1].Beat+(points[i].Time-points[i-1].Time)*points[i-1].Bpm/60;
+            }
+            Points=points;
+        }
+        TempoPoint Find(double value,bool beats){
+            int lo=0,hi=Points.Length;
+            while(lo+1<hi){int m=(lo+hi)/2;if((beats?Points[m].Beat:Points[m].Time)<=value)lo=m;else hi=m;}
+            return Points[lo];
+        }
+        public double BpmAt(double t){return Find(t,false).Bpm;}
+        public double BeatAt(double t){var p=Find(t,false);return p.Beat+(t-p.Time)*p.Bpm/60;}
+        public double TimeAt(double beat){var p=Find(beat,true);return p.Time+(beat-p.Beat)*60/p.Bpm;}
+    }
+    internal struct KeyPoint {public double Time;public int Mask;public bool Baseline;}
+    internal sealed class KeyAction {
+        public double Time;public int Lane;public bool Down,Problem;public string Label;
+        public override string ToString(){return (Time<0?"−":"")+TimeSpan.FromSeconds(Math.Abs(Time)).ToString(@"mm\:ss\.fff")+"   "+Chart.Lanes[Lane]+(Down?" ↓   ":" ↑   ")+Label;}
+    }
     internal sealed class Note {
         public int Lane;
         public double Time, End;
@@ -49,9 +75,61 @@ namespace VoltexScope {
         public readonly double Duration;
         public readonly bool Replay;
         public bool Estimated;
+        public TempoMap Tempo;
+        public int SongId;
+        public string Difficulty="";
+        public double HiSpeed=3,FixedLane,EndOfTake=0;
+        public int SpeedMode=-1;
+        public double SpeedValue=3;
+        public readonly List<KeyPoint> Keys=new List<KeyPoint>();
+        public readonly List<KeyAction> Actions=new List<KeyAction>();
+        readonly Note[] heldNotes=new Note[6];
+        readonly HashSet<Note> consumed=new HashSet<Note>();
+        public void RecordKeys(double t,int next,bool baseline){
+            if(!(t>=-86400 && t<=86400) || next<0 || next>63 || Keys.Count>0 && t<Keys[Keys.Count-1].Time)
+                throw new FormatException("按键记录时间或状态无效。");
+            int old=Keys.Count==0?0:Keys[Keys.Count-1].Mask;
+            if(old==next && !baseline)return;
+            Keys.Add(new KeyPoint{Time=t,Mask=next,Baseline=baseline});
+            if(baseline){Array.Clear(heldNotes,0,6);return;}
+            for(int lane=0;lane<6;lane++){
+                int bit=1<<lane;if(((old^next)&bit)==0)continue;
+                var a=new KeyAction{Time=t,Lane=lane,Down=(next&bit)!=0};
+                var hold=heldNotes[lane];
+                if(a.Down){
+                    var near=Visible(t-MatchWindow,t+MatchWindow).Where(n=>n.Lane<6 && !n.Tick && !n.Segment).ToArray();
+                    var target=near.Where(n=>n.Lane==lane && !consumed.Contains(n) && Math.Abs(t-n.Time)<=MatchWindow)
+                        .OrderBy(n=>Math.Abs(t-n.Time)).FirstOrDefault();
+                    if(target!=null){
+                        consumed.Add(target);a.Label=(target.Chip?"短键 ":"长条头 ")+Ms((t-target.Time)*1000);
+                        if(!target.Chip)heldNotes[lane]=target;
+                    }else if((hold=near.FirstOrDefault(n=>n.Lane==lane && n.Time<=t && t<n.End))!=null){
+                        a.Label="长条中途按下";a.Problem=true;heldNotes[lane]=hold;
+                    }else{
+                        var other=near.Where(n=>n.Lane!=lane && !consumed.Contains(n) && Math.Abs(t-n.Time)<=MatchWindow)
+                            .OrderBy(n=>Math.Abs(t-n.Time)).FirstOrDefault();
+                        a.Label=other==null?"空按 / 多按":"疑似错轨 · 邻近 "+Lanes[other.Lane];a.Problem=true;
+                    }
+                }else if(hold!=null){
+                    double delta=t-hold.End;a.Problem=delta<-.001;
+                    a.Label=(a.Problem?"长条早松 ":"长条松开 ")+Ms(delta*1000);heldNotes[lane]=null;
+                }else a.Label="松开";
+                Actions.Add(a);
+            }
+        }
+        public int MaskAt(double t){
+            if(EndOfTake>0 && t>EndOfTake)return 0;
+            int lo=0,hi=Keys.Count;while(lo<hi){int m=(lo+hi)/2;if(Keys[m].Time<=t)lo=m+1;else hi=m;}
+            return lo==0?0:Keys[lo-1].Mask;
+        }
+        public KeyAction[] RecentActions(double t,int limit){
+            int lo=0,hi=Actions.Count;while(lo<hi){int m=(lo+hi)/2;if(Actions[m].Time<=t)lo=m+1;else hi=m;}
+            var items=new List<KeyAction>();for(int i=lo-1;i>=0 && items.Count<limit && Actions[i].Time>=t-1.5;i--)items.Add(Actions[i]);
+            return items.ToArray();
+        }
         public readonly List<KnobSample> KnobTrace=new List<KnobSample>();
         public void RecordKnobs(double time,Knobs state) {
-            if(!(time>=0 && time<=86400))throw new FormatException("旋钮记录时间无效。");
+            if(!(time>=-86400 && time<=86400))throw new FormatException("旋钮记录时间无效。");
             int count=KnobTrace.Count;
             if(count>0){
                 if(time<KnobTrace[count-1].Time)throw new FormatException("旋钮记录的时间顺序无效。");
@@ -85,7 +163,7 @@ namespace VoltexScope {
         }
         public Chart CopyForInput() {
             return new Chart(Title,Notes.Select(n=>new Note{Lane=n.Lane,Time=n.Time,End=n.End,X=n.X,EndX=n.EndX,
-                Segment=n.Segment,Tick=n.Tick}).ToList(),false){Estimated=true};
+                Segment=n.Segment,Tick=n.Tick}).ToList(),false){Estimated=true,Tempo=Tempo,SongId=SongId,Difficulty=Difficulty,HiSpeed=HiSpeed,FixedLane=FixedLane};
         }
         public Note Match(int lane, double time) {
             var note = Visible(time - MatchWindow, time + MatchWindow)
@@ -98,7 +176,7 @@ namespace VoltexScope {
             return note;
         }
         public static string Ms(double value) { return value.ToString("+0;-0;0",CultureInfo.InvariantCulture) + " ms"; }
-        public static string Clock(double sec) { return TimeSpan.FromSeconds(Math.Max(0,sec)).ToString(@"mm\:ss\.f"); }
+        public static string Clock(double sec) { return (sec<0?"−":"")+TimeSpan.FromSeconds(Math.Abs(sec)).ToString(@"mm\:ss\.f"); }
         public static Chart Demo() {
             var notes = new List<Note>();
             int[] order = {0,2,4,1,3,5,2,0,1,5,3,4,1,2,0,3};
@@ -112,7 +190,7 @@ namespace VoltexScope {
                 if(i%8==1) notes.Add(new Note {Lane=(i%16==1?6:7),Time=t,End=t+0.91,Segment=true,
                     X=(i%16==1?0.08f:0.92f),EndX=(i%16==1?0.63f:0.37f)});
             }
-            var chart=new Chart("示例谱面",notes,true);
+            var chart=new Chart("示例谱面",notes,true){Tempo=new TempoMap(new TempoPoint{Bpm=60/.54})};
             var knobs=new Knobs{Left=new KnobState(.08f,0),Right=new KnobState(.92f,0)};
             chart.RecordKnobs(0,knobs);
             foreach(var slide in chart.Notes.Where(n=>n.Segment)){

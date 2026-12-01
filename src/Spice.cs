@@ -37,7 +37,7 @@ namespace VoltexScope {
         public Sample[] Drain(){lock(samples){var result=samples.ToArray();samples.Clear();return result;}}
         public void Push(int mask,bool first,Knobs knobs,long stamp){
             lock(samples){
-                if(samples.Count>=256){samples.Clear();samples.Enqueue(new Sample{Mask=-1});first=true;}
+                if(samples.Count>=65536){if(samples.Count==65536)samples.Enqueue(new Sample{Mask=-1,Stamp=stamp});return;}
                 samples.Enqueue(new Sample{Mask=mask,Baseline=first,Stamp=stamp,Knobs=knobs});
             }
         }
@@ -128,9 +128,9 @@ namespace VoltexScope {
             }
             throw new FormatException("SpiceAPI 回包无效，请检查密码。");
         }
-        static IList Request(NetworkStream stream,SpiceCipher cipher,JavaScriptSerializer json,ref int id,string module){
+        internal static IList Request(NetworkStream stream,SpiceCipher cipher,JavaScriptSerializer json,ref int id,string module,string function="read",object[] args=null){
             id=id%1000000+1;
-            string request="{\"id\":"+id+",\"module\":\""+module+"\",\"function\":\"read\",\"params\":[]}\0";
+            string request=json.Serialize(new{id=id,module=module,function=function,@params=args??new object[0]})+"\0";
             byte[] bytes=Encoding.UTF8.GetBytes(request);if(cipher!=null)cipher.Transform(bytes,bytes.Length);
             stream.Write(bytes,0,bytes.Length);
             var root=json.Deserialize<Dictionary<string,object>>(ReadReply(stream,cipher));

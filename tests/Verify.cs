@@ -17,6 +17,7 @@ namespace VoltexScope {
                 Console.WriteLine(new StackTrace(e,false).ToString());Environment.ExitCode=1;}
         }
         static void Run(string[] args){
+            if(args.Length>0 && args[0]=="--game-replay"){CheckOutput(int.Parse(args[1]),Environment.GetEnvironmentVariable("VOLTEX_TEST_PASSWORD")??"");return;}
             if(args.Length>0 && args[0]=="--library"){
                 var songs=Library.Read(args[1]);var charts=songs.SelectMany(s=>s.Charts).ToArray();
                 Check(songs.Count>0 && songs.Select(s=>s.Id).Distinct().Count()==songs.Count,"song index");
@@ -72,11 +73,22 @@ namespace VoltexScope {
             Check(chart.Match(0,.475)!=null && Math.Abs(keys[0].Offset.Value+25)<.0001,"signed timing");
             Check(chart.Match(0,.49)==null && chart.Match(1,5)==null && chart.Match(0,2)==null,"no duplicate / cross-lane / hold matches");
             var estimate=chart.CopyForInput();estimate.Match(0,5.03);
+            estimate.RecordKeys(-.1,0,true);estimate.RecordKeys(.1,16,false);estimate.RecordKeys(.12,0,false);
+            estimate.RecordKeys(.492,3,false);estimate.RecordKeys(.52,0,false);
+            estimate.RecordKeys(2,1,false);estimate.RecordKeys(2.5,0,false);estimate.RecordKeys(2.65,1,false);estimate.RecordKeys(3.002,0,false);
+            estimate.EndOfTake=5.2;estimate.HiSpeed=3.7;estimate.SongId=123;estimate.Difficulty="EXH";
             var turn=new Knobs{Left=new KnobState(.98f,1),Right=new KnobState(null,-1)};
             estimate.RecordKnobs(.8,turn);estimate.RecordKnobs(1.4,new Knobs());
             string csv=Path.Combine(dir,"estimate.csv");Readers.SaveEstimate(estimate,csv);Readers.SaveEstimate(estimate,csv);
             var back=Readers.Load(csv);Check(back.Estimated && back.Replay && back.Notes.Count==4 &&
                 Math.Abs(back.Notes.Single(n=>n.Offset.HasValue).Offset.Value-30)<.0001,"estimate round trip");
+            Check(back.Keys.Count==estimate.Keys.Count && back.MaskAt(.495)==3 && back.MaskAt(.6)==0 && back.MaskAt(2.7)==1 &&
+                back.Actions.Count==10 && back.Actions.Any(a=>a.Label.StartsWith("长条早松")) && back.Actions.Any(a=>a.Label.StartsWith("空按")) &&
+                back.Actions.Any(a=>a.Label.StartsWith("长条中途")) && back.SongId==123 && back.HiSpeed==3.7,"raw edges, chords, empty press, hold, song and speed");
+            var gameFrame=new Frame{Time=1.8,Tempo=back.Tempo,HiSpeed=3,KeyActions=back.RecentActions(.5,8)};
+            Check(back.Tempo.BpmAt(1.8)==120 && back.Tempo.BpmAt(2.2)==60 &&
+                Math.Abs(gameFrame.Units(2.2)-gameFrame.Units(1.8)-1.8)<1e-8 && Frame.Decode(gameFrame.Encode()).KeyActions.Length==gameFrame.KeyActions.Length,
+                "tempo integral across transition / game display IPC");
             Check(back.KnobsAt(1).Same(turn) && !back.KnobsAt(.1).Left.Known && !back.KnobsAt(2).Right.Known,"knob trace seek");
             var motion=new KnobMotion();long t=Stopwatch.Frequency;
             Check(motion.Read(.98f,0,false,t).Direction==0 && motion.Read(.02f,0,false,t+1).Direction==1 &&
@@ -88,11 +100,11 @@ namespace VoltexScope {
             using(var sender=new FrameChannel(id,true))using(var receiver=new FrameChannel(id,false)){
                 sender.Write(new Frame{Time=1.5,Source="test",Notes=rec.Notes,Mask=4,ScrollSpeed=2,Knobs=turn});
                 var received=receiver.Read();Check(received.Time==1.5 && received.Mask==4 && received.Notes[0].Offset==-20 &&
-                    received.Ahead==1.3 && received.Behind==.275 && received.Knobs.Same(turn) && receiver.Read()==null,"IPC / scroll / knobs");
+                    Math.Abs(received.Ahead-1.3)<1e-9 && Math.Abs(received.Behind-.275)<1e-9 && received.Knobs.Same(turn) && receiver.Read()==null,"IPC / scroll / knobs");
             }
             byte[] v=Encoding.ASCII.GetBytes("Plaintext");new SpiceCipher("Key").Transform(v,v.Length);
             Check(BitConverter.ToString(v)=="BB-F3-16-E8-D9-40-AF-0A-D3","RC4 test vector");
-            Peer("");Peer("private-test");
+            Peer("");Peer("private-test");ReplayPeer(true);ReplayPeer(false);
             foreach(string music in args.Skip(1)){
                 var files=Directory.GetFiles(music,"*.vox",SearchOption.AllDirectories).OrderBy(s=>s,StringComparer.Ordinal).ToArray();
                 int complete=0,failed=0;long notes=0;
@@ -105,6 +117,71 @@ namespace VoltexScope {
                 Check(complete==files.Length && complete>0,"VOX library regressions");
             }
             Console.WriteLine("PASS: controller mappings, chart timing, grades, knobs, estimates, IPC, fragmented plain/encrypted API, reconnect.");
+        }
+        static void ReplayPeer(bool offline){
+            var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();
+            var writes=new List<string>();var reset=new HashSet<string>();Exception serverError=null;
+            using(var wrote=new ManualResetEvent(false)){
+                var server=new Thread(delegate(){
+                    try{using(var c=listener.AcceptTcpClient())using(var stream=c.GetStream()){
+                        var json=new JavaScriptSerializer();
+                        while(true){
+                            var bytes=new List<byte>();int b;
+                            while((b=stream.ReadByte())>0)bytes.Add((byte)b);if(b<0)break;
+                            var req=json.Deserialize<Dictionary<string,object>>(Encoding.UTF8.GetString(bytes.ToArray()));
+                            string module=(string)req["module"],fn=(string)req["function"];object data=new object[0];
+                            if(fn=="launcher")data=new[]{new{args=offline?new[]{"-ea"}:new string[0]}};
+                            else if(fn=="read")data=(module=="buttons"?Chart.Lanes.Take(6):Chart.Lanes.Skip(6)).Select(n=>new object[]{n,0,false}).ToArray();
+                            else{
+                                foreach(System.Collections.IList a in (System.Collections.IList)req["params"]){
+                                    if(fn=="write_reset"){Check(a.Count==1,"named reset");reset.Add((string)a[0]);}
+                                    else{writes.Add((string)a[0]);if("BT-A".Equals(a[0]) && Convert.ToDouble(a[1])==1)wrote.Set();}
+                                }
+                            }
+                            byte[] reply=Encoding.UTF8.GetBytes(json.Serialize(new{id=req["id"],errors=new string[0],data=data})+"\0");stream.Write(reply,0,reply.Length);
+                        }
+                    }}catch(Exception e){serverError=e;}
+                });server.IsBackground=true;server.Start();
+                var chart=Chart.Demo().CopyForInput();chart.RecordKeys(0,0,true);chart.RecordKeys(.03,1,false);chart.RecordKeys(3,0,false);
+                chart.RecordKnobs(0,new Knobs{Left=new KnobState(.2f,0),Right=new KnobState(.9f,0)});chart.EndOfTake=3.1;
+                var r=new GameReplay(chart,((IPEndPoint)listener.LocalEndpoint).Port,"",()=>true);r.Prepare();
+                try{
+                    for(int i=0;i<120 && !r.Ready && !r.Done;i++)Thread.Sleep(10);
+                    Check(r.Ready==offline && !wrote.WaitOne(0),"no pre-cue writes / offline detection");
+                    if(offline){r.Cue(Stopwatch.GetTimestamp());Check(wrote.WaitOne(1000),"scheduled down");r.Cancel();}
+                    r.Wait();Check(server.Join(1800) && serverError==null,"replay peer shutdown");
+                    Check(offline?reset.SetEquals(Chart.Lanes):writes.Count==0 && reset.Count==0,"cancel reset and online refusal");
+                }finally{r.Cancel();r.Wait();listener.Stop();}
+            }
+        }
+        static void CheckOutput(int port,string password){
+            var c=Chart.Demo().CopyForInput();c.RecordKeys(0,0,true);c.RecordKeys(.1,3,false);c.RecordKeys(.37,2,false);c.RecordKeys(.57,0,false);
+            c.RecordKeys(.65,32,false);c.RecordKeys(.86,0,false);c.EndOfTake=1;
+            c.RecordKnobs(0,new Knobs{Left=new KnobState(.15f,0),Right=new KnobState(.8f,0)});
+            c.RecordKnobs(.4,new Knobs{Left=new KnobState(.35f,1),Right=new KnobState(.6f,-1)});
+            using(var monitor=new SpiceReader(port,password)){
+                monitor.Start();var replay=new GameReplay(c,port,password,()=>true);
+                try{
+                    replay.Prepare();for(int i=0;i<80 && !replay.Ready && !replay.Done;i++)Thread.Sleep(25);
+                    Check(replay.Ready,replay.Status);Thread.Sleep(120);
+                    replay.Cue(Stopwatch.GetTimestamp());replay.Wait();Thread.Sleep(100);
+                    Check(replay.Status=="本局输入回放完毕。",replay.Status);
+                    var samples=monitor.Drain();
+                    Check(new[]{3,2,32,0}.All(m=>samples.Any(x=>x.Mask==m)) && samples.Any(x=>x.Knobs.Left.Position.HasValue &&
+                        x.Knobs.Right.Position.HasValue && Math.Abs(x.Knobs.Left.Position.Value-.35)<.002 && Math.Abs(x.Knobs.Right.Position.Value-.6)<.002),
+                        "spice64 observed button edges / sustained holds / analog writes");
+                    using(var client=new TcpClient("127.0.0.1",port)){
+                        client.ReceiveTimeout=1000;
+                        var cipher=password.Length==0?null:new SpiceCipher(password);int id=0;
+                        foreach(string module in new[]{"buttons","analogs"}){
+                            var state=SpiceReader.Request(client.GetStream(),cipher,new JavaScriptSerializer(),ref id,module);
+                            Check(state!=null && state.Cast<System.Collections.IList>().Where(row=>Chart.Lanes.Contains(row[0] as string))
+                                .All(row=>!true.Equals(row[2])),"all replay overrides released");
+                        }
+                    }
+                    Console.WriteLine("PASS: real spice64 returned chord, staggered release, extra FX press and both analogs.");
+                }finally{replay.Cancel();replay.Wait();}
+            }
         }
         static void CheckControllerMapping(string dir){
             string file=Path.Combine(dir,"controller.xml");

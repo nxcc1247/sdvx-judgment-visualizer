@@ -25,6 +25,8 @@ namespace VoltexScope {
         static Chart ReadCsv(string path) {
             var notes = new List<Note>();
             var knobs = new List<KnobSample>();
+            var raw=new List<KeyPoint>();var tempos=new List<TempoPoint>();
+            int songId=0,speedMode=-1;string difficulty="";double hi=3,fixedLane=0,endOfTake=0,speedValue=3;
             Dictionary<string,int> cols=null;
             bool local=false, readingKnobs=false;
             using(var reader = new TextFieldParser(path)) {
@@ -44,6 +46,19 @@ namespace VoltexScope {
                         continue;
                     }
                     if (cols==null) {
+                        if(row[0]=="ScopeTake" && row.Length==7 && row[1]=="2"){
+                            songId=Int(row[2]);difficulty=row[3];hi=Number(row[4]);fixedLane=Number(row[5]);endOfTake=Number(row[6]);
+                            if(hi<=0 || fixedLane<0 || fixedLane>3000 || endOfTake<0 || endOfTake>86400)
+                                throw new FormatException("回放参数无效。");
+                            continue;
+                        }
+                        if(row[0]=="SpeedSetting" && row.Length==3){
+                            speedMode=Int(row[1]);speedValue=Number(row[2]);
+                            if(speedMode<0 || speedMode>2 || speedValue<=0 || speedValue>3000)throw new FormatException("流速模式无效。");
+                            continue;
+                        }
+                        if(row[0]=="Tempo" && row.Length==3){tempos.Add(new TempoPoint{Time=Number(row[1]),Bpm=Number(row[2])});continue;}
+                        if(row[0]=="Keys" && row.Length==4){raw.Add(new KeyPoint{Time=Number(row[1]),Mask=Int(row[2]),Baseline=Int(row[3])==1});continue;}
                         if(!row.Contains("TargetTimeSec") || !row.Contains("OffsetMs")) continue;
                         cols=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
                         for(int i=0;i<row.Length;i++) cols[row[i].Trim()]=i;
@@ -81,7 +96,10 @@ namespace VoltexScope {
                 }
             }
             if(cols==null) throw new FormatException("找不到 sdvx_accuracy 导出的逐音符表头。");
-            var chart=new Chart(Path.GetFileNameWithoutExtension(path),notes,true){Estimated=local};
+            var chart=new Chart(Path.GetFileNameWithoutExtension(path),notes,true){Estimated=local,
+                SongId=songId,Difficulty=difficulty,HiSpeed=hi,FixedLane=fixedLane,EndOfTake=endOfTake,SpeedMode=speedMode,SpeedValue=speedValue};
+            if(tempos.Count>0)chart.Tempo=new TempoMap(tempos.ToArray());
+            foreach(var k in raw)chart.RecordKeys(k.Time,k.Mask,k.Baseline);
             foreach(var k in knobs)chart.RecordKnobs(k.Time,k.State);
             return chart;
         }
@@ -97,6 +115,11 @@ namespace VoltexScope {
             string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
             try {
                 using(var w=new StreamWriter(temp,false,new System.Text.UTF8Encoding(true))){
+                    w.WriteLine(string.Join(",",new[]{"ScopeTake","2",chart.SongId.ToString(Inv),chart.Difficulty,
+                        chart.HiSpeed.ToString("R",Inv),chart.FixedLane.ToString("R",Inv),chart.EndOfTake.ToString("R",Inv)}));
+                    if(chart.SpeedMode>=0)w.WriteLine("SpeedSetting,"+chart.SpeedMode.ToString(Inv)+","+chart.SpeedValue.ToString("R",Inv));
+                    if(chart.Tempo!=null)foreach(var p in chart.Tempo.Points)w.WriteLine("Tempo,"+p.Time.ToString("R",Inv)+","+p.Bpm.ToString("R",Inv));
+                    foreach(var k in chart.Keys)w.WriteLine("Keys,"+k.Time.ToString("R",Inv)+","+k.Mask.ToString(Inv)+","+(k.Baseline?"1":"0"));
                     w.WriteLine("ScopeEstimate,TargetTimeSec,EndSec,JudgeTimeSec,Lane,NoteType,GradeName,OffsetMs,X,EndX");
                     foreach(var n in chart.Notes)
                         w.WriteLine(string.Join(",",new[]{"1",n.Time.ToString("R",Inv),n.End.ToString("R",Inv),
@@ -186,7 +209,7 @@ namespace VoltexScope {
                     }
                 }
             }
-            return new Chart(Path.GetFileNameWithoutExtension(path),notes,false);
+            return new Chart(Path.GetFileNameWithoutExtension(path),notes,false){Tempo=new TempoMap(tempos.Select(p=>new TempoPoint{Time=p.Seconds,Bpm=p.Bpm}).ToArray())};
         }
     }
 }

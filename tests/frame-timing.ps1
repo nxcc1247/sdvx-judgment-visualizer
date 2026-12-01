@@ -1,0 +1,63 @@
+param([string]$Revision)
+$ErrorActionPreference='Stop'
+$project=Split-Path $PSScriptRoot
+$temp=Join-Path ([IO.Path]::GetTempPath()) ('voltex-frame-'+[guid]::NewGuid().ToString('N'))
+$null=New-Item -ItemType Directory -Path $temp
+$proc=$null
+try {
+    if($Revision){
+        $archive=Join-Path $temp 'sources.zip'
+        git -C $project archive -o $archive $Revision -- src build.ps1
+        if($LASTEXITCODE){throw 'Revision not found'}
+        Expand-Archive -LiteralPath $archive -DestinationPath $temp
+    }else{
+        Copy-Item -LiteralPath (Join-Path $project 'src') -Destination $temp -Recurse
+        Copy-Item -LiteralPath (Join-Path $project 'build.ps1') -Destination $temp
+    }
+    $display=Join-Path $temp 'src\Display.cs'
+    $code=[IO.File]::ReadAllText($display)
+    $time=if($code.Contains('double ScreenTime')){'Current.ScreenTime'}else{'Current.Time'}
+    $method='protected override void OnPaint(PaintEventArgs e){'
+    $probe=@'
+static class FrameProbe {
+    static long first,last;static double old=-1;static bool finished;
+    static readonly System.Collections.Generic.List<double> intervals=new System.Collections.Generic.List<double>();
+    public static void Measure(double t){
+        if(finished || t<=.2 || t==old)return;
+        old=t;long stamp=System.Diagnostics.Stopwatch.GetTimestamp();
+        double hz=System.Diagnostics.Stopwatch.Frequency;
+        if(first==0)first=stamp;
+        if(last>0)intervals.Add((stamp-last)*1000/hz);last=stamp;
+        if(stamp-first<hz*4)return;
+        finished=true;intervals.Sort();
+        string name=System.Diagnostics.Process.GetCurrentProcess().ProcessName;
+        System.IO.File.WriteAllText(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,name+".timing"),
+            string.Format("{0}: {1:0.0} distinct painted positions/s, p95 {2:0.0} ms",name,intervals.Count*hz/(stamp-first),intervals[(int)(intervals.Count*.95)]));
+    }
+}
+'@
+    $code=$code.Replace('internal class Highway : Control {',$probe+"`n    internal class Highway : Control {")
+    [IO.File]::WriteAllText($display,$code.Replace($method,$method+"if(Current!=null)FrameProbe.Measure("+$time+");"))
+    & (Join-Path $temp 'build.ps1')
+    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+    Add-Type 'using System;using System.Runtime.InteropServices;public class TimingClick{[DllImport("user32.dll")]public static extern IntPtr SendMessage(IntPtr h,int m,IntPtr w,IntPtr l);}'
+    $proc=Start-Process (Join-Path $temp 'VoltexStudio.exe') -PassThru
+    $null=$proc.WaitForInputIdle(5000);Start-Sleep -Milliseconds 350
+    $form=[Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
+    foreach($name in @('返回工作台','打开悬浮窗','演示')){
+        $button=$form.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$name))
+        if(!$button){throw "Missing $name"}
+        $null=[TimingClick]::SendMessage([intptr]$button.Current.NativeWindowHandle,0xf5,0,0)
+        Start-Sleep -Milliseconds 150
+    }
+    for($i=0;$i -lt 60 -and @(Get-ChildItem $temp -Filter '*.timing').Count -lt 2;$i++){Start-Sleep -Milliseconds 150}
+    $logs=@(Get-ChildItem $temp -Filter '*.timing')
+    $logs | ForEach-Object {Get-Content -LiteralPath $_.FullName}
+    if($logs.Count -ne 2){throw ('Both windows must render the sample; present: '+($logs.Name -join ', '))}
+}finally{
+    if($proc -and !$proc.HasExited){$null=$proc.CloseMainWindow();$null=$proc.WaitForExit(4500)}
+    Start-Sleep -Milliseconds 350
+    $target=[IO.Path]::GetFullPath($temp)
+    if([IO.Path]::GetDirectoryName($target) -eq [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') -and
+        [IO.Path]::GetFileName($target) -match '^voltex-frame-[0-9a-f]{32}$'){Remove-Item -LiteralPath $target -Recurse -Force}
+}
