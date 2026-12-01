@@ -12,11 +12,14 @@ namespace VoltexScope {
         static readonly Encoding Bytes=Encoding.GetEncoding(28591);
         static readonly CultureInfo Inv=CultureInfo.InvariantCulture;
         sealed class Row {
-            public int Bar,Beat,Sub;public string[] Values;
+            public int Bar,Beat,Sub;public string[] Values;public string Tail;
             public string At(string pos){return pos+"\t"+string.Join("\t",Values);}
         }
-        readonly Dictionary<string,List<string>> sections=new Dictionary<string,List<string>>();
-        readonly List<string> order=new List<string>();
+        sealed class Section {
+            public string Header,Key;public readonly List<string> Lines=new List<string>();
+            public Row[] Rows;
+        }
+        readonly List<Section> sections=new List<Section>();
         readonly double[] starts,beatTicks;
         readonly int first,last,resolution;
         readonly bool normalizedLaser;
@@ -27,28 +30,30 @@ namespace VoltexScope {
             if(data.Length==0)return null;
             var v=data[0].Split(',');int m,k,s;
             if(v.Length!=3 || !int.TryParse(v[0],out m) || !int.TryParse(v[1],out k) || !int.TryParse(v[2],out s))return null;
-            return new Row{Bar=m,Beat=k,Sub=s,Values=data.Skip(1).ToArray()};
+            if(m<1 || m>10000 || k<1 || s<0)throw new InvalidDataException("无效的 VOX 时间坐标："+data[0]);
+            return new Row{Bar=m,Beat=k,Sub=s,Values=data.Skip(1).ToArray(),Tail=line.TrimStart().Substring(data[0].Length)};
         }
         public PracticeChart(string path,Chart chart,int first,int last){
             if(first<1 || last<first || last>=chart.Measures.Length)throw new ArgumentOutOfRangeException("练习范围");
             this.first=first;this.last=last;
-            string key=null;
+            Section current=null;
             foreach(string line in File.ReadLines(path,Bytes)){
                 string tag=line.Trim();
-                if(tag=="#END"){key=null;continue;}
-                if(tag.StartsWith("#")){
-                    key=tag;if(sections.ContainsKey(key))throw new InvalidDataException("当前 VOX 分段格式不支持截取："+key);
-                    order.Add(key);sections[key]=new List<string>();continue;
+                if(tag.Equals("#END",StringComparison.OrdinalIgnoreCase)){current=null;continue;}
+                bool trackMarker=current!=null && current.Key.StartsWith("#TRACK") && (tag=="#LINE" || tag=="#ITEM" || tag=="#SONG");
+                if(!trackMarker && tag.Length>1 && tag[0]=='#' && char.IsLetter(tag[1])){
+                    current=new Section{Header=tag,Key=tag.ToUpperInvariant()};sections.Add(current);continue;
                 }
-                if(key!=null)sections[key].Add(line);
+                if(current!=null)current.Lines.Add(line);
             }
-            if(!sections.ContainsKey("#BEAT INFO") || !sections.ContainsKey("#BPM INFO"))throw new InvalidDataException("这份旧版 VOX 缺少可截取的节拍或 BPM 表。");
-            normalizedLaser=sections.ContainsKey("#FORMAT VERSION") && int.Parse(sections["#FORMAT VERSION"].First(s=>s.Trim().Length>0),Inv)>=12;
-            resolution=sections.ContainsKey("#BEAT RESOLUTION")?int.Parse(sections["#BEAT RESOLUTION"].First(s=>s.Trim().Length>0),Inv):48;
-            int lastRow=sections.Values.SelectMany(lines=>lines).Select(Parse).Where(row=>row!=null).Select(row=>row.Bar).DefaultIfEmpty(last).Max();
-            if(lastRow>10000)throw new InvalidDataException("小节编号超出范围。");
+            var byName=sections.ToLookup(s=>s.Key);
+            if(!byName.Contains("#BEAT INFO") || !(byName.Contains("#BPM INFO") || byName.Contains("#BPM")))throw new InvalidDataException("谱面缺少节拍或 BPM 表。");
+            Func<string,int,int> number=(name,fallback)=>byName.Contains(name)?int.Parse(byName[name].First().Lines.First(s=>s.Trim().Length>0),Inv):fallback;
+            normalizedLaser=number("#FORMAT VERSION",0)>=12;resolution=number("#BEAT RESOLUTION",48);
+            foreach(var section in sections)section.Rows=section.Lines.Select(Parse).ToArray();
+            int lastRow=sections.SelectMany(section=>section.Rows).Where(row=>row!=null).Select(row=>row.Bar).DefaultIfEmpty(last).Max();
             starts=new double[Math.Max(chart.Measures.Length+1,lastRow+2)];beatTicks=new double[starts.Length];
-            var meters=sections["#BEAT INFO"].Select(Parse).Where(r=>r!=null).ToLookup(r=>r.Bar);
+            var meters=byName["#BEAT INFO"].SelectMany(s=>s.Rows).Where(r=>r!=null).ToLookup(r=>r.Bar);
             int top=4,bottom=4;
             for(int i=1;i<starts.Length-1;i++){
                 foreach(var meter in meters[i]){top=int.Parse(meter.Values[0],Inv);bottom=int.Parse(meter.Values[1],Inv);}
@@ -61,6 +66,30 @@ namespace VoltexScope {
         string Position(Row r){return (r.Bar-first+2).ToString("000") + ","+r.Beat.ToString("00")+","+r.Sub.ToString("00");}
         string End {get{return (last-first+3).ToString("000")+",01,00";}}
         const string Start="002,01,00",Intro="001,01,00";
+        // EXMC_LABEL sets a persistent value independently for each label ID.
+        // One-shot effects, such as sound cues, must not be replayed from before A.
+        static string StateChannel(Row r){
+            var v=r.Values;
+            if(v.Length>=6 && v[0]=="SpecialN" && v[3]=="EXMC_LABEL")return "label "+v[4];
+            if(v.Length>=4 && v[0]=="SpecialN" && (v[3]=="LIVE2D" || v[3]=="FRAME" || v[3]=="LANECOL" || v[3]=="LANECLEARCOL"))return v[3];
+            if(v.Length>=3 && (v[0]=="ManualSpeed" || v[0]=="BAROFF") && v[2]=="0")return v[0];
+            return null;
+        }
+        void WriteEvents(Section section,List<string> output){
+            bool control=section.Key.EndsWith("SPCONTROLER",StringComparison.Ordinal);
+            if(control){
+                var before=section.Rows.Where(r=>r!=null && Tick(r)<a).OrderBy(Tick).ToList();
+                var state=before.Where(r=>StateChannel(r)!=null).GroupBy(StateChannel).Select(g=>g.Last());
+                foreach(var r in before.Where(r=>Tick(r)==0 && StateChannel(r)==null &&
+                    !(r.Values.Length>3 && r.Values[0]=="SpecialN" && (r.Values[3]=="SE" || r.Values[3]=="SE2"))).Concat(state).OrderBy(Tick))
+                    output.Add(Intro+r.Tail);
+            }
+            for(int i=0;i<section.Rows.Length;i++){
+                var r=section.Rows[i];
+                if(r==null)output.Add(section.Lines[i]);
+                else if(Tick(r)>=a && Tick(r)<b)output.Add(Position(r)+r.Tail);
+            }
+        }
         void Laser(List<string> output,List<Row> group){
             if(group.Count==0)return;
             var clipped=new List<KeyValuePair<string,string[]>>();
@@ -86,33 +115,34 @@ namespace VoltexScope {
         }
         public void Write(string path){
             var output=new List<string>();
-            foreach(string key in order){
-                output.Add(key);var rows=sections[key].Select(Parse).Where(r=>r!=null).ToList();
-                if(key=="#END POSITION")output.Add(End);
+            foreach(var section in sections){
+                string key=section.Key;
+                if(key.StartsWith("#TRACK") && key.EndsWith(" START"))key=key.Substring(0,key.Length-6);
+                output.Add(section.Header);var rows=section.Rows.Where(r=>r!=null);
+                if(key=="#END POSITION" || key=="#END POSISION")output.Add(End);
                 else if(key=="#BEAT INFO" || key=="#BPM INFO" || key=="#TILT MODE INFO"){
                     var initial=rows.LastOrDefault(r=>r.Bar<=first && Tick(r)<=a);
                     if(initial!=null)output.Add(initial.At(Intro));
                     foreach(var r in rows.Where(r=>r.Bar<=last && Tick(r)>a))output.Add(r.At(Position(r)));
                 }else if(key=="#TRACK1" || key=="#TRACK8" || key=="#TRACK ORIGINAL L" || key=="#TRACK ORIGINAL R"){
                     var group=new List<Row>();
-                    foreach(var r in rows){
+                    for(int i=0;i<section.Rows.Length;i++){
+                        var r=section.Rows[i];
+                        if(r==null){if(section.Lines[i].StartsWith("#")){Laser(output,group);group.Clear();output.Add(section.Lines[i]);}continue;}
                         if(r.Values[1]=="1"){Laser(output,group);group.Clear();}
                         group.Add(r);if(r.Values[1]=="2"){Laser(output,group);group.Clear();}
                     }
                     Laser(output,group);
                 }else if(Regex.IsMatch(key,@"^#TRACK[2-7]$")){
-                    foreach(var r in rows){
+                    for(int i=0;i<section.Rows.Length;i++){
+                        var r=section.Rows[i];if(r==null){output.Add(section.Lines[i]);continue;}
                         double t=Tick(r),duration=double.Parse(r.Values[0],Inv);
                         if(t>=b || t<a && t+duration<=a)continue;
-                        r.Values[0]=Math.Max(0,Math.Min(b,t+duration)-Math.Max(a,t)).ToString("0",Inv);
-                        output.Add(r.At(t<a?Start:Position(r)));
+                        var values=(string[])r.Values.Clone();
+                        values[0]=Math.Max(0,Math.Min(b,t+duration)-Math.Max(a,t)).ToString("0",Inv);
+                        output.Add((t<a?Start:Position(r))+"\t"+string.Join("\t",values));
                     }
-                }else if(key.StartsWith("#TRACK") || key=="#SPCONTROLER" || key=="#LYRIC INFO"){
-                    if(key=="#SPCONTROLER")foreach(var r in rows.Where(r=>r.Bar==1 && r.Beat==1 && r.Sub==0))output.Add(r.At(Intro));
-                    foreach(var r in rows.Where(r=>r.Bar>=first && r.Bar<=last))output.Add(r.At(Position(r)));
-                }else if(rows.Count>0){
-                    throw new InvalidDataException("此版本含尚未支持的时间段："+key);
-                }else output.AddRange(sections[key]);
+                }else WriteEvents(section,output);
                 output.Add("#END");output.Add("");
             }
             File.WriteAllLines(path,output,Bytes);

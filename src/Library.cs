@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Xml;
 
 namespace VoltexScope {
@@ -25,15 +26,33 @@ namespace VoltexScope {
         static readonly string[] Labels={"NOV","ADV","EXH","INF","MXM","ULT"};
         static readonly string[] Specials={"INF","INF","INF","GRV","HVN","VVD","XCD","NBL"};
         static readonly string Settings=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"VoltexStudio","library.txt");
+        static string AutoSettings {get{return Path.Combine(Path.GetDirectoryName(Settings),"library-auto.txt");}}
+        static string ReadPath(string file){
+            try{return File.Exists(file)?File.ReadAllText(file).Trim():null;}catch(IOException){}catch(UnauthorizedAccessException){}
+            return null;
+        }
         internal static string ConfiguredRoot(){
-            string saved=null;
-            try{if(File.Exists(Settings))saved=File.ReadAllText(Settings);}catch(IOException){}
-            return new[]{saved,Environment.GetEnvironmentVariable("SDVX_CONTENTS"),AppDomain.CurrentDomain.BaseDirectory,@"D:\sdvx\LAZY_KFC\contents"}.FirstOrDefault(IsRoot);
+            return new[]{ReadPath(Settings),Environment.GetEnvironmentVariable("SDVX_CONTENTS")}.FirstOrDefault(IsRoot);
         }
         public static string DefaultRoot(){
             string root=ConfiguredRoot();
             if(root!=null)return root;
-            using(var game=GameRecorder.FindGame()){return game==null?null:Path.GetDirectoryName(game.MainModule.FileName);}
+            using(var game=GameRecorder.FindGame()){if(game!=null){root=GameRecorder.GameRoot(game);if(root!=null)return root;}}
+            string cached=ReadPath(AutoSettings);
+            if(Installation.IsSdvx(cached))return cached;
+            string binding=ReadPath(Path.Combine(LocalTakes.Root,"bindings-path.txt"));
+            return Installation.Nearby(AppDomain.CurrentDomain.BaseDirectory) ??
+                (File.Exists(binding)?Installation.Nearby(Path.GetDirectoryName(binding)):null);
+        }
+        internal static string DiscoverRoot(CancellationToken token){
+            token.ThrowIfCancellationRequested();
+            string dir=DefaultRoot()??Installation.SearchLocalDisks(token);
+            token.ThrowIfCancellationRequested();
+            if(dir!=null && !string.Equals(dir,ReadPath(AutoSettings),StringComparison.OrdinalIgnoreCase)){
+                try{Directory.CreateDirectory(Path.GetDirectoryName(AutoSettings));File.WriteAllText(AutoSettings,dir);}
+                catch(IOException){}catch(UnauthorizedAccessException){}
+            }
+            return dir;
         }
         public static bool IsRoot(string dir){return !string.IsNullOrEmpty(dir) && Directory.Exists(Path.Combine(dir,"data","music"));}
         public static void Remember(string dir){Directory.CreateDirectory(Path.GetDirectoryName(Settings));File.WriteAllText(Settings,dir);}
@@ -73,19 +92,29 @@ namespace VoltexScope {
             }
             return title+" · "+chart.Difficulty;
         }
-        public static List<Song> Read(string root){
+        static string[] Entries(string folder,bool files,Action<string> issue){
+            try{return files?Directory.GetFiles(folder):Directory.GetDirectories(folder);}
+            catch(IOException){if(issue!=null)issue(folder);}catch(UnauthorizedAccessException){if(issue!=null)issue(folder);}
+            return new string[0];
+        }
+        public static List<Song> Read(string root,CancellationToken token=default(CancellationToken),Action<string> issue=null){
             if(!IsRoot(root))throw new DirectoryNotFoundException("请选择包含 data/music 的游戏 contents 目录。");
             var layers=new List<string>{Path.Combine(root,"data")};
             string mods=Path.Combine(root,"data_mods");
-            if(Directory.Exists(mods))layers.AddRange(Directory.GetDirectories(mods).Where(p=>!Path.GetFileName(p).StartsWith("_") &&
+            if(Directory.Exists(mods))layers.AddRange(Entries(mods,false,issue).Where(p=>!Path.GetFileName(p).StartsWith("_") &&
                 !Path.GetFileName(p).Equals(PracticeSlot.Layer,StringComparison.OrdinalIgnoreCase)).OrderBy(p=>p,StringComparer.OrdinalIgnoreCase));
             var metadata=new Dictionary<int,XmlNode>();
             var folders=new Dictionary<int,List<string>>();
             foreach(var layer in layers){
-                ReadDatabase(Path.Combine(layer,"others","music_db.xml"),metadata);
-                ReadDatabase(Path.Combine(layer,"others","music_db.merged.xml"),metadata);
+                token.ThrowIfCancellationRequested();
+                foreach(var name in new[]{"music_db.xml","music_db.merged.xml"}){
+                    string file=Path.Combine(layer,"others",name);
+                    try{ReadDatabase(file,metadata);}
+                    catch(XmlException){if(issue!=null)issue(file);}catch(IOException){if(issue!=null)issue(file);}
+                    catch(UnauthorizedAccessException){if(issue!=null)issue(file);}
+                }
                 var music=Path.Combine(layer,"music");if(!Directory.Exists(music))continue;
-                foreach(string path in Directory.EnumerateDirectories(music)){
+                foreach(string path in Entries(music,false,issue)){
                     int id;if(!int.TryParse(Path.GetFileName(path).Split('_')[0],out id))continue;
                     List<string> group;if(!folders.TryGetValue(id,out group))folders[id]=group=new List<string>();
                     group.Add(path);
@@ -94,8 +123,9 @@ namespace VoltexScope {
             bool tenths=metadata.Values.Any(n=>Number(Value(n,"difficulty/exhaust/difnum"))>20);
             var songs=new List<Song>();
             foreach(var group in folders.OrderBy(p=>p.Key)){
+                token.ThrowIfCancellationRequested();
                 var files=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
-                foreach(var folder in group.Value)foreach(var f in Directory.EnumerateFiles(folder))files[Path.GetFileName(f)]=f;
+                foreach(var folder in group.Value)foreach(var f in Entries(folder,true,issue))files[Path.GetFileName(f)]=f;
                 XmlNode meta;metadata.TryGetValue(group.Key,out meta);
                 string stem=Path.GetFileName(group.Value.Last()),idText=stem.Split('_')[0];
                 var song=new Song{Id=group.Key,Title=Value(meta,"info/title_name"),Artist=Value(meta,"info/artist_name")};

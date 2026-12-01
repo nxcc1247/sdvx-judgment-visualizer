@@ -155,7 +155,7 @@ namespace VoltexScope {
             return lo;
         }
         public bool MissedHead(Note n,double recordedThrough){
-            return AutoTiming!="scene" && Keys.Count>0 && n.Lane<6 && !n.Tick && !n.Segment && n.Time>=Keys[0].Time &&
+            return !n.Hit.HasValue && AutoTiming!="scene" && Keys.Count>0 && n.Lane<6 && !n.Tick && !n.Segment && n.Time>=Keys[0].Time &&
                 n.Time+MatchWindow<=recordedThrough && !consumed.Contains(n);
         }
         public int MaskAt(double t){

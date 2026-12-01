@@ -25,6 +25,8 @@ namespace VoltexScope {
         string root,preferred="EXH";
         internal string LibraryRoot {get{return root;}}
         int generation;
+        System.Threading.CancellationTokenSource scanStop;
+        readonly Timer retry=new Timer{Interval=6000};
         bool filtering,loading,active;
         Song Current {get{return list.SelectedItem as Song;}}
         SongChart Chart;
@@ -78,6 +80,7 @@ namespace VoltexScope {
             search.TextChanged+=delegate{Filter();};kind.SelectedIndexChanged+=delegate{Filter();};level.SelectedIndexChanged+=delegate{Filter();};
             list.SelectedIndexChanged+=delegate{if(!filtering)ShowSong();};list.DoubleClick+=delegate{SelectChart(false);};
             delay.Tick+=delegate{delay.Stop();StartSample();};finish.Tick+=delegate{StopSample();};
+            retry.Tick+=delegate{if(!active || loading)return;var found=Library.DefaultRoot();if(found!=null)Scan(found);};
         }
         static TableLayoutPanel Table(int columns){
             return new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=columns,Margin=Padding.Empty,RowCount=1};
@@ -95,7 +98,7 @@ namespace VoltexScope {
         static void Combo(ComboBox box,string name){box.DropDownStyle=ComboBoxStyle.DropDownList;box.AccessibleName=name;box.Dock=DockStyle.Fill;}
         public void EnterLibrary(){
             active=true;Visible=true;BringToFront();search.Focus();
-            if(songs.Count==0 && !loading)Scan(Library.DefaultRoot());else if(!loading)ShowChart();
+            if(songs.Count==0 && !loading)Scan(null);else if(!loading)ShowChart();
         }
         public void LeaveLibrary(){active=false;StopSample();Visible=false;}
         internal Song FindSong(int id){
@@ -112,20 +115,28 @@ namespace VoltexScope {
             }
         }
         async void Scan(string dir){
-            var ticket=++generation;root=dir;loading=true;StopSample();
-            songs=new List<Song>();Filter();count.Text="正在后台读取曲库…";
+            if(scanStop!=null)scanStop.Cancel();retry.Stop();
+            var stop=new System.Threading.CancellationTokenSource();scanStop=stop;
+            var token=stop.Token;var ticket=++generation;root=null;loading=true;StopSample();
+            songs=new List<Song>();Filter();count.Text=dir==null?"正在本机查找 SDVX 并读取曲库…":"正在读取曲库…";
             try{
-                if(dir==null)throw new DirectoryNotFoundException("未找到曲库。点击「曲库位置」选择 contents 目录。");
-                var result=await Task.Run(()=>Library.Read(dir));
+                int skipped=0;
+                var result=await Task.Run(()=>{
+                    dir=dir??Library.DiscoverRoot(token);
+                    if(dir==null)throw new DirectoryNotFoundException("未找到 SDVX。启动游戏后会自动识别，也可以点击「曲库位置」。");
+                    return Library.Read(dir,token,path=>skipped++);
+                },token);
                 if(IsDisposed || ticket!=generation)return;
-                songs=result;loading=false;
+                root=dir;songs=result;loading=false;
                 string previous=Category;filtering=true;kind.Items.Clear();kind.Items.Add("全部难度");
                 var available=songs.SelectMany(s=>s.Charts).Select(c=>c.Kind).Distinct().ToArray();
                 foreach(var name in new[]{"NOV","ADV","EXH","MXM","INF","GRV","HVN","VVD","XCD","NBL","ULT"})
                     if(available.Contains(name))kind.Items.Add(name);
                 kind.SelectedIndex=Math.Max(0,kind.Items.IndexOf(previous??"全部难度"));filtering=false;
                 Filter();
-            }catch(Exception e){if(!IsDisposed && ticket==generation){loading=false;count.Text=e.Message;}}
+                if(skipped>0)count.Text+="   ·   "+skipped+" 个目录或曲目表未能读取";
+            }catch(Exception e){if(!IsDisposed && ticket==generation){loading=false;count.Text=e.Message;if(dir==null)retry.Start();}}
+            finally{if(scanStop==stop)scanStop=null;stop.Dispose();}
         }
         void Filter(){
             if(filtering)return;
@@ -211,7 +222,7 @@ namespace VoltexScope {
         }
         void SelectChart(bool controller){if(Current!=null && Chart!=null){StopSample();choose(Current,Chart,controller);}}
         protected override void Dispose(bool disposing){
-            if(disposing){active=false;generation++;StopSample();delay.Dispose();finish.Dispose();
+            if(disposing){active=false;generation++;if(scanStop!=null)scanStop.Cancel();retry.Dispose();StopSample();delay.Dispose();finish.Dispose();
                 if(cover.Image!=null)cover.Image.Dispose();foreach(var image in thumbs.Values)if(image!=null)image.Dispose();}
             base.Dispose(disposing);
         }

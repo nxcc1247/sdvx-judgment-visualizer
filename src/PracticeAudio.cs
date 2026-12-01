@@ -18,7 +18,20 @@ namespace VoltexScope {
                 var clip=new OffsetSampleProvider(resampled.ToSampleProvider()){
                     SkipOver=TimeSpan.FromSeconds(from),Take=TimeSpan.FromSeconds(length),
                     DelayBy=TimeSpan.FromSeconds(lead),LeadOut=TimeSpan.FromSeconds(.4)};
-                WaveFileWriter.CreateWaveFile(pcm,new SampleToWaveProvider16(clip));
+                var samples=new SampleToWaveProvider16(clip);
+                // Some charts keep their final bars after the source music ends.
+                // Match the chart's exact duration, including that silence.
+                var format=samples.WaveFormat;byte[] buffer=new byte[32768];
+                long remaining=(long)Math.Round((lead+length+.4)*format.SampleRate)*format.BlockAlign;
+                using(var writer=new WaveFileWriter(pcm,format)){
+                    bool ended=false;
+                    while(remaining>0){
+                        int size=(int)Math.Min(buffer.Length,remaining);
+                        int read=ended?0:samples.Read(buffer,0,size);
+                        if(read==0){ended=true;Array.Clear(buffer,0,size);read=size;}
+                        writer.Write(buffer,0,read);remaining-=read;
+                    }
+                }
             }
             using(var raw=new WaveFileReader(pcm))
             using(var adpcm=new WaveFormatConversionStream(new AdpcmWaveFormat(44100,2),raw))

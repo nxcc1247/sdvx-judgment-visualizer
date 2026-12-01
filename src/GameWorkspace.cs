@@ -40,7 +40,7 @@ namespace VoltexScope {
 
         internal static IntPtr GameWindow(string root){
             using(var game=GameRecorder.FindGame())try{
-                if(game!=null && string.Equals(Path.GetDirectoryName(game.MainModule.FileName),Path.GetFullPath(root).TrimEnd('\\'),StringComparison.OrdinalIgnoreCase))
+                if(game!=null && string.Equals(GameRecorder.GameRoot(game),Path.GetFullPath(root).TrimEnd('\\'),StringComparison.OrdinalIgnoreCase))
                     return GamePicture.Find(game.Id,"- Main Screen",true);
             }catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
             return IntPtr.Zero;

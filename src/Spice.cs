@@ -128,9 +128,9 @@ namespace VoltexScope {
             }
             throw new FormatException("SpiceAPI 回包无效，请检查密码。");
         }
-        static IList Request(NetworkStream stream,SpiceCipher cipher,JavaScriptSerializer json,ref int id,string module){
+        internal static IList Request(NetworkStream stream,SpiceCipher cipher,JavaScriptSerializer json,ref int id,string module,string function="read",params object[] args){
             id=id%1000000+1;
-            string request=json.Serialize(new{id=id,module=module,function="read",@params=new object[0]})+"\0";
+            string request=json.Serialize(new{id=id,module=module,function=function,@params=args})+"\0";
             byte[] bytes=Encoding.UTF8.GetBytes(request);if(cipher!=null)cipher.Transform(bytes,bytes.Length);
             stream.Write(bytes,0,bytes.Length);
             var root=json.Deserialize<Dictionary<string,object>>(ReadReply(stream,cipher));

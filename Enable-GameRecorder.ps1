@@ -8,9 +8,10 @@ $studio=Join-Path $PSScriptRoot 'VoltexStudio.exe'
 if(!(Test-Path -LiteralPath $studio -PathType Leaf)){throw '缺少 VoltexStudio.exe'}
 $local=Join-Path $env:LOCALAPPDATA 'VoltexStudio'
 $null=New-Item -ItemType Directory -Path $local -Force
+$detect=Start-Process -FilePath $studio -ArgumentList '--detect-library' -WindowStyle Hidden -PassThru -Wait
+$detected=if($detect.ExitCode -eq 0){[IO.File]::ReadAllText((Join-Path $local 'library-auto.txt')).Trim()}
 if(!$SpiceConfig){
-    $saved=Join-Path $local 'library.txt'
-    $roots=@($(if(Test-Path -LiteralPath $saved){[IO.File]::ReadAllText($saved)}),$env:SDVX_CONTENTS,'D:\sdvx\LAZY_KFC\contents')
+    $roots=@($detected)
     $configs=@(foreach($root in $roots){if($root){Join-Path $root 'lazy\spicetools.xml';Join-Path $root 'spicetools.xml'}})
     $configs+=@(Join-Path $env:APPDATA 'spice2x\spicetools.xml';Join-Path $env:APPDATA 'spicetools.xml')
     $SpiceConfig=$configs | Where-Object {Test-Path -LiteralPath $_ -PathType Leaf} | Select-Object -First 1
@@ -26,7 +27,27 @@ if($SpiceConfig){
     if(!$options){throw '所选绑定文件没有 Sound Voltex 显示设置。'}
     [IO.File]::WriteAllText((Join-Path $local 'bindings-path.txt'),$configPath)
     $changed=$false
-    foreach($pair in @(@('w','/ENABLED'),@('sp2x-windowborder','1'),@('sp2x-sdvxnosub','/ENABLED'),@('sp2x-autosubscreen',''))){
+    $pairs=@(@('w','/ENABLED'),@('sp2x-windowborder','1'),@('sp2x-sdvxnosub','/ENABLED'),@('sp2x-autosubscreen',''))
+    $api=$options.SelectSingleNode("option[@name='api']")
+    if($detected -and (!$api -or !([int]$api.GetAttribute('value')))){
+        $spice=@(foreach($name in 'spice64.exe','spice.exe'){ $p=Join-Path $detected $name; if(Test-Path -LiteralPath $p){$p} })
+        if(!$spice.Count){$spice=@(Get-Process spice64,spice -ErrorAction SilentlyContinue | Where-Object Path | ForEach-Object Path)}
+        if($spice.Count){
+            $occupied=@([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | ForEach-Object Port)
+            do{$port=Get-Random -Minimum 38000 -Maximum 48000}while(@($port,($port+1),($port+2)) | Where-Object {$_ -in $occupied})
+            if(!('VoltexLoopbackFilter' -as [type])){Add-Type -Path (Join-Path $PSScriptRoot 'setup\LoopbackFilter.cs')}
+            foreach($app in $spice){[VoltexLoopbackFilter]::Install($app,$port)}
+            $pairs+=,@('api',[string]$port)
+            $password=$options.SelectSingleNode("option[@name='apipass']")
+            if(!$password -or !$password.GetAttribute('value')){
+                $bytes=New-Object byte[] 32
+                $rng=[Security.Cryptography.RandomNumberGenerator]::Create()
+                try{$rng.GetBytes($bytes)}finally{$rng.Dispose()}
+                $pairs+=,@('apipass',[Convert]::ToBase64String($bytes))
+            }
+        }
+    }
+    foreach($pair in $pairs){
         $node=$options.SelectSingleNode("option[@name='$($pair[0])']")
         if(!$node -and !$pair[1]){continue}
         if(!$node){$node=$xml.CreateElement('option');$node.SetAttribute('name',$pair[0]);$null=$options.AppendChild($node)}

@@ -28,6 +28,28 @@ namespace VoltexScope {
                 Console.WriteLine(new StackTrace(e,false).ToString());Environment.ExitCode=1;}
         }
         static void Run(string[] args){
+            if(args.Length==2 && args[0]=="--workspace-guard"){WorkspaceGuard.Run(int.Parse(args[1]));return;}
+            if(args.Length==1 && args[0]=="--live-guard"){CheckLiveGuard();return;}
+            if(args.Length==3 && args[0]=="--practice-library"){
+                var all=Library.Read(args[1]).SelectMany(s=>s.Charts).ToArray();
+                int passed=0;var failures=new System.Collections.Concurrent.ConcurrentQueue<string>();
+                System.Threading.Tasks.Parallel.ForEach(all,new System.Threading.Tasks.ParallelOptions{MaxDegreeOfParallelism=4},item=>{
+                    string tmp=Path.Combine(args[2],Guid.NewGuid().ToString("N")+".vox");
+                    try{
+                        var c=Readers.Load(item.Path);
+                        int total=c.Measures.Length-1,first=Math.Max(1,total/2),last=Math.Min(total,first+3);
+                        var crop=new PracticeChart(item.Path,c,first,last);crop.Write(tmp);
+                        if(c.Notes.Any(n=>n.Time>=c.Measures[first-1] && n.Time<c.Measures[last])){
+                            var cut=Readers.Load(tmp);
+                            Check(cut.Notes.All(n=>n.Time>=0),"invalid sliced time");
+                        }
+                        Interlocked.Increment(ref passed);
+                    }catch(Exception e){failures.Enqueue(Path.GetFileName(item.Path)+" "+e.Message);}
+                    finally{File.Delete(tmp);}
+                });
+                foreach(var error in failures.Take(25))Console.WriteLine(error);
+                Console.WriteLine("Cropped {0}/{1} indexed charts",passed,all.Length);Check(failures.IsEmpty,"practice corpus");return;
+            }
             if(args.Length==2 && args[0]=="--practice-slot"){CheckPracticeSlot(args[1]);return;}
             if(args.Length==2 && args[0]=="--game-fixture"){
                 string log=Path.Combine(args[1],"log.txt");
@@ -192,15 +214,73 @@ namespace VoltexScope {
             }
             Console.WriteLine("PASS: controller mappings, chart timing, grades, knobs, estimates, IPC, fragmented plain/encrypted API, reconnect.");
         }
+        static void CheckLiveGuard(){
+            using(var game=GameRecorder.FindGame()){
+                Check(game!=null,"SDVX must be running");
+                var xml=new System.Xml.XmlDocument{XmlResolver=null};xml.Load(ControllerBindings.FindFile(GameRecorder.GameRoot(game)));
+                var options=xml.SelectSingleNode("//game[@name='Sound Voltex']/options");
+                int port=int.Parse(options.SelectSingleNode("option[@name='api']/@value").Value);
+                string password=options.SelectSingleNode("option[@name='apipass']/@value").Value;
+                Func<string,bool[]> inputs=module=>{
+                    using(var socket=new TcpClient("127.0.0.1",port)){
+                        socket.ReceiveTimeout=1500;var cipher=string.IsNullOrEmpty(password)?null:new SpiceCipher(password);
+                        int id=0;var rows=SpiceReader.Request(socket.GetStream(),cipher,new JavaScriptSerializer(),ref id,module);
+                        return rows.Cast<System.Collections.IList>().Where(r=>module=="analogs" || Chart.Lanes.Take(6).Contains((string)r[0]) ||
+                            (string)r[0]=="Start" || ((string)r[0]).StartsWith("VOL-")).Select(r=>(bool)r[2]).ToArray();
+                    }
+                };
+                Func<bool[]> audio=()=>{
+                    var mutes=new List<bool>();
+                    using(var devices=new NAudio.CoreAudioApi.MMDeviceEnumerator())
+                    foreach(var endpoint in devices.EnumerateAudioEndPoints(NAudio.CoreAudioApi.DataFlow.Render,NAudio.CoreAudioApi.DeviceState.Active))using(endpoint){
+                        var sessions=endpoint.AudioSessionManager.Sessions;
+                        for(int i=0;i<sessions.Count;i++)using(var s=sessions[i])if(s.GetProcessID==game.Id)mutes.Add(s.SimpleAudioVolume.Mute);
+                    }
+                    return mutes.ToArray();
+                };
+                var btn=inputs("buttons");var axes=inputs("analogs");var sound=audio();
+                Check(btn.Length>=7 && axes.Length==2 && sound.Length>0,"SDVX input and audio sessions");
+                using(var guard=new WorkspaceGuard()){
+                    foreach(int flags in new[]{3,2,1,0,3,0}){
+                        guard.Update(flags==0?0:WorkspaceGuard.Desk|WorkspaceGuard.VisibleWindow|flags);
+                        bool ok=false;
+                        for(int i=0;i<28 && !ok;i++){
+                            Thread.Sleep(125);
+                            ok=((flags&1)!=0?inputs("buttons").All(v=>v) && inputs("analogs").All(v=>v):inputs("buttons").SequenceEqual(btn) && inputs("analogs").SequenceEqual(axes)) &&
+                                ((flags&2)!=0?audio().All(v=>v):audio().SequenceEqual(sound));
+                        }
+                        Check(ok,"input/audio transitions "+flags+" "+guard.Status(flags));
+                    }
+                }
+                Console.WriteLine("PASS live spice2x: "+btn.Length+" controls, "+axes.Length+" encoders, "+sound.Length+" audio sessions; both independent switches and restore.");
+            }
+        }
         static void CheckPracticeSlot(string root){
             string original=Path.Combine(root,"edge-test.vox"),clipped=Path.Combine(root,"cut.vox");
             File.WriteAllText(original,"#FORMAT VERSION\n12\n#END\n#BEAT INFO\n001,01,00 4 4\n#END\n"+
                 "#BPM INFO\n001,01,00 120 4\n002,03,00 240 4\n#END\n#END POSITION\n004,01,00\n#END\n"+
                 "#TRACK1\n001,01,00 0 1 0 0\n004,01,00 1 2 0 0\n#END\n"+
-                "#TRACK3\n001,04,00 288 0\n003,01,00 0 0\n#END\n");
+                "#TRACK3\n001,04,00 288 0\n003,01,00 0 0\n#END\n"+
+                "#LOCKED_SPCONTROLER\n001,01,00 SpecialN 0 0 EXMC_LABEL 5 i1\n001,02,00 SpecialN 0 0 EXMC_LABEL 5 i2\n"+
+                "002,03,08  SpecialN 0 0 EXMC_LABEL 5 i3 // payload\n003,01,00 SpecialN 0 0 EXMC_LABEL 5 i4\n#END\n"+
+                "#FUTURE EVENTS\n002,02,12  cue\tdata // retained\n003,01,00 at_end\n#END\n#STATIC TABLE\nmetadata\n#END\n");
             var edgeChart=Readers.Load(original);
             new PracticeChart(original,edgeChart,2,2).Write(clipped);
             var edgeCut=Readers.Load(clipped);
+            string written=File.ReadAllText(clipped);
+            Check(written.Contains("001,01,00 SpecialN 0 0 EXMC_LABEL 5 i2") && !written.Contains(" 5 i1") &&
+                written.Contains("002,03,08  SpecialN 0 0 EXMC_LABEL 5 i3 // payload") && !written.Contains(" 5 i4") &&
+                written.Contains("002,02,12  cue\tdata // retained") && !written.Contains("at_end") && written.Contains("metadata"),"control state, timed extensions, payload and exclusive end");
+            var disk=Path.Combine(root,"离线磁盘");
+            Directory.CreateDirectory(Path.Combine(disk,"other rhythm","data","music"));
+            var offline=Path.Combine(disk,"cabinet collection","renamed","content package");
+            Directory.CreateDirectory(Path.Combine(offline,"data","music","0001_song"));Directory.CreateDirectory(Path.Combine(offline,"modules"));
+            File.Copy(original,Path.Combine(offline,"data","music","0001_song","0001_song_3e.vox"));
+            File.WriteAllText(Path.Combine(offline,"modules","soundvoltex.dll"),"fixture");
+            Check(Installation.SearchDisk(new[]{disk},CancellationToken.None)==offline && Installation.Nearby(Path.Combine(offline,"modules"))==offline,
+                "offline discovery under arbitrary directories, ignoring an unrelated game");
+            bool cancelled=false;try{Installation.SearchDisk(new[]{disk},new CancellationToken(true));}catch(OperationCanceledException){cancelled=true;}
+            Check(cancelled,"installation search cancellation");
             var laser=edgeCut.Notes.Single(n=>n.Segment);var hold=edgeCut.Notes.Single(n=>!n.Segment);
             Check(Math.Abs(laser.X-1.0/3)<.00001 && Math.Abs(laser.EndX-2.0/3)<.00001,"both laser boundaries interpolate normalized positions");
             Check(Math.Abs(hold.Time-2)<.0001 && Math.Abs(hold.End-3.5)<.0001,"crossing hold clipped at A and B through BPM change; chip at B excluded");
@@ -210,14 +290,19 @@ namespace VoltexScope {
             Directory.CreateDirectory(Path.Combine(root,"modules"));File.WriteAllText(Path.Combine(root,"modules","ifs_hook.dll"),"fixture");
             var meta=new System.Xml.XmlDocument{XmlResolver=null};meta.LoadXml("<mdb><music id='2450'/></mdb>");
             bool initial=true;
-            foreach(string ext in new[]{".s3v",".2dx"}){
-                var song=songs.First(s=>s.Charts.Any(c=>c.Audio!=null && c.Audio.EndsWith(ext)));
-                var item=song.Charts.First(c=>c.Audio!=null && c.Audio.EndsWith(ext));
+            foreach(string ext in new[]{".s3v",".2dx","2393"}){
+                var song=ext=="2393"?songs.FirstOrDefault(s=>s.Id==2393):songs.First(s=>s.Charts.Any(c=>c.Audio!=null && c.Audio.EndsWith(ext)));
+                if(song==null)continue;
+                var item=ext=="2393"?song.Charts.First(c=>c.Kind=="EXH"):song.Charts.First(c=>c.Audio!=null && c.Audio.EndsWith(ext));
                 var q=meta.CreateElement("music");q.SetAttribute("id",song.Id.ToString());q.InnerXml="<info><ascii>fixture</ascii><title_name>Fixture</title_name></info><difficulty><novice><difnum>10</difnum></novice></difficulty>";
                 meta.DocumentElement.AppendChild(q);meta.Save(Path.Combine(root,"data","others","music_db.xml"));
-                var chart=Readers.Load(item.Path);int first=5,last=15;
+                var chart=Readers.Load(item.Path);int first=ext=="2393"?70:5,last=ext=="2393"?125:15;
                 Check(PracticeSlot.Apply(root,song,item,chart,first,last)==initial,"practice slot create and re-use");initial=false;
                 var dest=Path.Combine(root,"data_mods",PracticeSlot.Layer);
+                if(ext=="2393"){
+                    string sliceText=File.ReadAllText(Directory.GetFiles(dest,"*_1n.vox",SearchOption.AllDirectories).Single());
+                    Check(sliceText.Contains("#LOCKED_SPCONTROLER") && sliceText.Contains("010,03,24"),"2393 EXH 70-125 extended controller timing");
+                }
                 var output=Readers.Load(Directory.GetFiles(dest,"*_1n.vox",SearchOption.AllDirectories).Single());
                 var crop=new PracticeChart(item.Path,chart,first,last);double from=chart.Measures[first-1],until=chart.Measures[last];
                 var expected=chart.Notes.Where(n=>n.Chip && n.Time>=from-.00001 && n.Time<until-.00001).ToArray();
@@ -371,6 +456,23 @@ namespace VoltexScope {
                     int leftInput=view.Width-rails[3]+width/8;
                     Check(image.GetPixel(leftInput,row(earlyPress)).ToArgb()==(side==InputSide.Left?Palette.Blue:Palette.Bg).ToArgb(),
                         "left input track or hidden");
+                }
+                foreach(bool slope in new[]{false,true}){
+                    f.Side=InputSide.Right;f.Perspective=slope;f.ClockRate=.97;
+                    var alternate=Frame.Decode(f.Encode());
+                    Check(alternate.Perspective==slope && alternate.ClockRate==.97,"replay projection and clock transport");
+                    alternate.Mask=63;alternate.Knobs=new Knobs{Left=new KnobState(.9f,-1),Right=new KnobState(.1f,1)};
+                    alternate.Presses=new KeySpan[0];alternate.InputEdges=new KeyAction[0];
+                    view.Current=f;view.DrawToBitmap(image,view.ClientRectangle);
+                    using(var other=new Bitmap(view.Width,view.Height)){
+                        view.Current=alternate;view.DrawToBitmap(other,view.ClientRectangle);
+                        bool changed=false;
+                        for(int y=36;y<judge+8;y+=2)for(int x=rails[0];x<rails[1];x+=2){
+                            Check(image.GetPixel(x,y)==other.GetPixel(x,y),"raw actions appeared on main replay track");
+                            int sideX=x+rails[2]-rails[0];if(image.GetPixel(sideX,y)!=other.GetPixel(sideX,y))changed=true;
+                        }
+                        Check(changed,"side track reflects actual input in both projections");
+                    }
                 }
             }
         }

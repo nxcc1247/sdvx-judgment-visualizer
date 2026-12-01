@@ -150,13 +150,13 @@ namespace VoltexScope {
                 var line=raw.Split(new[]{"//"},2,StringSplitOptions.None)[0].Trim();
                 if(line.Length==0) continue;
                 if(line[0]=='#') {
-                    if(format==2 && section.StartsWith("#TRACK") && (line=="#LINE" || line=="#ITEM"))continue;
+                    if(format==2 && section.StartsWith("#TRACK") && (line=="#LINE" || line=="#ITEM" || line=="#SONG"))continue;
                     section=line.ToUpperInvariant();
                     if(format==2 && section.StartsWith("#TRACK") && section.EndsWith(" START"))section=section.Substring(0,section.Length-6);
                     continue;
                 }
                 if(section=="#FORMAT VERSION") {format=Int(line); continue;}
-                if(section=="#END POSITION"){
+                if(section=="#END POSITION" || section=="#END POSISION"){
                     var pos=line.Split(',');
                     if(pos.Length==3){
                         int bar=Int(pos[0]),beat=Int(pos[1]),sub=Int(pos[2]);

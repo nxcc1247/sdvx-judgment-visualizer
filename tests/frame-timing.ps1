@@ -1,9 +1,10 @@
-param([string]$Revision)
+param([string]$Revision,[switch]$Replay,[switch]$Perspective)
 $ErrorActionPreference='Stop'
 $project=Split-Path $PSScriptRoot
 $temp=Join-Path ([IO.Path]::GetTempPath()) ('voltex-frame-'+[guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $temp
 $proc=$null
+$priorProfile=$env:VOLTEX_REPLAY_DIR
 try {
     if($Revision){
         $archive=Join-Path $temp 'sources.zip'
@@ -38,24 +39,46 @@ static class FrameProbe {
 }
 '@
     $code=$code.Replace('internal class Highway : Control {',$probe+"`n    internal class Highway : Control {")
-    [IO.File]::WriteAllText($display,$code.Replace($method,$method+"if(Current!=null)FrameProbe.Measure("+$time+");"))
+    [IO.File]::WriteAllText($display,$code.Replace($method,$method+"if(Current!=null && Current.Moving)FrameProbe.Measure("+$time+");"))
+    if($Replay){
+        $studioFile=Join-Path $temp 'src\Studio.cs'
+        $source=[IO.File]::ReadAllText($studioFile).Replace('void TogglePlay(){','void TogglePlay(){if(!running){WindowState=FormWindowState.Maximized;baseTime=Math.Min(26,Duration/2);}')
+        [IO.File]::WriteAllText($studioFile,$source)
+    }
     & (Join-Path $temp 'build.ps1')
     Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
     Add-Type 'using System;using System.Runtime.InteropServices;public class TimingClick{[DllImport("user32.dll")]public static extern IntPtr SendMessage(IntPtr h,int m,IntPtr w,IntPtr l);}'
+    $profileDir=Join-Path $temp 'profile'
+    $null=New-Item -ItemType Directory -Path (Join-Path $profileDir 'Replays') -Force
+    $env:VOLTEX_REPLAY_DIR=$profileDir
+    [IO.File]::WriteAllLines((Join-Path $profileDir 'workspace-options.txt'),@('0',([int]$Perspective.IsPresent).ToString()))
+    if($Replay){
+        $folder=if($priorProfile){$priorProfile}else{Join-Path $env:LOCALAPPDATA 'VoltexStudio'}
+        $take=Get-ChildItem (Join-Path $folder 'Replays') -Filter '*  游戏  *.take' | Sort-Object Name -Descending | Select-Object -First 1
+        if(!$take){throw 'No local recorded stage available'}
+        Copy-Item -LiteralPath $take.FullName -Destination (Join-Path $profileDir 'Replays')
+    }
     $proc=Start-Process (Join-Path $temp 'VoltexStudio.exe') -PassThru
     $null=$proc.WaitForInputIdle(5000);Start-Sleep -Milliseconds 350
     $form=[Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
-    foreach($name in @('返回工作台','打开悬浮窗','演示')){
-        $button=$form.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$name))
+    $actions=if($Replay){@('播放')}else{@('返回工作台','打开悬浮窗','演示')}
+    foreach($name in $actions){
+        $button=$null
+        for($attempt=0;$attempt -lt 50 -and !$button;$attempt++){
+            $button=$form.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$name))
+            if(!$button){Start-Sleep -Milliseconds 150}
+        }
         if(!$button){throw "Missing $name"}
         $null=[TimingClick]::SendMessage([intptr]$button.Current.NativeWindowHandle,0xf5,0,0)
         Start-Sleep -Milliseconds 150
     }
-    for($i=0;$i -lt 60 -and @(Get-ChildItem $temp -Filter '*.timing').Count -lt 2;$i++){Start-Sleep -Milliseconds 150}
+    $expected=if($Replay){1}else{2}
+    for($i=0;$i -lt 80 -and @(Get-ChildItem $temp -Filter '*.timing').Count -lt $expected;$i++){Start-Sleep -Milliseconds 150}
     $logs=@(Get-ChildItem $temp -Filter '*.timing')
     $logs | ForEach-Object {Get-Content -LiteralPath $_.FullName}
-    if($logs.Count -ne 2){throw ('Both windows must render the sample; present: '+($logs.Name -join ', '))}
+    if($logs.Count -ne $expected){throw ('Missing painted frames: '+($logs.Name -join ', '))}
 }finally{
+    $env:VOLTEX_REPLAY_DIR=$priorProfile
     if($proc -and !$proc.HasExited){$null=$proc.CloseMainWindow();$null=$proc.WaitForExit(4500)}
     Start-Sleep -Milliseconds 350
     $target=[IO.Path]::GetFullPath($temp)

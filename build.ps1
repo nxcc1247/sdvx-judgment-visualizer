@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $reference = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8\Microsoft.VisualBasic.dll'
 if (!(Test-Path -LiteralPath $reference)) {
@@ -10,6 +10,6 @@ $overlay = Join-Path $PSScriptRoot 'VoltexOverlay.exe'
 & $compiler @common "/out:$overlay" @shared (Join-Path $PSScriptRoot 'src\Overlay.cs')
 if ($LASTEXITCODE) { throw 'Overlay build failed.' }
 $studio = Join-Path $PSScriptRoot 'VoltexStudio.exe'
-$appSources = @('Studio.cs','ReviewTimeline.cs','Readers.cs','Spice.cs','Controller.cs','Library.cs','SongBrowser.cs','SongAudio.cs','LocalTakes.cs','AutoTake.cs','GameChartTrace.cs','GameRecorder.cs','GameWorkspace.cs','GamePicture.cs','PracticeDialog.cs','PracticeChart.cs','PracticeAudio.cs','PracticeSlot.cs') | ForEach-Object { Join-Path $PSScriptRoot "src\$_" }
+$appSources = @('Studio.cs','ReviewTimeline.cs','Readers.cs','Spice.cs','Controller.cs','Installation.cs','Library.cs','SongBrowser.cs','SongAudio.cs','LocalTakes.cs','AutoTake.cs','GameChartTrace.cs','GameRecorder.cs','WorkspaceGuard.cs','GameWorkspace.cs','GamePicture.cs','PracticeDialog.cs','PracticeChart.cs','PracticeAudio.cs','PracticeSlot.cs') | ForEach-Object { Join-Path $PSScriptRoot "src\$_" }
 & $compiler @common "/out:$studio" '/r:System.Web.Extensions.dll' '/r:System.Security.dll' "/r:$reference" "/r:$PSScriptRoot\NAudio.dll" @shared @appSources
 if ($LASTEXITCODE) { throw 'Studio build failed.' }

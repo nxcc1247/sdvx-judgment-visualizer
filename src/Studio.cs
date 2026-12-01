@@ -36,6 +36,23 @@ namespace VoltexScope {
         readonly Button eventsButton=new Button();
         bool stored;
         readonly ComboBox judgment=new ComboBox(),inputSide=new ComboBox();
+        readonly ComboBox replayView=new ComboBox();
+        readonly CheckBox lockInput=new CheckBox{Text="进入工作台时锁定手台",Dock=DockStyle.Fill};
+        readonly CheckBox muteGame=new CheckBox{Text="进入工作台时静音游戏",Dock=DockStyle.Fill};
+        readonly Label guardStatus=Hint("");
+        readonly Label liveGuardStatus=new Label{AutoSize=true,Margin=new Padding(7,11,7,0),ForeColor=Palette.Muted};
+        WorkspaceGuard guard;
+        static string OptionsFile {get{return Path.Combine(LocalTakes.Root,"workspace-options.txt");}}
+        int GuardOptions {get{return (lockInput.Checked?WorkspaceGuard.Input:0)|(muteGame.Checked?WorkspaceGuard.Audio:0);}}
+        void GuardState(){
+            if(guard!=null)guard.Update(GuardOptions|(gameDesk?WorkspaceGuard.Desk:0)|(Visible && WindowState!=FormWindowState.Minimized?WorkspaceGuard.VisibleWindow:0));
+        }
+        void SaveOptions(){
+            GuardState();
+            try{Directory.CreateDirectory(LocalTakes.Root);File.WriteAllLines(OptionsFile,new[]{GuardOptions.ToString(),replayView.SelectedIndex.ToString()});}
+            catch(IOException e){message=e.Message;}
+            UpdateView();
+        }
         long lastMusicPoll,lastUi;
         static string SpeedFile {get{return Path.Combine(LocalTakes.Root,"speed.txt");}}
         static string JudgeFile {get{return Path.Combine(LocalTakes.Root,"judgment.txt");}}
@@ -46,7 +63,7 @@ namespace VoltexScope {
         readonly Timer timer=new Timer();
         Chart chart=Chart.Demo();
         string mode="演示回放",message="";
-        double baseTime=0; long origin;
+        double baseTime=0,clockRate=1; long origin;
         bool running,adjusting;
         FrameChannel channel; Process hud;
         System.Threading.EventWaitHandle hudStop;
@@ -67,7 +84,7 @@ namespace VoltexScope {
                 if(!gameDesk){
                     normalState=WindowState;normalBounds=WindowState==FormWindowState.Normal?Bounds:RestoreBounds;
                 }
-                gameDesk=true;pictureButton.Visible=true;gameWindow=m.WParam;
+                gameDesk=true;GuardState();pictureButton.Visible=true;gameWindow=m.WParam;
                 if(m.WParam!=IntPtr.Zero){
                     WindowState=FormWindowState.Normal;FormBorderStyle=FormBorderStyle.None;
                     Bounds=Screen.FromHandle(m.WParam).Bounds;
@@ -76,7 +93,7 @@ namespace VoltexScope {
                 return;
             }
             if(browser!=null && (uint)m.Msg==GameWorkspace.LeaveGameView){
-                gameDesk=false;gameWindow=IntPtr.Zero;ClosePicture();pictureButton.Visible=false;
+                gameDesk=false;GuardState();gameWindow=IntPtr.Zero;ClosePicture();pictureButton.Visible=false;
                 FormBorderStyle=FormBorderStyle.Sizable;
                 if(!normalBounds.IsEmpty)Bounds=normalBounds;
                 if(WindowState!=FormWindowState.Minimized)WindowState=normalState;
@@ -88,6 +105,8 @@ namespace VoltexScope {
             base.WndProc(ref m);
         }
         [STAThread] static void Main(string[] args){
+            int parent;if(args.Length==2 && args[0]=="--workspace-guard" && int.TryParse(args[1],out parent)){WorkspaceGuard.Run(parent);return;}
+            if(args.Length==1 && args[0]=="--detect-library"){Environment.ExitCode=Library.DiscoverRoot(System.Threading.CancellationToken.None)==null?1:0;return;}
             SetProcessDPIAware();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
             if(args.Length==1 && args[0]=="--background"){GameWorkspace.Run();return;}
             Application.Run(new Studio(args.Length==1?args[0]:null));
@@ -159,7 +178,20 @@ namespace VoltexScope {
                 catch(IOException e){message=e.Message;}UpdateView();
             };
             sideRow.Controls.Add(inputSide,1,0);Add(controls,sideRow,33);
+            var viewRow=Pair(77);viewRow.Controls.Add(Hint("回放轨道"),0,0);
+            SetCombo(replayView,new[]{"直轨","斜轨（谱面演示）"});replayView.AccessibleName="回放轨道";
+            viewRow.Controls.Add(replayView,1,0);Add(controls,viewRow,33);
             Add(controls,Caption("游戏"),28);
+            int flags=3;
+            try{if(File.Exists(OptionsFile)){
+                var lines=File.ReadAllLines(OptionsFile);int value;
+                if(lines.Length>0 && int.TryParse(lines[0],out value) && value>=0 && value<=3)flags=value;
+                if(lines.Length>1 && lines[1]=="1")replayView.SelectedIndex=1;
+            }}catch(IOException){}
+            lockInput.Checked=(flags&1)!=0;muteGame.Checked=(flags&2)!=0;
+            Add(controls,lockInput,26);Add(controls,muteGame,26);Add(controls,guardStatus,24);
+            lockInput.CheckedChanged+=delegate{SaveOptions();};muteGame.CheckedChanged+=delegate{SaveOptions();};
+            replayView.SelectedIndexChanged+=delegate{SaveOptions();};
             Add(controls,autoStatus,24);Add(controls,shortcut,22);
             StyleButton(pictureButton,"游戏画面",delegate{if(showingGame)ClosePicture();else ShowGame();UpdateView();});
             Add(controls,pictureButton,32);pictureButton.Visible=false;
@@ -189,13 +221,18 @@ namespace VoltexScope {
             AddGameTool("本地选曲",OpenLibrary);
             AddGameTool("我的回放",delegate{ClosePicture();BrowseTakes();});
             AddGameTool("谱面预览",delegate{ClosePicture();UpdateView();});
+            AddGameTool("工作台设置",delegate{ClosePicture();CloseLibrary();scroll.ScrollControlIntoView(lockInput);lockInput.Focus();});
+            gameTools.Controls.Add(liveGuardStatus);
             gameTools.Visible=false;Controls.Add(gameTools);
             Application.AddMessageFilter(this);FormClosed+=delegate{Application.RemoveMessageFilter(this);};
             FormClosing+=delegate(object sender,FormClosingEventArgs e){
                 if(practiceDialog!=null && practiceDialog.Writing && e.CloseReason==CloseReason.UserClosing){e.Cancel=true;return;}
-                timer.Stop();ClosePicture();StopMusic();music.Dispose();CloseHud();
+                timer.Stop();if(guard!=null){guard.Dispose();guard=null;}ClosePicture();StopMusic();music.Dispose();CloseHud();
             };
-            Shown+=delegate{if(!gameDesk && file!="--game-view"){
+            Resize+=delegate{GuardState();};VisibleChanged+=delegate{GuardState();};
+            Activated+=delegate{if(guard!=null)guard.FocusChanged();};
+            Deactivate+=delegate{if(guard!=null)guard.FocusChanged();};
+            Shown+=delegate{guard=new WorkspaceGuard();GuardState();if(!gameDesk && file!="--game-view"){
                 SetChart(chart,mode,false);if(file!=null && file!="--standalone")LoadPath(file);else if(!OpenLatestGame())OpenLibrary();}
                 try{LocalTakes.MigrateLast();}catch(Exception e){message="旧回放迁移失败 · "+e.Message;}};
             timer.Interval=16;timer.Tick+=delegate{UpdateView();};timer.Start();
@@ -221,6 +258,7 @@ namespace VoltexScope {
             var mouse=PointToClient(Cursor.Position);
             long now=Stopwatch.GetTimestamp();
             if(ClientRectangle.Contains(mouse) && mouse.Y<8)showToolsUntil=Math.Max(showToolsUntil,now+Stopwatch.Frequency);
+            if(guard!=null && (now<showToolsUntil || gameTools.Visible))liveGuardStatus.Text=guard.Status(GuardOptions);
             SetToolsVisible((foreground==gameWindow || foreground==Handle) &&
                 (now<showToolsUntil || (gameTools.Visible && gameTools.Bounds.Contains(mouse))));
         }
@@ -323,7 +361,7 @@ namespace VoltexScope {
                         previewFrom=chart.Measures[box.First-1];previewUntil=Math.Min(Duration,chart.Measures[box.Last]);
                         mode="片段演示";running=true;Seek(previewFrom);
                     }else if(result==DialogResult.Yes){
-                        if(gameDesk)ShowGame();
+                        if(gameDesk){WindowState=FormWindowState.Minimized;GameWorkspace.FocusGame(browser.LibraryRoot);}
                         else if(GameWorkspace.FocusGame(browser.LibraryRoot))WindowState=FormWindowState.Minimized;
                         else message="片段已写入，请点击 SDVX 主窗口。";
                     }else if(box.Summary!=null)message=box.Summary;
@@ -341,6 +379,7 @@ namespace VoltexScope {
         }
         void SetChart(Chart value,string name,bool autoPlay){
             ClosePicture();
+            clockRate=1;
             previewFrom=previewUntil=0;lastGameTake=null;StopMusic();music.Dispose();musicPlaying=false;songTitle=null;chart=value;stored=false;mode=name;baseTime=value.Replay && name!="演示回放"?value.ReviewStart:Earliest;running=autoPlay;origin=Stopwatch.GetTimestamp();
             if(value.Estimated && value.Keys.Count!=0){
                 if(value.SpeedMode>=0)ConfigureSpeed(value.SpeedMode,value.SpeedValue);
@@ -349,7 +388,7 @@ namespace VoltexScope {
             message="轨道上滚回看，下滚前进 · Shift + 滚轮精调";
             UpdateView();
         }
-        double At(long stamp){return Math.Max(Earliest,baseTime+(running?(stamp-origin)/Hz:0));}
+        double At(long stamp){return Math.Max(Earliest,baseTime+(running?(stamp-origin)/Hz*clockRate:0));}
         void StopMusic(){
             if(!musicPlaying)return;
             musicPlaying=false;
@@ -360,17 +399,19 @@ namespace VoltexScope {
             if(running && music.IsOpen && t>=0 && t<music.Length){
                 try{music.Play(t,previewUntil);musicPlaying=true;}catch(IOException e){message=e.Message;}
             }
-            baseTime=t;origin=Stopwatch.GetTimestamp();lastMusicPoll=0;
+            baseTime=t;origin=Stopwatch.GetTimestamp();clockRate=1;lastMusicPoll=0;
         }
         void ReadMusicClock(){
             if(!musicPlaying)return;
             try{
                 long stamp=Stopwatch.GetTimestamp();if(stamp-lastMusicPoll<Hz*.16)return;
-                double position=music.Position;
+                double position=music.Position;stamp=Stopwatch.GetTimestamp();
                 double predicted=At(stamp);
-                baseTime=lastMusicPoll==0 || Math.Abs(predicted-position)>.12?position:
-                    predicted+Math.Max(-.005,Math.Min(.005,position-predicted));origin=stamp;lastMusicPoll=stamp;
-                if(position>=music.Length-.025)musicPlaying=false;
+                // MCI reports discrete positions. Steer the continuous display clock
+                // towards the audio without jumping a note backwards on a refresh.
+                baseTime=predicted;origin=stamp;lastMusicPoll=stamp;
+                clockRate=Math.Max(.5,Math.Min(1.15,1+(position-predicted)*.8));
+                if(position>=music.Length-.025){musicPlaying=false;clockRate=1;}
             }catch(IOException e){StopMusic();message=e.Message;}
         }
         public bool PreFilterMessage(ref Message m){
@@ -394,6 +435,7 @@ namespace VoltexScope {
         void TogglePlay(){
             if(running){ReadMusicClock();baseTime=At(Stopwatch.GetTimestamp());running=false;StopMusic();}
             else{running=true;Seek(previewUntil>0 && (baseTime<previewFrom || baseTime>=previewUntil-.001)?previewFrom:baseTime>=Duration-.001?Earliest:baseTime);}
+            UpdateView();
         }
         void SaveLocal(){
             try{LocalTakes.Save(chart,songTitle??chart.Title);stored=true;message="已保存到「我的回放」。";}
@@ -421,11 +463,12 @@ namespace VoltexScope {
             if(Stopwatch.GetTimestamp()-statusChecked>Hz*2){
                 statusChecked=Stopwatch.GetTimestamp();
                 shortcut.Text="游戏中呼出 / 收起  "+GameWorkspace.Shortcut();
+                guardStatus.Text=guard==null?"":guard.Status(GuardOptions);
                 try{autoStatus.Text=File.Exists(GameRecorder.StatusFile)?File.ReadAllText(GameRecorder.StatusFile):"自动录制 · 尚未启用后台";}
                 catch(IOException){}
             }
             ReadMusicClock();
-            double now=At(Stopwatch.GetTimestamp());
+            long frameStamp=Stopwatch.GetTimestamp();double now=At(frameStamp);
             if(running && previewUntil>0 && now>=previewUntil-.01){running=false;StopMusic();now=baseTime=previewUntil;}
             if(running && baseTime<0 && now>=0 && !musicPlaying && music.IsOpen)Seek(now);
             if(now>=Duration && mode=="演示回放" && running){Seek(0);now=0;}
@@ -436,15 +479,15 @@ namespace VoltexScope {
             int speedType=speedMode.SelectedIndex;
             double hi=speedType==0?(double)speed.Value:(double)speed.Value/(speedType==2?bpm:chart.Tempo==null?120:chart.Tempo.BpmAt(0));
             double lane=hi*bpm;
-            var frame=new Frame{Time=now,Stamp=Stopwatch.GetTimestamp(),Moving=running,Tempo=chart.Tempo,HiSpeed=hi,Side=(InputSide)inputSide.SelectedIndex,
-                Strict=judgment.SelectedIndex==1,KnobTargets=!chart.Replay && !chart.Estimated,
+            var frame=new Frame{Time=now,Stamp=frameStamp,ClockRate=clockRate,Moving=running,Tempo=chart.Tempo,HiSpeed=hi,Side=(InputSide)inputSide.SelectedIndex,
+                Perspective=replayView.SelectedIndex==1,Strict=judgment.SelectedIndex==1,KnobTargets=!chart.Replay && !chart.Estimated,
                 FixedLane=speedType==2 || chart.Tempo==null?lane:0,Source=mode,
                 Knobs=chart.KnobsAt(now),Mask=chart.MaskAt(now),Corner=corner.SelectedIndex,Monitor=monitor.SelectedIndex};
             var visible=chart.Visible(now-Math.Max(1.5,frame.Behind),now+frame.Ahead+.15).Take(4096).ToList();
             if(frame.KnobTargets)frame.Knobs=chart.TargetKnobsAt(now);
             frame.Notes=visible;
             bool review=(chart.Replay || chart.Estimated);
-            frame.Review=review;var actions=chart.RecentActions(now,128);
+            frame.Review=review;frame.ReplayChart=review?chart:null;var actions=chart.RecentActions(now,128);
             if(running)foreach(var a in actions)if(a.Down && a.Time>=now-.09)frame.TapMask|=1<<a.Lane;
             frame.ReadInputTrack(chart,false);
             var feedback=visible.Where(n=>n.Lane<6 && (frame.MissedHeads.Contains(n) || n.Hit.HasValue && n.Feedback(frame.Strict)!=""))

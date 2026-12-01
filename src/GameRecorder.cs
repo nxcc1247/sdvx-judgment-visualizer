@@ -21,6 +21,16 @@ namespace VoltexScope {
             thread=new Thread(Run){IsBackground=true,Priority=ThreadPriority.BelowNormal,Name="SDVX automatic capture"};
             if(startWorker)thread.Start();
         }
+        internal static string GameRoot(Process game){
+            try{
+                string home=Path.GetDirectoryName(game.MainModule.FileName);
+                if(Library.IsRoot(home) && (File.Exists(Path.Combine(home,"modules","soundvoltex.dll")) || File.Exists(Path.Combine(home,"soundvoltex.dll"))))return home;
+                foreach(ProcessModule module in game.Modules)
+                    if(string.Equals(module.ModuleName,"soundvoltex.dll",StringComparison.OrdinalIgnoreCase))
+                        return Installation.Nearby(Path.GetDirectoryName(module.FileName));
+            }catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
+            return null;
+        }
         internal static Process FindGame(){
             int session;using(var self=Process.GetCurrentProcess())session=self.SessionId;
             string preferred=Library.ConfiguredRoot();
@@ -28,8 +38,8 @@ namespace VoltexScope {
             foreach(string name in new[]{"spice64","spice"}){
                 foreach(var p in Process.GetProcessesByName(name)){
                     try{
-                        string root=Path.GetDirectoryName(p.MainModule.FileName);
-                        if(p.SessionId==session && Library.IsRoot(root) && File.Exists(Path.Combine(root,"modules","soundvoltex.dll"))){
+                        string root=p.SessionId==session?GameRoot(p):null;
+                        if(root!=null){
                             if(string.Equals(root,preferred,StringComparison.OrdinalIgnoreCase)){
                                 if(candidate!=null)candidate.Dispose();return p;
                             }
@@ -57,7 +67,9 @@ namespace VoltexScope {
         static extern uint QueryDosDevice(string drive,StringBuilder target,int size);
         struct Opened {public string Path;public long Stamp;}
         internal void Watch(Process game,string fixtureRoot=null){
-            string root=fixtureRoot??Path.GetDirectoryName(game.MainModule.FileName),volume=Path.GetPathRoot(root);
+            string root=fixtureRoot??GameRoot(game);
+            if(root==null)throw new IOException("运行中的游戏曲库位置已失效。");
+            string volume=Path.GetPathRoot(root);
             var device=new StringBuilder(1024);
             if(QueryDosDevice(volume.Substring(0,2),device,device.Capacity)==0)throw new IOException("无法解析游戏所在的磁盘。");
             string devicePrefix=device.ToString()+"\\";

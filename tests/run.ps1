@@ -1,16 +1,16 @@
-param([string[]]$Music, [int]$SpicePort, [string]$ControllerFile, [string]$LibraryRoot, [switch]$AutoGame, [switch]$PracticeSlot)
+﻿param([string[]]$Music, [int]$SpicePort, [string]$ControllerFile, [string]$LibraryRoot, [switch]$AutoGame, [switch]$PracticeSlot, [string]$PracticeLibrary,[switch]$LiveGuard)
 $ErrorActionPreference='Stop'
 $project=Split-Path $PSScriptRoot
 $testDir=Join-Path ([IO.Path]::GetTempPath()) ('voltex-verify-'+[guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $testDir
 try {
     $exe=Join-Path $testDir 'Verify.exe'
-    $sources=@('Model','LaserJudgment','PreviewHighway','GamePicture','GameWorkspace','PracticeDialog','Readers','Spice','Display','Controller','Library','SongAudio','LocalTakes','AutoTake','GameRecorder','GameChartTrace','PracticeChart','PracticeAudio','PracticeSlot') | ForEach-Object { Join-Path $project "src\$_.cs" }
+    $sources=@('Model','LaserJudgment','PreviewHighway','GamePicture','WorkspaceGuard','GameWorkspace','PracticeDialog','Readers','Spice','Display','Controller','Installation','Library','SongAudio','LocalTakes','AutoTake','GameRecorder','GameChartTrace','PracticeChart','PracticeAudio','PracticeSlot') | ForEach-Object { Join-Path $project "src\$_.cs" }
     Copy-Item -LiteralPath (Join-Path $project 'NAudio.dll') -Destination $testDir
     $vb=Get-ChildItem -LiteralPath (Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\Microsoft.VisualBasic') -Filter Microsoft.VisualBasic.dll -Recurse | Select-Object -First 1 -ExpandProperty FullName
     & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /utf8output /codepage:65001 /optimize+ "/out:$exe" /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.Security.dll "/r:$vb" "/r:$testDir\NAudio.dll" @sources (Join-Path $PSScriptRoot 'Verify.cs')
     if($LASTEXITCODE){throw 'Test compilation failed.'}
-    if($PracticeSlot){& $exe --practice-slot $testDir}elseif($AutoGame){& $exe --auto-game $testDir}elseif($LibraryRoot){& $exe --library $LibraryRoot}elseif($ControllerFile){& $exe --controller $ControllerFile}elseif($SpicePort){& $exe --spice $SpicePort}else{& $exe $testDir @Music}
+    if($LiveGuard){& $exe --live-guard}elseif($PracticeLibrary){& $exe --practice-library $PracticeLibrary $testDir}elseif($PracticeSlot){& $exe --practice-slot $testDir}elseif($AutoGame){& $exe --auto-game $testDir}elseif($LibraryRoot){& $exe --library $LibraryRoot}elseif($ControllerFile){& $exe --controller $ControllerFile}elseif($SpicePort){& $exe --spice $SpicePort}else{& $exe $testDir @Music}
     if($LASTEXITCODE){throw 'Verification failed.'}
 } finally {
     $absolute=[IO.Path]::GetFullPath($testDir)
