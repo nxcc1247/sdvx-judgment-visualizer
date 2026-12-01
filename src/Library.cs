@@ -25,10 +25,15 @@ namespace VoltexScope {
         static readonly string[] Labels={"NOV","ADV","EXH","INF","MXM","ULT"};
         static readonly string[] Specials={"INF","INF","INF","GRV","HVN","VVD","XCD","NBL"};
         static readonly string Settings=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"VoltexStudio","library.txt");
-        public static string DefaultRoot(){
+        internal static string ConfiguredRoot(){
             string saved=null;
             try{if(File.Exists(Settings))saved=File.ReadAllText(Settings);}catch(IOException){}
             return new[]{saved,Environment.GetEnvironmentVariable("SDVX_CONTENTS"),AppDomain.CurrentDomain.BaseDirectory,@"D:\sdvx\LAZY_KFC\contents"}.FirstOrDefault(IsRoot);
+        }
+        public static string DefaultRoot(){
+            string root=ConfiguredRoot();
+            if(root!=null)return root;
+            using(var game=GameRecorder.FindGame()){return game==null?null:Path.GetDirectoryName(game.MainModule.FileName);}
         }
         public static bool IsRoot(string dir){return !string.IsNullOrEmpty(dir) && Directory.Exists(Path.Combine(dir,"data","music"));}
         public static void Remember(string dir){Directory.CreateDirectory(Path.GetDirectoryName(Settings));File.WriteAllText(Settings,dir);}
@@ -47,11 +52,33 @@ namespace VoltexScope {
         static string Music(Dictionary<string,string> files,params string[] stems){
             return Asset(files,stems.SelectMany(s=>new[]{s+".s3v",s+".2dx",s+".wav",s+".mp3"}).ToArray());
         }
+        internal static string Identify(string root,string path,Chart chart){
+            string stem=Path.GetFileNameWithoutExtension(path);
+            int id,slot=Array.IndexOf(Codes,stem.Substring(stem.Length-2).ToLowerInvariant());
+            if(slot<0 || !int.TryParse(stem.Split('_')[0],out id))throw new IOException("游戏谱面的曲目或难度编号无法识别。");
+            chart.SongId=id;chart.Difficulty=Labels[slot];string title=stem;
+            var layers=new List<string>{Path.Combine(root,"data")};string mods=Path.Combine(root,"data_mods");
+            if(Directory.Exists(mods))layers.AddRange(Directory.GetDirectories(mods).Where(p=>!Path.GetFileName(p).StartsWith("_")).OrderBy(p=>p,StringComparer.OrdinalIgnoreCase));
+            foreach(var layer in layers)foreach(var name in new[]{"music_db.xml","music_db.merged.xml"}){
+                string file=Path.Combine(layer,"others",name);if(!File.Exists(file))continue;
+                using(var xml=XmlReader.Create(file,new XmlReaderSettings{XmlResolver=null,DtdProcessing=DtdProcessing.Prohibit})){
+                    while(xml.ReadToFollowing("music")){
+                        if(Number(xml.GetAttribute("id"))!=id)continue;
+                        var node=new XmlDocument{XmlResolver=null}.ReadNode(xml);
+                        string t=Value(node,"info/title_name");if(t.Length>0)title=t;
+                        int ver=Number(Value(node,"info/inf_ver"));if(slot==3 && ver>=0 && ver<Specials.Length)chart.Difficulty=Specials[ver];
+                        break;
+                    }
+                }
+            }
+            return title+" · "+chart.Difficulty;
+        }
         public static List<Song> Read(string root){
             if(!IsRoot(root))throw new DirectoryNotFoundException("请选择包含 data/music 的游戏 contents 目录。");
             var layers=new List<string>{Path.Combine(root,"data")};
             string mods=Path.Combine(root,"data_mods");
-            if(Directory.Exists(mods))layers.AddRange(Directory.GetDirectories(mods).Where(p=>!Path.GetFileName(p).StartsWith("_")).OrderBy(p=>p,StringComparer.OrdinalIgnoreCase));
+            if(Directory.Exists(mods))layers.AddRange(Directory.GetDirectories(mods).Where(p=>!Path.GetFileName(p).StartsWith("_") &&
+                !Path.GetFileName(p).Equals(PracticeSlot.Layer,StringComparison.OrdinalIgnoreCase)).OrderBy(p=>p,StringComparer.OrdinalIgnoreCase));
             var metadata=new Dictionary<int,XmlNode>();
             var folders=new Dictionary<int,List<string>>();
             foreach(var layer in layers){

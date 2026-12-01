@@ -18,6 +18,39 @@ namespace VoltexScope {
                 Console.WriteLine(new StackTrace(e,false).ToString());Environment.ExitCode=1;}
         }
         static void Run(string[] args){
+            if(args.Length==2 && args[0]=="--practice-slot"){CheckPracticeSlot(args[1]);return;}
+            if(args.Length==2 && args[0]=="--game-fixture"){
+                string log=Path.Combine(args[1],"log.txt");
+                Action<string> scene=line=>File.AppendAllText(log,"["+DateTime.Now.ToString("yyyy/MM/dd HH:mm:ss")+"] I:"+line+"\r\n");
+                Thread.Sleep(1500);
+                string vox=Directory.GetFiles(Path.Combine(args[1],"data","music"),"*.vox",SearchOption.AllDirectories).Single();
+                for(int i=0;i<2;i++){
+                    using(var stream=File.OpenRead(vox))stream.ReadByte();
+                    scene("Attach: in ALTERNATIVE_GAME_SCENE");Thread.Sleep(7200);
+                    scene("Detach: in ALTERNATIVE_GAME_SCENE");scene("Attach: in RESULT_SCENE");Thread.Sleep(2700);
+                }
+                return;
+            }
+            if(args.Length==2 && args[0]=="--auto-game"){
+                string bindingPath=ControllerBindings.FindFile();
+                string root=args[1],music=Path.Combine(root,"data","music","0001_fixture");
+                Directory.CreateDirectory(music);Directory.CreateDirectory(Path.Combine(root,"lazy"));
+                File.Copy(bindingPath,Path.Combine(root,"lazy","spicetools.xml"));
+                File.WriteAllText(Path.Combine(music,"0001_fixture_3e.vox"),"#FORMAT VERSION\n12\n#END\n#BEAT INFO\n001,01,00 4 4\n#END\n#BPM INFO\n001,01,00 120 4\n#END\n#TRACK3\n001,02,00 0 0\n005,01,00 0 0\n#END\n");
+                Environment.SetEnvironmentVariable("VOLTEX_REPLAY_DIR",root);
+                using(var process=Process.Start(new ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location,"--game-fixture \""+root+"\""){UseShellExecute=false,CreateNoWindow=true}))
+                using(var recorder=new GameRecorder(false)){
+                    recorder.Watch(process,root);Check(process.ExitCode==0,"game fixture exit");
+                }
+                var files=LocalTakes.List();
+                Check(files.Length==2,"two same-chart stages, exactly once each: "+File.ReadAllText(GameRecorder.StatusFile));
+                foreach(var path in files){
+                    var take=LocalTakes.Open(path);
+                    Check(take.SongId==1 && take.Difficulty=="EXH" && take.KnobTrace.Count>0 && take.Keys.Count>0,"ETW chart, real HID and encrypted save");
+                    Check(take.AutoTiming=="scene" && !take.Notes.Any(n=>n.Hit.HasValue),"no false timed misses when insufficient strikes");
+                }
+                Console.WriteLine("PASS two automatic game stages, exact file identification, repeat, real HID, encrypted reload");return;
+            }
             if(args.Length>0 && args[0]=="--library"){
                 var songs=Library.Read(args[1]);var charts=songs.SelectMany(s=>s.Charts).ToArray();
                 Check(songs.Count>0 && songs.Select(s=>s.Id).Distinct().Count()==songs.Count,"song index");
@@ -64,6 +97,7 @@ namespace VoltexScope {
             CheckDeck();
             CheckComparison();
             CheckLaserFeedback();
+            CheckAutoAlignment();
             File.WriteAllText(p,"#FORMAT VERSION\n12\n#END\n#BEAT INFO\n001,01,00 4 4\n002,01,00 3 4\n#END\n#BPM INFO\n001,01,00 120 4\n002,01,00 60 4\n#END\n#TRACK3\n001,02,00 0 0\n002,01,00 48 0\n003,01,00 0 0\n#END\n#TRACK1\n001,01,00 0.0 1\n001,02,00 1.0 2\n#END\n");
             var chart=Readers.Load(p);var keys=chart.Notes.Where(n=>n.Lane==0).ToList();
             Check(keys.Count==3 && keys[0].Time==.5 && keys[1].End==3 && keys[2].Time==5,"VOX clock / meter / hold");
@@ -146,6 +180,57 @@ namespace VoltexScope {
                 Check(complete==files.Length && complete>0,"VOX library regressions");
             }
             Console.WriteLine("PASS: controller mappings, chart timing, grades, knobs, estimates, IPC, fragmented plain/encrypted API, reconnect.");
+        }
+        static void CheckPracticeSlot(string root){
+            string original=Path.Combine(root,"edge-test.vox"),clipped=Path.Combine(root,"cut.vox");
+            File.WriteAllText(original,"#FORMAT VERSION\n12\n#END\n#BEAT INFO\n001,01,00 4 4\n#END\n"+
+                "#BPM INFO\n001,01,00 120 4\n002,03,00 240 4\n#END\n#END POSITION\n004,01,00\n#END\n"+
+                "#TRACK1\n001,01,00 0 1 0 0\n004,01,00 1 2 0 0\n#END\n"+
+                "#TRACK3\n001,04,00 288 0\n003,01,00 0 0\n#END\n");
+            var edgeChart=Readers.Load(original);
+            new PracticeChart(original,edgeChart,2,2).Write(clipped);
+            var edgeCut=Readers.Load(clipped);
+            var laser=edgeCut.Notes.Single(n=>n.Segment);var hold=edgeCut.Notes.Single(n=>!n.Segment);
+            Check(Math.Abs(laser.X-1.0/3)<.00001 && Math.Abs(laser.EndX-2.0/3)<.00001,"both laser boundaries interpolate normalized positions");
+            Check(Math.Abs(hold.Time-2)<.0001 && Math.Abs(hold.End-3.5)<.0001,"crossing hold clipped at A and B through BPM change; chip at B excluded");
+            string installed=Library.DefaultRoot();
+            var songs=Library.Read(installed);
+            Directory.CreateDirectory(Path.Combine(root,"data","music"));Directory.CreateDirectory(Path.Combine(root,"data","others"));
+            Directory.CreateDirectory(Path.Combine(root,"modules"));File.WriteAllText(Path.Combine(root,"modules","ifs_hook.dll"),"fixture");
+            var meta=new System.Xml.XmlDocument{XmlResolver=null};meta.LoadXml("<mdb><music id='2450'/></mdb>");
+            bool initial=true;
+            foreach(string ext in new[]{".s3v",".2dx"}){
+                var song=songs.First(s=>s.Charts.Any(c=>c.Audio!=null && c.Audio.EndsWith(ext)));
+                var item=song.Charts.First(c=>c.Audio!=null && c.Audio.EndsWith(ext));
+                var q=meta.CreateElement("music");q.SetAttribute("id",song.Id.ToString());q.InnerXml="<info><ascii>fixture</ascii><title_name>Fixture</title_name></info><difficulty><novice><difnum>10</difnum></novice></difficulty>";
+                meta.DocumentElement.AppendChild(q);meta.Save(Path.Combine(root,"data","others","music_db.xml"));
+                var chart=Readers.Load(item.Path);int first=5,last=15;
+                Check(PracticeSlot.Apply(root,song,item,chart,first,last)==initial,"practice slot create and re-use");initial=false;
+                var dest=Path.Combine(root,"data_mods",PracticeSlot.Layer);
+                var output=Readers.Load(Directory.GetFiles(dest,"*_1n.vox",SearchOption.AllDirectories).Single());
+                var crop=new PracticeChart(item.Path,chart,first,last);double from=chart.Measures[first-1],until=chart.Measures[last];
+                var expected=chart.Notes.Where(n=>n.Chip && n.Time>=from-.00001 && n.Time<until-.00001).ToArray();
+                var actual=output.Notes.Where(n=>n.Chip).ToArray();
+                Check(expected.Length==actual.Length && expected.Zip(actual,(l,r)=>l.Lane==r.Lane && Math.Abs(l.Time-from+crop.Lead-r.Time)<.001).All(v=>v),"practice chip timing and lanes");
+                string archive=Directory.GetFiles(dest,"*.2dx",SearchOption.AllDirectories).First(p=>!p.EndsWith("_pre.2dx"));
+                using(var player=new SongAudio()){player.Open(archive);Check(Math.Abs(player.Length-(until-from+crop.Lead+.4))<.15,"practice audio sync/length "+player.Length);}
+                Console.WriteLine("PASS "+ext+" -> native 2DX, chart slice, and reusable practice song");
+            }
+        }
+        static void CheckAutoAlignment(){
+            long hz=Stopwatch.Frequency,start=Stopwatch.GetTimestamp();
+            var stage=new AutoTake(start);var notes=new List<Note>();
+            stage.Receive(new Sample{Stamp=start,Mask=0,Baseline=true});
+            for(int i=0;i<60;i++){
+                int key=(i*i+3*i/2)%6;double t=1.0+i*.287+(i%7)*.037+(i%11)*.019;
+                var n=new Note{Time=t,End=t,Lane=key};notes.Add(n);
+                if(i%11==0)continue;
+                long down=start+(long)((5.73+t+(i%3-1)*.018)*hz);
+                stage.Receive(new Sample{Stamp=down,Mask=1<<key});stage.Receive(new Sample{Stamp=down+hz/30,Mask=0});
+            }
+            var chart=stage.Build(new Chart("自动对时",notes,false),start+30*hz);
+            Check(chart.AutoTiming=="matched" && chart.Notes.Count(n=>n.Offset.HasValue)>45 &&
+                chart.Notes.Where(n=>n.Offset.HasValue).All(n=>Math.Abs(n.Offset.Value)<23),"robust automatic timing despite missing the first key");
         }
         static void CheckDeck(){
             using(var view=new Highway{Size=new Size(420,640)})

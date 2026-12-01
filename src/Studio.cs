@@ -14,80 +14,59 @@ namespace VoltexScope {
         readonly Panel trackHost=new Panel{Dock=DockStyle.Fill,Margin=new Padding(0,0,12,0),BackColor=Palette.Bg};
         readonly TableLayoutPanel root=new TableLayoutPanel();
         readonly SongBrowser browser;
+        readonly GamePicture picture;
+        readonly Button pictureButton=new Button();
         readonly SongAudio music=new SongAudio();
         bool musicPlaying;
+        bool publishingPractice,closeAfterPublish;
+        double previewFrom,previewUntil;
         string songTitle;
         double Duration {get{return Math.Max(chart.EndOfTake,Math.Max(chart.Duration,music.Length));}}
         double Earliest {get{return chart.Keys.Count==0?0:Math.Min(0,chart.Keys[0].Time);}}
-        readonly Label title=new Label(), source=new Label(), detail=new Label(), network=new Label(), recent=new Label();
+        readonly Label title=new Label(), source=new Label(), detail=new Label(), recent=new Label();
         readonly TrackBar seek=new TrackBar();
         readonly NumericUpDown speed=new NumericUpDown();readonly ComboBox speedMode=new ComboBox();
         readonly Label speedCaption=Caption("");bool loadingSpeed;
-        readonly Button gameRecord=new Button(),eventsButton=new Button();
-        readonly List<Sample> preRoll=new List<Sample>();
-        bool hotkeys,gameCapture,stored;
+        readonly Button eventsButton=new Button();
+        bool stored;
         readonly ComboBox judgment=new ComboBox(),inputSide=new ComboBox();
         long lastMusicPoll,lastUi;
         static string SpeedFile {get{return Path.Combine(LocalTakes.Root,"speed.txt");}}
         static string JudgeFile {get{return Path.Combine(LocalTakes.Root,"judgment.txt");}}
         static string SideFile {get{return Path.Combine(LocalTakes.Root,"input-side.txt");}}
-        readonly Button play=new Button(), overlay=new Button(), connect=new Button(), practice=new Button(), save=new Button();
+        readonly Button play=new Button(), overlay=new Button(), save=new Button();
         readonly ComboBox corner=new ComboBox(), monitor=new ComboBox();
-        readonly NumericUpDown port=new NumericUpDown(); readonly TextBox password=new TextBox();
-        readonly Label mapping=new Label(),reviewLegend=Hint("");
-        string bindingFile=ControllerBindings.FindFile();
-        ControllerBindings bindings;
+        readonly Label reviewLegend=Hint("");
         readonly Timer timer=new Timer();
         Chart chart=Chart.Demo();
-        string mode="演示回放",input="",message="";
+        string mode="演示回放",message="";
         double baseTime=0; long origin;
-        bool running,armed,adjusting;
-        int mask;
-        Knobs liveKnobs;
-        IInputReader reader; FrameChannel channel; Process hud;
+        bool running,adjusting;
+        FrameChannel channel; Process hud;
         System.Threading.EventWaitHandle hudStop;
-        string token; Note anchor;
+        string token;
         static readonly double Hz=Stopwatch.Frequency;
-        const string LocalMusic=@"D:\sdvx\LAZY_KFC\contents\data\music";
         [DllImport("user32.dll")] internal static extern bool SetProcessDPIAware();
-        [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr window,int id,uint modifiers,uint key);
-        [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr window,int id);
-        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
-        static bool GameForeground(){
-            uint pid;GetWindowThreadProcessId(GetForegroundWindow(),out pid);
-            try{using(var p=Process.GetProcessById((int)pid))return p.ProcessName.Equals("spice64",StringComparison.OrdinalIgnoreCase) ||
-                p.ProcessName.Equals("spice",StringComparison.OrdinalIgnoreCase);}catch(ArgumentException){return false;}
+        string lastGameTake;
+        readonly Label autoStatus=Hint("");
+        long statusChecked;
+        bool OpenLatestGame(){
+            string path=GameWorkspace.LatestGame();
+            if(path==null)return false;
+            if(path!=lastGameTake || browser.Visible)LoadPath(path,true);
+            return true;
         }
-        bool ArmHotkeys(){
-            if(hotkeys)return true;
-            if(RegisterHotKey(Handle,701,0x4000,0x77)){
-                if(RegisterHotKey(Handle,702,0x4000,0x78)){hotkeys=true;return true;}
-                UnregisterHotKey(Handle,701);
-            }
-            message="F8 / F9 已被其他程序占用。";return false;
-        }
-        void ReleaseHotkeys(){if(hotkeys){UnregisterHotKey(Handle,701);UnregisterHotKey(Handle,702);hotkeys=false;}}
         protected override void WndProc(ref Message m){
-            if(m.Msg==0x312){
-                if(m.WParam.ToInt32()==702){if(gameCapture)StopInput("游戏手台录制已结束。");}
-                else if(m.WParam.ToInt32()==701 && GameForeground()){
-                    long stamp=Stopwatch.GetTimestamp();
-                    if(gameCapture && armed && reader.Status.Contains("已连接")){
-                        foreach(var pending in reader.Drain()){if(pending.Mask>=0){mask=pending.Mask;liveKnobs=pending.Knobs;}}
-                        armed=false;running=true;baseTime=0;origin=stamp;chart.RecordKeys(0,mask,true);chart.RecordKnobs(0,liveKnobs);
-                        message="游戏手台录制中 · F9 结束";
-                    }
-                }
-                return;
-            }
+            if((uint)m.Msg==GameWorkspace.OpenReview && browser!=null){OpenLatestGame();return;}
             base.WndProc(ref m);
         }
         [STAThread] static void Main(string[] args){
             SetProcessDPIAware();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+            if(args.Length==1 && args[0]=="--background"){GameWorkspace.Run();return;}
             Application.Run(new Studio(args.Length==1?args[0]:null));
         }
         public Studio(string file) {
+            picture=new GamePicture(this,trackHost);
             timeline=new ReviewTimeline(PauseAt);
             Text="SDVX 判定工作台";BackColor=Palette.Bg;ForeColor=Palette.Text;
             Font=new Font("Microsoft YaHei UI",9); AutoScaleMode=AutoScaleMode.Dpi;
@@ -154,10 +133,14 @@ namespace VoltexScope {
                 catch(IOException e){message=e.Message;}UpdateView();
             };
             sideRow.Controls.Add(inputSide,1,0);Add(controls,sideRow,33);
-            Add(controls,Caption("手台"),28);
-            StyleButton(practice,"控制器试打",delegate{if(input=="控制器")StopInput("已结束试打。");else BeginInput(false);});Add(controls,practice,35);
-            StyleButton(gameRecord,"录制游戏手台",delegate{if(gameCapture)StopInput("已结束游戏录制。");else BeginInput(false,true);});Add(controls,gameRecord,35);
-            LabelStyle(network,8,Palette.Muted);Add(controls,network,24);
+            Add(controls,Caption("游戏"),28);
+            Add(controls,autoStatus,24);Add(controls,Hint("游戏中呼出 / 收起  Ctrl + Alt + F10"),22);
+            StyleButton(pictureButton,"查看游戏原画",delegate{
+                if(picture.Active){ClosePicture();return;}
+                if(picture.Open()){highway.Visible=false;pictureButton.Text="返回谱面画面";}
+                else message="请先以无边框窗口启动 SDVX，并恢复游戏窗口。";
+                UpdateView();
+            });Add(controls,pictureButton,32);
             Add(controls,Caption("打击判定"),28);LabelStyle(recent,10,Palette.Text);Add(controls,recent,66);
             Add(controls,reviewLegend,23);
             Add(controls,Caption("本机回放"),28);
@@ -171,29 +154,22 @@ namespace VoltexScope {
             int extraRow=controls.RowStyles.Count;controls.RowStyles.Add(new RowStyle(SizeType.AutoSize));controls.RowCount=extraRow+1;
             controls.Controls.Add(advanced,0,extraRow);
             StyleButton(extra,"更多设置 ▸",delegate{advanced.Visible=!advanced.Visible;extra.Text=advanced.Visible?"收起设置 ▾":"更多设置 ▸";});
-            Add(advanced,Caption("手台绑定"),26);Add(advanced,Btn("绑定文件…",delegate{ChooseBindings();}),34);
-            LabelStyle(mapping,8,Palette.Muted);Add(advanced,mapping,25);LoadBindings();
-            Add(advanced,Caption("spice2x 实况读取"),26);
-            var settings=Pair(104);
-            port.Minimum=1;port.Maximum=65535;port.Value=1337;port.Dock=DockStyle.Fill;port.AccessibleName="SpiceAPI 本机端口";
-            password.UseSystemPasswordChar=true;password.AccessibleName="SpiceAPI 密码";password.Dock=DockStyle.Fill;
-            settings.Controls.Add(port,0,0);settings.Controls.Add(password,1,0);
-            var labels=Pair(104);labels.Controls.Add(Hint("本机端口"),0,0);labels.Controls.Add(Hint("密码（可留空）"),1,0);
-            Add(advanced,labels,23);Add(advanced,settings,31);
-            StyleButton(connect,"连接 spice2x",delegate{if(input=="SpiceAPI")StopInput("已停止采集");else BeginInput(true);});Add(advanced,connect,35);
             Add(advanced,Caption("悬浮窗位置"),26);
             var placement=Pair(95);SetCombo(corner,new[]{"右上","左上","右下","左下"});
             SetCombo(monitor,Screen.AllScreens.Select((s,i)=>"显示器 "+(i+1)+(s.Primary?" · 主":"")).ToArray());
             placement.Controls.Add(corner,0,0);placement.Controls.Add(monitor,1,0);Add(advanced,placement,32);
             var transport=Pair(88);StyleButton(play,"暂停",delegate{TogglePlay();});
             seek.AccessibleName="回放进度";seek.Dock=DockStyle.Fill;seek.Maximum=10000;seek.TickStyle=TickStyle.None;seek.BackColor=Palette.Bg;
-            seek.ValueChanged+=delegate{if(!adjusting && input.Length==0)Seek(Earliest+(Duration-Earliest)*seek.Value/10000.0);};
+            seek.ValueChanged+=delegate{if(!adjusting)Seek(Earliest+(Duration-Earliest)*seek.Value/10000.0);};
             transport.Controls.Add(play,0,0);transport.Controls.Add(seek,1,0);root.Controls.Add(timeline,0,2);root.Controls.Add(transport,0,3);
             LabelStyle(detail,9,Palette.Muted);root.Controls.Add(detail,0,4);
             browser=new SongBrowser(PickSong,CloseLibrary,OpenFile){Visible=false};Controls.Add(browser);
             Application.AddMessageFilter(this);FormClosed+=delegate{Application.RemoveMessageFilter(this);};
-            FormClosing+=delegate{timer.Stop();StopInput("");ReleaseHotkeys();music.Dispose();CloseHud();};
-            Shown+=delegate{SetChart(chart,mode,false);if(file!=null)LoadPath(file);else OpenLibrary();
+            FormClosing+=delegate(object sender,FormClosingEventArgs e){
+                if(publishingPractice && e.CloseReason==CloseReason.UserClosing){e.Cancel=true;closeAfterPublish=true;return;}
+                timer.Stop();picture.Dispose();StopMusic();music.Dispose();CloseHud();
+            };
+            Shown+=delegate{SetChart(chart,mode,false);if(file!=null && file!="--game-view")LoadPath(file);else if(!OpenLatestGame())OpenLibrary();
                 try{LocalTakes.MigrateLast();}catch(Exception e){message="旧回放迁移失败 · "+e.Message;}};
             timer.Interval=16;timer.Tick+=delegate{UpdateView();};timer.Start();
         }
@@ -248,18 +224,20 @@ namespace VoltexScope {
         void OpenFile(){
             using(var dialog=new OpenFileDialog{Title="打开 SDVX 谱面或逐音符记录",Filter="谱面与记录|*.vox;*.csv|VOX 谱面|*.vox|CSV 记录|*.csv",
                 RestoreDirectory=true}){
-                if(Directory.Exists(LocalMusic))dialog.InitialDirectory=LocalMusic;
+                string library=Library.DefaultRoot();
+                if(library!=null)dialog.InitialDirectory=Path.Combine(library,"data","music");
                 if(dialog.ShowDialog(this)==DialogResult.OK)LoadPath(dialog.FileName);
             }
         }
+        void ClosePicture(){picture.Close();highway.Visible=true;pictureButton.Text="查看游戏原画";}
         void OpenLibrary(){
+            ClosePicture();
 
-            if(input.Length>0)StopInput("采集已结束，可返回工作台回放或保存。");
-            else if(running)TogglePlay();
+            if(running)TogglePlay();
             root.Visible=false;browser.EnterLibrary();
         }
         void CloseLibrary(){browser.LeaveLibrary();root.Visible=true;}
-        void PickSong(Song song,SongChart selection,bool controller){
+        void PickSong(Song song,SongChart selection,bool practiceInGame){
             try{
                 var next=Readers.Load(selection.Path);
                 next.SongId=song.Id;next.Difficulty=selection.Kind;
@@ -268,21 +246,66 @@ namespace VoltexScope {
                 string audioIssue="";
                 try{music.Open(selection.Audio);}catch(Exception e){audioIssue=e.Message;}
                 CloseLibrary();
-                if(controller)BeginInput(false);else TogglePlay();
+                if(practiceInGame)OpenPractice(song,selection);else TogglePlay();
                 if(audioIssue.Length>0)message=audioIssue;
                 UpdateView();
             }catch(Exception e){MessageBox.Show(this,e.Message,"载入曲目失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
         }
+        void OpenPractice(Song song,SongChart selection){
+            int bars=chart.Measures.Length-1;
+            if(bars<1){message="这份谱面缺少小节时间。";return;}
+            using(var box=new Form{Text="游戏内片段练习",ClientSize=new Size(438,215),Font=Font,
+                FormBorderStyle=FormBorderStyle.FixedDialog,StartPosition=FormStartPosition.CenterParent,MaximizeBox=false,MinimizeBox=false}){
+                var table=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(12),ColumnCount=2,RowCount=5};
+                table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));
+                var name=new Label{Text=song.Title+" · "+selection,Dock=DockStyle.Fill};table.Controls.Add(name,0,0);table.SetColumnSpan(name,2);
+                table.Controls.Add(new Label{Text="开始小节",AutoSize=true},0,1);table.Controls.Add(new Label{Text="结束小节（含）",AutoSize=true},1,1);
+                var first=new NumericUpDown{Minimum=1,Maximum=bars,Value=1,Dock=DockStyle.Fill,AccessibleName="开始小节"};
+                var last=new NumericUpDown{Minimum=1,Maximum=bars,Value=Math.Min(8,bars),Dock=DockStyle.Fill,AccessibleName="结束小节"};
+                table.Controls.Add(first,0,2);table.Controls.Add(last,1,2);
+                var times=new Label{Dock=DockStyle.Fill};table.Controls.Add(times,0,3);table.SetColumnSpan(times,2);
+                Action refresh=delegate{times.Text=Chart.Clock(chart.Measures[(int)first.Value-1])+"  —  "+Chart.Clock(chart.Measures[(int)last.Value]);};
+                first.ValueChanged+=delegate{last.Minimum=first.Value;refresh();};last.ValueChanged+=delegate{refresh();};refresh();
+                var preview=new Button{Text="演示此段",Dock=DockStyle.Fill,DialogResult=DialogResult.Retry};
+                var apply=new Button{Text="应用到游戏",Dock=DockStyle.Fill,DialogResult=DialogResult.OK,Enabled=!publishingPractice};
+                table.Controls.Add(preview,0,4);table.Controls.Add(apply,1,4);box.Controls.Add(table);
+                var choice=box.ShowDialog(this);
+                if(choice==DialogResult.Retry){
+                    previewFrom=chart.Measures[(int)first.Value-1];previewUntil=Math.Min(Duration,chart.Measures[(int)last.Value]);
+                    mode="片段演示";running=true;Seek(previewFrom);
+                }else if(choice==DialogResult.OK){
+                    ApplyPractice(song,selection,chart,(int)first.Value,(int)last.Value);
+                }
+            }
+        }
+        async void ApplyPractice(Song song,SongChart selection,Chart selectedChart,int first,int last){
+            if(publishingPractice)return;
+            publishingPractice=true;message="正在准备游戏练习片段…";UpdateView();
+            try{
+                string root=Library.DefaultRoot();
+                bool installed=await System.Threading.Tasks.Task.Run(()=>PracticeSlot.Apply(root,song,selection,selectedChart,first,last));
+                if(IsDisposed)return;
+                message=song.Title+" · "+first+"–"+last+" 小节已应用到 "+PracticeSlot.Title;
+                if(installed){
+                    MessageBox.Show(this,"下次启动 SDVX 后，在选曲页按 FX-L 打开分类，进入 LEVEL 1，选择带 A/B 封面的 "+PracticeSlot.Title+"。以后可在选曲页更新片段。","首次添加游戏练习曲目");
+                }else{
+                    message+=" · 游戏中按 FX-L → LEVEL 1 → A/B 封面";
+                    GameWorkspace.FocusGame();
+                }
+            }catch(Exception e){message="片段未应用 · "+e.Message;if(!IsDisposed)MessageBox.Show(this,e.Message,"片段未应用",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+            finally{publishingPractice=false;if(!IsDisposed){if(closeAfterPublish)Close();else UpdateView();}}
+        }
         void LoadPath(string file,bool privateTake=false){
-            try{var c=privateTake?LocalTakes.Open(file):Readers.Load(file);CloseLibrary();SetChart(c,c.Estimated?"估算回放":c.Replay?"判定记录":"谱面预览",false);
-                stored=privateTake;
-                if(c.SongId!=0){var s=browser.FindSong(c.SongId);var d=s==null?null:s.Charts.FirstOrDefault(x=>x.Kind==c.Difficulty);
+            try{var c=privateTake?LocalTakes.Open(file):Readers.Load(file);CloseLibrary();SetChart(c,c.AutoTiming=="scene"?"游戏回放 · 场景粗对时":c.AutoTiming=="matched"?"游戏回放 · 打击估算对时":c.Estimated?"估算回放":c.Replay?"判定记录":"谱面预览",false);
+                stored=privateTake;lastGameTake=privateTake?file:null;
+                if(c.PracticeSound!=""){string track=LocalTakes.PracticeAudioPath(c.PracticeSound);if(File.Exists(track))music.Open(track);else message="本机缺少这次练习的音轨。";}
+                else if(c.SongId!=0){var s=browser.FindSong(c.SongId);var d=s==null?null:s.Charts.FirstOrDefault(x=>x.Kind==c.Difficulty);
                     if(d!=null){songTitle=s.Title+"  ·  "+d;if(d.Audio!=null)music.Open(d.Audio);}else message="本局回放已载入，本机曲库未找到对应音轨。";}
             }
             catch(Exception e){MessageBox.Show(this,e.Message,"打开失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
         }
         void SetChart(Chart value,string name,bool autoPlay){
-            StopInput("");music.Dispose();musicPlaying=false;songTitle=null;chart=value;stored=false;mode=name;baseTime=value.Replay && name!="演示回放"?value.ReviewStart:Earliest;running=autoPlay;origin=Stopwatch.GetTimestamp();
+            previewFrom=previewUntil=0;lastGameTake=null;StopMusic();music.Dispose();musicPlaying=false;songTitle=null;chart=value;stored=false;mode=name;baseTime=value.Replay && name!="演示回放"?value.ReviewStart:Earliest;running=autoPlay;origin=Stopwatch.GetTimestamp();
             if(value.Estimated && value.Keys.Count!=0){
                 if(value.SpeedMode>=0)ConfigureSpeed(value.SpeedMode,value.SpeedValue);
                 else ConfigureSpeed(value.FixedLane>0?2:0,value.FixedLane>0?value.FixedLane:value.HiSpeed);
@@ -298,8 +321,8 @@ namespace VoltexScope {
         }
         void Seek(double t){
             StopMusic();
-            if(running && music.IsOpen && input!="SpiceAPI" && !gameCapture && t>=0 && t<music.Length){
-                try{music.Play(t);musicPlaying=true;}catch(IOException e){message=e.Message;}
+            if(running && music.IsOpen && t>=0 && t<music.Length){
+                try{music.Play(t,previewUntil);musicPlaying=true;}catch(IOException e){message=e.Message;}
             }
             baseTime=t;origin=Stopwatch.GetTimestamp();lastMusicPoll=0;
         }
@@ -316,7 +339,7 @@ namespace VoltexScope {
         }
         public bool PreFilterMessage(ref Message m){
             const int MouseWheel=0x020a;
-            if(m.Msg!=MouseWheel || !Enabled || !trackHost.Visible || input.Length!=0)return false;
+            if(m.Msg!=MouseWheel || !Enabled || !trackHost.Visible)return false;
             var target=Control.FromChildHandle(m.HWnd);
             if(target==null || target.FindForm()!=this)return false;
             long xy=m.LParam.ToInt64();
@@ -330,106 +353,11 @@ namespace VoltexScope {
             PauseAt(now-steps*increment);return true;
         }
         void PauseAt(double t){
-            if(input.Length!=0)return;
             running=false;Seek(Math.Max(Earliest,Math.Min(Duration,t)));UpdateView();
         }
         void TogglePlay(){
-            if(input.Length>0){StopInput("采集结束，可回放或保存已记录打击。");return;}
             if(running){ReadMusicClock();baseTime=At(Stopwatch.GetTimestamp());running=false;StopMusic();}
-            else{running=true;Seek(baseTime>=Duration-.001?Earliest:baseTime);}
-        }
-        void BeginInput(bool external,bool game=false){
-
-            if(!external){
-                if(bindingFile==null)ChooseBindings();else LoadBindings();
-                if(bindings==null){message=mapping.Text;return;}
-            }
-            string name=external?"SpiceAPI":"控制器";
-            var first=chart.Notes.FirstOrDefault(n=>n.Lane<6 && !n.Tick);
-            if(first==null)first=chart.Notes.FirstOrDefault(n=>n.Lane>=6);
-            if(first==null){message="这份谱面没有可用于对时的按键或旋钮起点。";return;}
-            StopInput("");if(game && !ArmHotkeys())return;
-            gameCapture=game;stored=false;chart=chart.CopyForInput();input=name;mode=game?"游戏手台录制":name+" · 估算";
-            anchor=first;
-            armed=true;running=false;baseTime=anchor.Time;mask=0;liveKnobs=new Knobs();
-            message=anchor.Lane>=6?"首次转动对时 · "+Chart.Lanes[anchor.Lane]:
-                "首组按键对时 · "+string.Join(" + ",AnchorGroup().Select(n=>Chart.Lanes[n.Lane]));
-            if(!external && music.IsOpen){baseTime=0;message="正在连接手台，连接后从曲首开始。";}
-            if(game){baseTime=0;message="回到游戏，曲首按 F8 开始，打完按 F9。";}
-            reader=external?(IInputReader)new SpiceReader((int)port.Value,password.Text):new ControllerReader(bindings);
-            reader.Start();
-            highway.Focus();
-        }
-        void StopInput(string text,bool drain=true){
-            StopMusic();
-            if(input.Length>0){
-                if(reader!=null && drain){
-                    long end=Stopwatch.GetTimestamp();
-                    foreach(var s in reader.Drain()){if(s.Mask<0 || s.Stamp>end)break;Accept(s);}
-                }
-                bool started=running || preRoll.Count>1 && preRoll.Any(s=>s.Mask!=preRoll[0].Mask || !s.Knobs.Same(preRoll[0].Knobs));
-                if(armed && preRoll.Count>0)FlushPreRoll(preRoll[0].Stamp,0);
-                baseTime=gameCapture?At(Stopwatch.GetTimestamp()):Math.Min(Duration,At(Stopwatch.GetTimestamp()));
-                chart.EndOfTake=Math.Max(baseTime,Math.Max(chart.Keys.Count>0?chart.Keys.Last().Time:0,chart.KnobTrace.Count>0?chart.KnobTrace.Last().Time:0));
-                if(started && chart.Keys.Count>0){
-                    try{chart.MarkMisses(chart.EndOfTake);LocalTakes.Save(chart,songTitle??chart.Title);stored=true;text+=" 已保存到「我的回放」。";}
-                    catch(Exception e){text+=" 自动保存失败 · "+e.Message;}
-                }
-                running=false;mode="估算回放";if(started)baseTime=chart.ReviewStart;
-            }
-            if(reader!=null){reader.Dispose();reader=null;}
-            input="";armed=false;preRoll.Clear();if(gameCapture)ReleaseHotkeys();gameCapture=false;mask=0;liveKnobs=new Knobs();message=text;
-        }
-        System.Collections.Generic.IEnumerable<Note> AnchorGroup(){
-            return chart.Visible(anchor.Time-.00001,anchor.Time+.00001)
-                .Where(n=>n.Lane<6 && !n.Tick && Math.Abs(n.Time-anchor.Time)<.00001);
-        }
-        void InputSample(int next,long stamp,bool baseline) {
-            int pressed=next&~mask;mask=next;
-            if(!armed){RecordKeyPoint(At(stamp),next,baseline);return;}
-            if(gameCapture || baseline || pressed==0 || anchor.Lane>=6)return;
-            var first=AnchorGroup().Where(n=>(pressed&(1<<n.Lane))!=0).ToArray();
-            if(first.Length==0)return;
-            StartClock(stamp);
-            foreach(var n in first){n.Hit=anchor.Time;n.Offset=null;n.Grade="对时";}
-            message="相对首键的时间偏差 · 采样与首键误差会影响结果。";
-        }
-        void StartClock(long stamp){
-            FlushPreRoll(stamp,anchor.Time);
-            origin=stamp;baseTime=anchor.Time;running=true;armed=false;
-            chart.RecordKnobs(baseTime,liveKnobs);
-        }
-        void RecordKeyPoint(double t,int next,bool baseline){
-            if(chart.Keys.Count>0)t=Math.Max(chart.Keys.Last().Time,t);
-            chart.RecordKeys(t,next,baseline,true);
-        }
-        void FlushPreRoll(long stamp,double t){
-            foreach(var s in preRoll){double at=t+(s.Stamp-stamp)/Hz;RecordKeyPoint(at,s.Mask,s.Baseline);RecordInputKnobs(at,s.Knobs);}preRoll.Clear();
-        }
-        void SetKnobs(Knobs knobs,long stamp){
-            liveKnobs=knobs;
-            if(armed && !gameCapture && anchor.Lane>=6 && (anchor.Lane==6?knobs.Left:knobs.Right).Direction!=0){
-                StartClock(stamp);message="已按旋钮起点对时。";
-            }
-            if(running && input.Length>0)RecordInputKnobs(gameCapture?At(stamp):Math.Min(Duration,At(stamp)),knobs);
-        }
-        void RecordInputKnobs(double time,Knobs knobs){
-            if(chart.KnobTrace.Count>0)time=Math.Max(time,chart.KnobTrace[chart.KnobTrace.Count-1].Time);
-            chart.RecordKnobs(time,knobs);
-        }
-        void LoadBindings(){
-            bindings=null;
-            if(bindingFile==null){mapping.Text="请选择 spice2x 的 spicetools.xml";return;}
-            try{bindings=ControllerBindings.Load(bindingFile);mapping.Text=bindings.Summary;}
-            catch(Exception e){mapping.Text=e.Message;}
-        }
-        void ChooseBindings(){
-            using(var dialog=new OpenFileDialog{Title="选择游戏使用的 spice2x 绑定文件",Filter="spice2x 配置|*.xml",RestoreDirectory=true}){
-                if(bindingFile!=null && File.Exists(bindingFile))dialog.InitialDirectory=Path.GetDirectoryName(bindingFile);
-                if(dialog.ShowDialog(this)!=DialogResult.OK)return;
-                if(input=="控制器")StopInput("绑定文件已更换，再次点击控制器试打开始采集。");
-                bindingFile=dialog.FileName;LoadBindings();
-            }
+            else{running=true;Seek(previewUntil>0 && (baseTime<previewFrom || baseTime>=previewUntil-.001)?previewFrom:baseTime>=Duration-.001?Earliest:baseTime);}
         }
         void SaveLocal(){
             try{LocalTakes.Save(chart,songTitle??chart.Title);stored=true;message="已保存到「我的回放」。";}
@@ -440,7 +368,7 @@ namespace VoltexScope {
             try{
                 LocalTakes.MigrateLast();
                 var paths=LocalTakes.List();
-                if(paths.Length==0){message="还没有本机回放。结束试打或游戏录制后会自动保存。";UpdateView();return;}
+                if(paths.Length==0){message="还没有本机回放。启用自动录制后，在游戏里完成一局即可查看。";UpdateView();return;}
                 using(var f=new Form{Text="我的回放",Size=new Size(510,400),StartPosition=FormStartPosition.CenterParent,Font=Font}){
                     var list=new ListBox{Dock=DockStyle.Fill,HorizontalScrollbar=true};
                     list.Items.AddRange(paths.Select(LocalTakes.DisplayName).ToArray());list.SelectedIndex=0;
@@ -451,41 +379,36 @@ namespace VoltexScope {
             }catch(Exception e){message="无法读取本机回放 · "+e.Message;}
         }
         void UpdateView(){
-            timer.Interval=running || input.Length>0?24:80;
+            timer.Interval=running?24:180;
+            if(!running && (WindowState==FormWindowState.Minimized || !root.Visible) && channel==null)return;
+            if(Stopwatch.GetTimestamp()-statusChecked>Hz*2){
+                statusChecked=Stopwatch.GetTimestamp();
+                try{autoStatus.Text=File.Exists(GameRecorder.StatusFile)?File.ReadAllText(GameRecorder.StatusFile):"自动录制 · 尚未启用后台";}
+                catch(IOException){}
+            }
             ReadMusicClock();
-            if(reader!=null){
-                foreach(var s in reader.Drain()){
-                    if(s.Mask<0){
-                        if(!armed || preRoll.Count>0){StopInput("输入连接或队列中断，此处结束记录。",false);break;}
-                        mask=0;liveKnobs=new Knobs();continue;
-                    }
-                    Accept(s);
-                }
-            }
             double now=At(Stopwatch.GetTimestamp());
-            if(running && baseTime<0 && now>=0 && !musicPlaying && music.IsOpen && input.Length==0)Seek(now);
+            if(running && previewUntil>0 && now>=previewUntil-.01){running=false;StopMusic();now=baseTime=previewUntil;}
+            if(running && baseTime<0 && now>=0 && !musicPlaying && music.IsOpen)Seek(now);
             if(now>=Duration && mode=="演示回放" && running){Seek(0);now=0;}
-            if(now>=Duration && !gameCapture){
-                if(input.Length>0){StopInput("采集结束。");now=baseTime;}
-                else{running=false;StopMusic();now=baseTime=Duration;}
+            if(now>=Duration){
+                running=false;StopMusic();now=baseTime=Duration;
             }
-            if(running && input.Length>0)chart.MarkMisses(now);
             double bpm=chart.Tempo==null?120:chart.Tempo.BpmAt(now);
             int speedType=speedMode.SelectedIndex;
             double hi=speedType==0?(double)speed.Value:(double)speed.Value/(speedType==2?bpm:chart.Tempo==null?120:chart.Tempo.BpmAt(0));
             double lane=hi*bpm;
-            if(input.Length>0){chart.HiSpeed=hi;chart.FixedLane=speedType==2?lane:0;chart.SpeedMode=speedType;chart.SpeedValue=(double)speed.Value;}
             var frame=new Frame{Time=now,Stamp=Stopwatch.GetTimestamp(),Moving=running,Tempo=chart.Tempo,HiSpeed=hi,Side=(InputSide)inputSide.SelectedIndex,
-                Strict=judgment.SelectedIndex==1,KnobTargets=input.Length==0 && !chart.Replay && !chart.Estimated,
-                FixedLane=speedType==2 || chart.Tempo==null?lane:0,Source=armed?mode+" · 等待对时":mode,
-                Knobs=input.Length>0?liveKnobs:chart.KnobsAt(now),Mask=input.Length>0?mask:chart.MaskAt(now),Corner=corner.SelectedIndex,Monitor=monitor.SelectedIndex};
+                Strict=judgment.SelectedIndex==1,KnobTargets=!chart.Replay && !chart.Estimated,
+                FixedLane=speedType==2 || chart.Tempo==null?lane:0,Source=mode,
+                Knobs=chart.KnobsAt(now),Mask=chart.MaskAt(now),Corner=corner.SelectedIndex,Monitor=monitor.SelectedIndex};
             var visible=chart.Visible(now-Math.Max(1.5,frame.Behind),now+frame.Ahead+.15).Take(4096).ToList();
             if(frame.KnobTargets)frame.Knobs=chart.TargetKnobsAt(now);
             frame.Notes=visible;
-            bool review=input.Length==0 && (chart.Replay || chart.Estimated);
+            bool review=(chart.Replay || chart.Estimated);
             frame.Review=review;var actions=chart.RecentActions(now,128);
             if(running)foreach(var a in actions)if(a.Down && a.Time>=now-.09)frame.TapMask|=1<<a.Lane;
-            frame.ReadInputTrack(chart,input.Length>0);
+            frame.ReadInputTrack(chart,false);
             var feedback=visible.Where(n=>n.Lane<6 && (frame.MissedHeads.Contains(n) || n.Hit.HasValue && n.Feedback(frame.Strict)!=""))
                 .Select(n=>new {At=n.Hit??n.Time,Target=n.Time,Text=Chart.Lanes[n.Lane]+"   "+
                     (frame.MissedHeads.Contains(n)?"MISS":n.Feedback(frame.Strict)+(n.Offset.HasValue?"   "+Chart.TimingLabel(n.Offset.Value):""))})
@@ -509,23 +432,10 @@ namespace VoltexScope {
                 var nearest=feedback.OrderBy(h=>Math.Abs(h.Target-now)).Take(3).OrderBy(h=>h.Target).ToArray();
                 if(nearest.Length>0)recent.Text=string.Join(Environment.NewLine,nearest.Select(h=>Chart.Clock(h.Target)+"  "+h.Text));
             }
-            network.Text=reader==null?(bindings==null?"手台绑定未就绪":"已读取 spice2x 手台绑定"):reader.Status;
-            connect.Text=input=="SpiceAPI"?"断开 spice2x":"连接 spice2x";practice.Text=input=="控制器"?"结束试打":"控制器试打";
-            connect.Enabled=input!="控制器";practice.Enabled=input!="SpiceAPI" && !gameCapture;
-            gameRecord.Enabled=(input.Length==0 || gameCapture);gameRecord.Text=gameCapture?"结束游戏录制":"录制游戏手台";
-            port.Enabled=password.Enabled=input.Length==0;
-            eventsButton.Enabled=input.Length==0 && chart.Actions.Count>0;
-            play.Text=input.Length>0?"结束采集":running?"暂停":"播放";
-            save.Enabled=input.Length==0 && (chart.Replay || chart.Estimated) && mode!="演示回放" && !stored;seek.Enabled=input.Length==0;
+            eventsButton.Enabled=chart.Actions.Count>0;
+            play.Text=running?"暂停":"播放";
+            save.Enabled=(chart.Replay || chart.Estimated) && mode!="演示回放" && !stored;
             if(!seek.Capture){adjusting=true;seek.Value=Math.Max(0,Math.Min(10000,(int)(10000*(now-Earliest)/(Duration-Earliest))));adjusting=false;}
-        }
-        void Accept(Sample s){
-            if(armed && input=="控制器" && music.IsOpen && !gameCapture && s.Baseline){
-                armed=false;running=true;message="跟随音乐试打 · 显示按键相对谱面的估算偏差。";Seek(0);
-            }
-            if(armed && !gameCapture)preRoll.Add(s);
-            if(gameCapture && !armed && s.Stamp<origin)return;
-            SetKnobs(s.Knobs,s.Stamp);InputSample(s.Mask,s.Stamp,s.Baseline);
         }
         void ToggleHud(){
             if(hud!=null){CloseHud();return;}

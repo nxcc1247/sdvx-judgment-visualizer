@@ -1,0 +1,137 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+namespace VoltexScope {
+    internal sealed class GameRecorder : IDisposable {
+        internal static string StatusFile {get{return Path.Combine(LocalTakes.Root,"background-status.txt");}}
+        readonly ManualResetEvent stop=new ManualResetEvent(false);
+        readonly Thread thread;
+        string lastStatus;
+        internal void Status(string text){
+            if(lastStatus==text)return;
+            try{Directory.CreateDirectory(LocalTakes.Root);File.WriteAllText(StatusFile,text);lastStatus=text;}catch(IOException){}
+        }
+        public GameRecorder(bool startWorker=true){
+            thread=new Thread(Run){IsBackground=true,Priority=ThreadPriority.BelowNormal,Name="SDVX automatic capture"};
+            if(startWorker)thread.Start();
+        }
+        internal static Process FindGame(){
+            int session;using(var self=Process.GetCurrentProcess())session=self.SessionId;
+            string preferred=Library.ConfiguredRoot();
+            Process candidate=null;
+            foreach(string name in new[]{"spice64","spice"}){
+                foreach(var p in Process.GetProcessesByName(name)){
+                    try{
+                        string root=Path.GetDirectoryName(p.MainModule.FileName);
+                        if(p.SessionId==session && Library.IsRoot(root) && File.Exists(Path.Combine(root,"modules","soundvoltex.dll"))){
+                            if(string.Equals(root,preferred,StringComparison.OrdinalIgnoreCase)){
+                                if(candidate!=null)candidate.Dispose();return p;
+                            }
+                            if(candidate==null){candidate=p;continue;}
+                        }
+                    }
+                    catch(System.ComponentModel.Win32Exception){}catch(InvalidOperationException){}
+                    p.Dispose();
+                }
+            }
+            return candidate;
+        }
+        void Run(){
+            while(!stop.WaitOne(0)){
+                try{
+                    using(var game=FindGame()){
+                        if(game==null){Status("自动录制已就绪 · 等待游戏");}
+                        else Watch(game);
+                    }
+                }catch(Exception e){Status("自动录制 · "+e.Message);}
+                if(stop.WaitOne(1800))break;
+            }
+        }
+        [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]
+        static extern uint QueryDosDevice(string drive,StringBuilder target,int size);
+        struct Opened {public string Path;public long Stamp;}
+        internal void Watch(Process game,string fixtureRoot=null){
+            string root=fixtureRoot??Path.GetDirectoryName(game.MainModule.FileName),volume=Path.GetPathRoot(root);
+            var device=new StringBuilder(1024);
+            if(QueryDosDevice(volume.Substring(0,2),device,device.Capacity)==0)throw new IOException("无法解析游戏所在的磁盘。");
+            string devicePrefix=device.ToString()+"\\";
+            var opened=new Queue<Opened>();
+            var tail=new SceneLog(Path.Combine(root,"log.txt"),(DateTime.Now-game.StartTime).TotalSeconds>8);
+            Opened latest=new Opened();AutoTake take=null;
+            long end=0,finishAt=0;
+            IInputReader reader=null;
+            Mutex practiceGate=null;
+            Action guard=delegate{
+                if(take==null || take.Path==null || practiceGate!=null || take.Path.IndexOf("\\"+PracticeSlot.Layer+"\\",StringComparison.OrdinalIgnoreCase)<0)return;
+                var gate=new Mutex(false,@"Local\VoltexStudio.PracticePublish");
+                bool acquired;try{acquired=gate.WaitOne(0);}catch(AbandonedMutexException){acquired=true;}
+                if(acquired)practiceGate=gate;else gate.Dispose();
+            };
+            Action drain=delegate{if(reader!=null && take!=null)foreach(var s in reader.Drain())take.Receive(s);};
+            Action finish=delegate{
+                if(take==null)return;
+                drain();if(reader!=null){reader.Dispose();reader=null;}
+                var done=take;take=null;
+                try{
+                    if(done.Path==null)throw new IOException("本局未观察到游戏打开的独立 VOX 谱面。");
+                    var chart=done.Build(Readers.Load(done.Path),end==0?Stopwatch.GetTimestamp():end);
+                    string label=Library.Identify(root,done.Path,chart);
+                    if(practiceGate!=null && done.Path.IndexOf("\\"+PracticeSlot.Layer+"\\",StringComparison.OrdinalIgnoreCase)>=0){
+                        string dir=Path.GetDirectoryName(done.Path);
+                        chart.PracticeSound=LocalTakes.CacheSound(Path.Combine(dir,Path.GetFileName(dir)+".2dx"));
+                        label="练习 "+File.ReadAllText(Path.Combine(root,"data_mods",PracticeSlot.Layer,"section.txt"));
+                    }
+                    LocalTakes.Save(chart,"游戏  "+label);Status("本局已保存 · "+label);
+                }catch(Exception e){Status("本局未保存 · "+e.Message);}
+                finally{if(practiceGate!=null){practiceGate.ReleaseMutex();practiceGate.Dispose();practiceGate=null;}}
+                if(latest.Stamp<=end)latest=new Opened();
+                end=finishAt=0;
+            };
+            using(var trace=new GameChartTrace(game.Id,delegate(string path,long stamp){
+                if(!path.StartsWith(devicePrefix,StringComparison.OrdinalIgnoreCase))return;
+                string full=volume+path.Substring(devicePrefix.Length);
+                if(!full.StartsWith(root+"\\data\\music\\",StringComparison.OrdinalIgnoreCase) &&
+                    !full.StartsWith(root+"\\data_mods\\",StringComparison.OrdinalIgnoreCase))return;
+                lock(opened)opened.Enqueue(new Opened{Path=full,Stamp=stamp});
+            },fixtureRoot==null?"":"-Test-"+game.Id)){
+                Status("自动录制已就绪 · 等待开局");
+                Action readFiles=delegate{
+                    lock(opened)while(opened.Count>0){
+                        var item=opened.Dequeue();if(!File.Exists(item.Path))continue;latest=item;
+                        if(take!=null && Math.Abs(item.Stamp-take.Start)<25*Stopwatch.Frequency && (end==0 || item.Stamp<=end))
+                            {take.Path=item.Path;guard();}
+                    }
+                };
+                Action<bool,long> scene=delegate(bool start,long stamp){
+                    if(!start){if(take!=null && end==0){end=stamp;finishAt=Stopwatch.GetTimestamp()+2*Stopwatch.Frequency;}return;}
+                    if(take!=null && end==0 && Math.Abs(stamp-take.Start)<Stopwatch.Frequency)return;
+                    if(take!=null){if(end==0)end=stamp;finish();}
+                    take=new AutoTake(stamp);
+                    if(latest.Path!=null && Math.Abs(stamp-latest.Stamp)<25*Stopwatch.Frequency)take.Path=latest.Path;
+                    guard();
+                    latest=new Opened();
+                    string binding=ControllerBindings.FindFile(root);
+                    if(binding==null){Status("自动录制 · 缺少 spice2x 手台绑定");return;}
+                    try{reader=new ControllerReader(ControllerBindings.Load(binding));reader.Start();Status("正在自动录制游戏手台");}
+                    catch(Exception e){Status("自动录制 · "+e.Message);}
+                };
+                try{
+                    do{
+                        readFiles();tail.Read(scene);drain();
+                        if(finishAt!=0 && Stopwatch.GetTimestamp()>=finishAt)finish();
+                        if(game.HasExited)break;
+                    }while(!stop.WaitOne(take==null?350:120));
+                }finally{
+                    try{readFiles();tail.Read(scene);}finally{finish();}
+                }
+            }
+        }
+        public void Dispose(){stop.Set();if(thread.IsAlive)thread.Join();stop.Dispose();}
+    }
+}

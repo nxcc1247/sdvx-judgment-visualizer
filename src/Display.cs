@@ -252,6 +252,7 @@ namespace VoltexScope {
         }
         void DrawFrame(Graphics g){
             noteAreas.Clear();inputAreas.Clear();var f=Current; g.Clear(Palette.Bg); if(f==null || Height<100 || Width<140)return;
+            if(f.KnobTargets && !f.Review){PreviewHighway.Draw(g,ClientRectangle,f,small);return;}
             g.SmoothingMode=SmoothingMode.AntiAlias;
             float keySize=(float)Math.Floor(Math.Max(19,Math.Min(54,Math.Min((Width-18)/5.2f,Height*.064f))));
             float dialRadius=Math.Max(9,keySize*.30f),fxHeight=Math.Max(14,keySize*.47f);

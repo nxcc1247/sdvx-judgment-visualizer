@@ -21,7 +21,7 @@ namespace VoltexScope {
             if(err!=0){mciGetErrorString(err,reply,reply.Capacity);throw new IOException("音频播放失败 · "+reply);}
             return reply.ToString();
         }
-        static void ReadWave(string archive,string output){
+        internal static void ReadWave(string archive,string output){
             using(var source=File.OpenRead(archive))using(var r=new BinaryReader(source)){
                 if(source.Length<76)throw new InvalidDataException("2DX 文件过短。");
                 source.Position=20;int count=r.ReadInt32();

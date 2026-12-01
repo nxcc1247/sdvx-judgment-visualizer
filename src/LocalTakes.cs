@@ -10,6 +10,18 @@ namespace VoltexScope {
         internal static string Root {get{return Environment.GetEnvironmentVariable("VOLTEX_REPLAY_DIR")??
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"VoltexStudio");}}
         static string Folder {get{return Path.Combine(Root,"Replays");}}
+        internal static string PracticeAudioPath(string hash){return Path.Combine(Root,"PracticeAudio",hash+".2dx");}
+        internal static string CacheSound(string file){
+            using(var source=File.OpenRead(file))using(var sha=SHA256.Create()){
+                string hash=BitConverter.ToString(sha.ComputeHash(source)).Replace("-","").ToLowerInvariant();
+                string dest=PracticeAudioPath(hash);if(File.Exists(dest))return hash;
+                Directory.CreateDirectory(Path.GetDirectoryName(dest));string temp=dest+"."+Guid.NewGuid().ToString("N")+".tmp";
+                try{source.Position=0;using(var output=File.Create(temp))source.CopyTo(output);
+                    try{File.Move(temp,dest);}catch(IOException){if(!File.Exists(dest))throw;}
+                }finally{if(File.Exists(temp))File.Delete(temp);}
+                return hash;
+            }
+        }
         static byte[] MachineEntropy(){
             using(var key=Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Cryptography")){
                 var id=key==null?null:key.GetValue("MachineGuid") as string;

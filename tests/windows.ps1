@@ -1,4 +1,4 @@
-param([int]$StudioId, [string]$PreviewPng, [switch]$TestController, [switch]$TestLibrary, [switch]$Maximized)
+param([int]$StudioId, [string]$PreviewPng, [Alias('TestController')][switch]$TestPreview, [switch]$TestLibrary, [switch]$Maximized)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Drawing
 Add-Type @'
@@ -92,24 +92,26 @@ try {
             if($i -eq 1 -and !(FindControl '没有匹配的曲目，试试其他关键词或难度。')){throw 'Empty filtered result failed'}
         }
         if(!(FindControl 'NOV  5')){throw 'Matched level and difficulty expected'}
-        Press '播放谱面';Start-Sleep -Milliseconds 700
+        Press '演示谱面';Start-Sleep -Milliseconds 700
         if(!(FindControl '暂停') -or (FindControl '本地曲库')){throw 'Song did not open in workbench'}
         Press '暂停';Start-Sleep -Milliseconds 120
         if(!(FindControl '播放')){throw 'Song pause failed'}
         Press '本地选曲';Start-Sleep -Milliseconds 400
-        if($TestController){
-            Press '手台试打';Start-Sleep -Milliseconds 800
-            $names=$form.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)|ForEach-Object {$_.Current.Name}
-            if(!($names -match '跟随音乐试打') -or !($names -match '已连接')){throw 'Controller-backed music practice failed'}
-            $handle=[VoltexWindowTest]::Trackbar($studio.MainWindowHandle)
-            if($handle -eq [intptr]::Zero){throw 'Missing practice playhead'}
-            $start=[VoltexWindowTest]::SendMessage($handle,0x400,[intptr]::Zero,[intptr]::Zero).ToInt32()
-            Start-Sleep -Milliseconds 550
-            $end=[VoltexWindowTest]::SendMessage($handle,0x400,[intptr]::Zero,[intptr]::Zero).ToInt32()
-            if($end -le $start){throw 'Practice playhead stopped advancing'}
-            Press '结束试打';Start-Sleep -Milliseconds 150
-            if(!(FindControl '播放')){throw 'End practice did not respond'}
-            Press '本地选曲';Start-Sleep -Milliseconds 150
+        if($TestPreview){
+            $pick=FindControl '游戏内练习'
+            if(!$pick -or (FindControl '手台试打')){throw 'Unexpected gameplay entry in library'}
+            $null=[VoltexWindowTest]::PostMessage([intptr]$pick.Current.NativeWindowHandle,0xf5,0,0)
+            $dialog=$null
+            for($i=0;$i -lt 40 -and !$dialog;$i++){
+                Start-Sleep -Milliseconds 100
+                $dialog=FindControl '游戏内片段练习'
+            }
+            if(!$dialog){throw 'Missing native game practice range picker'}
+            $demo=$dialog.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'演示此段'))
+            $null=[VoltexWindowTest]::PostMessage([intptr]$demo.Current.NativeWindowHandle,0xf5,0,0)
+            Start-Sleep -Milliseconds 450
+            if(!(FindControl '暂停')){throw 'Segment preview did not start'}
+            Press '暂停';Press '本地选曲';Start-Sleep -Milliseconds 150
         }
     }
     if(FindControl '返回工作台'){Press '返回工作台'}
@@ -164,21 +166,13 @@ try {
     Press '关闭悬浮窗';Start-Sleep -Milliseconds 200
     if([VoltexWindowTest]::FindWindow([intptr]::Zero,'SDVX 判定悬浮窗') -ne [intptr]::Zero){throw 'HUD did not close'}
     if(FindControl '键盘试打'){throw 'Keyboard play is still available'}
-    if($TestController){
-        Press '控制器试打';Start-Sleep -Milliseconds 350
-        $h=$studio.MainWindowHandle
-        $null=[VoltexWindowTest]::PostMessage($h,0x100,[intptr]68,[intptr]1)
-        $null=[VoltexWindowTest]::PostMessage($h,0x101,[intptr]68,[intptr]1)
-        Start-Sleep -Milliseconds 120
-        $names=$form.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) | ForEach-Object {$_.Current.Name}
-        if(!($names -match '已连接') -or !($names -match '首组按键对时')){throw 'Controller unavailable or keyboard triggered the chart'}
-        Press '结束试打';Start-Sleep -Milliseconds 130
-    }
+    if((FindControl '控制器试打') -or (FindControl '连接 spice2x')){throw 'Workbench still exposes local gameplay'}
+
     Press '打开悬浮窗';Start-Sleep -Milliseconds 300
     $null=$studio.CloseMainWindow(); if(!$studio.WaitForExit(4000)){throw 'Studio did not exit'}
     Start-Sleep -Milliseconds 350
     if([VoltexWindowTest]::FindWindow([intptr]::Zero,'SDVX 判定悬浮窗') -ne [intptr]::Zero){throw 'Orphan HUD'}
-    Write-Output "PASS: playback, wheel seek/fine seek, judgment setting, scroll speed, overlay pass-through and owner exit. Maximized=$Maximized Controller=$TestController Library=$TestLibrary"
+    Write-Output "PASS: playback, wheel seek/fine seek, judgment setting, scroll speed, overlay pass-through and owner exit. Maximized=$Maximized Preview=$TestPreview Library=$TestLibrary"
 }finally{
     if(!$studio.HasExited){$null=$studio.CloseMainWindow();$null=$studio.WaitForExit(4000)};$studio.Dispose()
     if($testProfile -and (Test-Path -LiteralPath $testProfile)){

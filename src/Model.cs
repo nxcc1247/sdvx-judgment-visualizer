@@ -97,7 +97,10 @@ namespace VoltexScope {
         public readonly double Duration;
         public readonly bool Replay;
         public bool Estimated;
+        public string AutoTiming="";
+        public string PracticeSound="";
         public TempoMap Tempo;
+        public double[] Measures=new double[0];
         public int SongId;
         public string Difficulty="";
         public double HiSpeed=3,FixedLane,EndOfTake=0;
@@ -119,6 +122,7 @@ namespace VoltexScope {
                 var a=new KeyAction{Time=t,Lane=lane,Down=(next&bit)!=0};
                 var hold=heldNotes[lane];
                 if(a.Down){
+                    if(AutoTiming=="scene"){a.Label="按下";Actions.Add(a);continue;}
                     var near=Visible(t-MatchWindow,t+MatchWindow).Where(n=>n.Lane<6 && !n.Tick && !n.Segment).ToArray();
                     var target=near.Where(n=>n.Lane==lane && !consumed.Contains(n) && Math.Abs(t-n.Time)<=MatchWindow)
                         .OrderBy(n=>Math.Abs(t-n.Time)).FirstOrDefault();
@@ -151,7 +155,7 @@ namespace VoltexScope {
             return lo;
         }
         public bool MissedHead(Note n,double recordedThrough){
-            return Keys.Count>0 && n.Lane<6 && !n.Tick && !n.Segment && n.Time>=Keys[0].Time &&
+            return AutoTiming!="scene" && Keys.Count>0 && n.Lane<6 && !n.Tick && !n.Segment && n.Time>=Keys[0].Time &&
                 n.Time+MatchWindow<=recordedThrough && !consumed.Contains(n);
         }
         public int MaskAt(double t){
@@ -209,6 +213,7 @@ namespace VoltexScope {
         }
         LaserJudgment laserJudgment;
         public IEnumerable<LaserMiss> LaserMisses(double start,double end,double through){
+            if(AutoTiming=="scene")return Enumerable.Empty<LaserMiss>();
             if(laserJudgment==null)laserJudgment=new LaserJudgment(this);
             return laserJudgment.Misses(start,end,through);
         }
@@ -246,6 +251,7 @@ namespace VoltexScope {
         }
         int missCursor;
         public void MarkMisses(double now){
+            if(AutoTiming=="scene")return;
             while(missCursor<Notes.Count && Notes[missCursor].Time+MatchWindow<now){
                 var n=Notes[missCursor++];
                 if(n.Chip && !n.Hit.HasValue){n.Hit=n.Time+MatchWindow;n.Grade="ERROR (MISS)";}

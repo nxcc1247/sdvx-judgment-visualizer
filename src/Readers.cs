@@ -26,7 +26,7 @@ namespace VoltexScope {
             var notes = new List<Note>();
             var knobs = new List<KnobSample>();
             var raw=new List<KeyPoint>();var tempos=new List<TempoPoint>();
-            int songId=0,speedMode=-1;string difficulty="";double hi=3,fixedLane=0,endOfTake=0,speedValue=3;
+            int songId=0,speedMode=-1;string difficulty="",autoTiming="",practiceSound="";double hi=3,fixedLane=0,endOfTake=0,speedValue=3;
             Dictionary<string,int> cols=null;
             bool local=false, readingKnobs=false,gameGrades=false;
             using(var reader = new TextFieldParser(stream)) {
@@ -49,6 +49,8 @@ namespace VoltexScope {
                         if(!privateRecord && (row[0]=="ScopeTake" || row[0]=="Keys" || row.Contains("ScopeEstimate")))
                             throw new FormatException("工作台回放请在原电脑上从「我的回放」打开。");
                         if(privateRecord && row[0]=="GameGrades"){gameGrades=true;continue;}
+                        if(privateRecord && row[0]=="AutoTiming" && row.Length==2 && (row[1]=="scene" || row[1]=="matched")){autoTiming=row[1];continue;}
+                        if(privateRecord && row[0]=="PracticeSound" && row.Length==2 && System.Text.RegularExpressions.Regex.IsMatch(row[1],@"\A[0-9a-f]{64}\z")){practiceSound=row[1];continue;}
                         if(row[0]=="ScopeTake" && row.Length==7 && row[1]=="2"){
                             songId=Int(row[2]);difficulty=row[3];hi=Number(row[4]);fixedLane=Number(row[5]);endOfTake=Number(row[6]);
                             if(hi<=0 || fixedLane<0 || fixedLane>3000 || endOfTake<0 || endOfTake>86400)
@@ -99,7 +101,7 @@ namespace VoltexScope {
                 }
             }
             if(cols==null) throw new FormatException("找不到 sdvx_accuracy 导出的逐音符表头。");
-            var chart=new Chart(title,notes,true){Estimated=local && !gameGrades,
+            var chart=new Chart(title,notes,true){Estimated=local && !gameGrades,AutoTiming=autoTiming,PracticeSound=practiceSound,
                 SongId=songId,Difficulty=difficulty,HiSpeed=hi,FixedLane=fixedLane,EndOfTake=endOfTake,SpeedMode=speedMode,SpeedValue=speedValue};
             if(tempos.Count>0)chart.Tempo=new TempoMap(tempos.ToArray());
             foreach(var k in raw)chart.RecordKeys(k.Time,k.Mask,k.Baseline);
@@ -117,6 +119,8 @@ namespace VoltexScope {
         internal static void WriteRecord(Chart chart,Stream stream) {
             using(var w=new StreamWriter(stream,new System.Text.UTF8Encoding(false),8192,true)){
                 if(!chart.Estimated)w.WriteLine("GameGrades,1");
+                if(chart.AutoTiming!="")w.WriteLine("AutoTiming,"+chart.AutoTiming);
+                if(chart.PracticeSound!="")w.WriteLine("PracticeSound,"+chart.PracticeSound);
                 w.WriteLine(string.Join(",",new[]{"ScopeTake","2",chart.SongId.ToString(Inv),chart.Difficulty,
                     chart.HiSpeed.ToString("R",Inv),chart.FixedLane.ToString("R",Inv),chart.EndOfTake.ToString("R",Inv)}));
                 if(chart.SpeedMode>=0)w.WriteLine("SpeedSetting,"+chart.SpeedMode.ToString(Inv)+","+chart.SpeedValue.ToString("R",Inv));
@@ -152,6 +156,15 @@ namespace VoltexScope {
                     continue;
                 }
                 if(section=="#FORMAT VERSION") {format=Int(line); continue;}
+                if(section=="#END POSITION"){
+                    var pos=line.Split(',');
+                    if(pos.Length==3){
+                        int bar=Int(pos[0]),beat=Int(pos[1]),sub=Int(pos[2]);
+                        if(bar<1 || bar>10000)throw new FormatException("曲终位置无效。");
+                        maxMeasure=Math.Max(maxMeasure,bar-(beat==1 && sub==0?1:0));
+                    }
+                    continue;
+                }
                 if(section=="#BPM") {rows.Add(new Row{Section="#BPM INFO",M=1,Beat=1,Fields=new[]{"001,01,00",line}});continue;}
                 if(section=="#BEAT RESOLUTION") {
                     resolution=Int(line);if(resolution<1 || resolution>100000)throw new FormatException("节拍精度无效。");
@@ -209,7 +222,9 @@ namespace VoltexScope {
                     }
                 }
             }
-            return new Chart(Path.GetFileNameWithoutExtension(path),notes,false){Tempo=new TempoMap(tempos.Select(p=>new TempoPoint{Time=p.Seconds,Bpm=p.Bpm}).ToArray())};
+            return new Chart(Path.GetFileNameWithoutExtension(path),notes,false){
+                Measures=Enumerable.Range(1,maxMeasure+1).Select(m=>seconds(starts[m])).ToArray(),
+                Tempo=new TempoMap(tempos.Select(p=>new TempoPoint{Time=p.Seconds,Bpm=p.Bpm}).ToArray())};
         }
     }
 }

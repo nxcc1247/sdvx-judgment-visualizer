@@ -69,7 +69,7 @@ namespace VoltexScope {
             card.Controls.Add(difficulty,0,5);
             preview=Button("试听",TogglePreview);card.Controls.Add(preview,0,6);
             var actions=Table(2);actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,48));actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,52));
-            play=Button("播放谱面",delegate{SelectChart(false);});practice=Button("手台试打",delegate{SelectChart(true);});
+            play=Button("演示谱面",delegate{SelectChart(false);});practice=Button("游戏内练习",delegate{SelectChart(true);});
             practice.BackColor=Palette.Mint;practice.ForeColor=Palette.Bg;actions.Controls.Add(play,0,0);actions.Controls.Add(practice,1,0);card.Controls.Add(actions,0,7);
             status=TextLabel("",8,Palette.Muted);card.Controls.Add(status,0,8);
             body.Controls.Add(card,1,0);layout.Controls.Add(body,0,2);

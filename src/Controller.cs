@@ -18,8 +18,12 @@ namespace VoltexScope {
         public readonly int[] Axes={-1,-1};
         public readonly bool[] Inverted=new bool[2];
         static readonly string[] Names={"BT-A","BT-B","BT-C","BT-D","FX-L","FX-R","VOL-L Left","VOL-L Right","VOL-R Left","VOL-R Right"};
-        public static string FindFile(){
-            return new[]{@"D:\sdvx\LAZY_KFC\contents\lazy\spicetools.xml",
+        public static string FindFile(string root=null){
+            root=root??Library.DefaultRoot();
+            string config=Path.Combine(LocalTakes.Root,"bindings-path.txt"),saved=null;
+            try{if(File.Exists(config))saved=File.ReadAllText(config).Trim();}catch(IOException){}
+            return new[]{saved,root==null?null:Path.Combine(root,"lazy","spicetools.xml"),root==null?null:Path.Combine(root,"spicetools.xml"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"spice2x","spicetools.xml"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"spicetools.xml")}.FirstOrDefault(File.Exists);
         }
         public static ControllerBindings Load(string file){

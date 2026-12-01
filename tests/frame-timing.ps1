@@ -14,6 +14,7 @@ try {
         Copy-Item -LiteralPath (Join-Path $project 'src') -Destination $temp -Recurse
         Copy-Item -LiteralPath (Join-Path $project 'build.ps1') -Destination $temp
     }
+    Copy-Item -LiteralPath (Join-Path $project 'NAudio.dll') -Destination $temp
     $display=Join-Path $temp 'src\Display.cs'
     $code=[IO.File]::ReadAllText($display)
     $time=if($code.Contains('double ScreenTime')){'Current.ScreenTime'}else{'Current.Time'}
