@@ -130,6 +130,7 @@ namespace VoltexScope {
             CheckDeck();
             CheckComparison();
             CheckScrollSpeed();
+            CheckReplayLayout();
             CheckChartScroll(dir);
             CheckLaserRibbon();
             CheckLaserFeedback();
@@ -479,6 +480,7 @@ namespace VoltexScope {
                 }
                 view.Current=new Frame{Review=true,Perspective=true};
                 view.DrawToBitmap(image,view.ClientRectangle);
+                judge=Enumerable.Range(view.Height/3,view.Height/2).OrderByDescending(y=>image.GetPixel(view.Width/2+5,y).G).First();
                 Func<int,int> rightRail=y=>Enumerable.Range(view.Width/2,view.Width/3).First(x=>{
                     var color=image.GetPixel(x,y);
                     return color.R>150 && color.R>color.G+35 && color.B>135;
@@ -489,6 +491,32 @@ namespace VoltexScope {
                 var above=image.GetPixel(view.Width/2+12,judge-4);
                 var below=image.GetPixel(view.Width/2+12,judge+4);
                 Check(Math.Abs(above.R-below.R)<=2,"floor gradient is continuous across the judgment line");
+            }
+        }
+        static void CheckReplayLayout(){
+            foreach(var size in new[]{new Size(600,640),new Size(450,850),new Size(1050,430),new Size(752,707)}){
+                bool workbench=size.Width==752;
+                using(var view=new Highway{WorkbenchCanvas=workbench,Size=size})
+                using(var image=new Bitmap(size.Width,size.Height)){
+                    int center=size.Width/2-(workbench?15:0);
+                    int[] first=null;
+                    foreach(var side in new[]{InputSide.Right,InputSide.Left,InputSide.Hidden}){
+                        view.Current=new Frame{Review=true,Perspective=true,Side=side};
+                        view.DrawToBitmap(image,view.ClientRectangle);
+                        int judge=Enumerable.Range(32,size.Height-100).First(y=>{
+                            var p=image.GetPixel(center+3,y);
+                            return p.G>105 && Math.Abs(p.R-p.G)<9 && Math.Abs(p.B-p.G)<9 &&
+                                Math.Abs(image.GetPixel(center-9,y).G-p.G)<8;
+                        });
+                        Func<int,int> rail=y=>Enumerable.Range(center,size.Width-center).First(x=>{
+                            var p=image.GetPixel(x,y);return p.R>150 && p.R>p.G+35 && p.B>135;
+                        });
+                        var sizes=new[]{judge,rail(judge-18),rail(judge-98)};
+                        Check(Math.Abs(sizes[1]-sizes[2]-16)<=1,"replay rail angle is constant across aspect ratios");
+                        Check(first==null || first.SequenceEqual(sizes),"moving or hiding the side track preserves main geometry");
+                        first=sizes;
+                    }
+                }
             }
         }
         static void CheckScrollSpeed(){
@@ -516,9 +544,9 @@ namespace VoltexScope {
                         frame.Time=i/60.0;
                         g.Clear(Color.Black);
                         PreviewHighway.Draw(g,frame,SystemFonts.DefaultFont,frame.Time,240,300,60,800,review?925:800);
-                        // Longitudinal foreshortening is milder than the rail taper.
+                        // Both rails taper, while replay time maps linearly to screen rows.
                         double horizon=60-740*.78/.22;
-                        double y=horizon+1/((1-frame.Time)/(60-horizon)+frame.Time/(800-horizon));
+                        double y=review?60+740*frame.Time:horizon+1/((1-frame.Time)/(60-horizon)+frame.Time/(800-horizon));
                         float width=(float)(300*(.14+.86*(y-60)/740));
                         int px=(int)(240-.375f*width),py=(int)Math.Round(y);
                         var chip=image.GetPixel(px,py);
@@ -554,6 +582,7 @@ namespace VoltexScope {
             File.WriteAllText(save,row.Replace("793","0"));Check(GameSpeed.Read(game)==null,"unknown speed");
         }
         static void CheckLaserRibbon(){
+            CheckReplayRibbon();
             foreach(int lane in new[]{6,7}){
                 Func<double,double,float,float,Note> segment=(a,b,x,endX)=>new Note{
                     Lane=lane,Time=a,End=b,X=x,EndX=endX,Segment=true};
@@ -596,6 +625,27 @@ namespace VoltexScope {
                           image.GetPixel(250,355).A<50 && image.GetPixel(250,450).A<50 &&
                           image.GetPixel(250,400).A>125 && image.GetPixel(250,400).A<235,
                           "isolated slam has a translucent face with distinct entry and exit in both directions");
+                }
+            }
+        }
+        static void CheckReplayRibbon(){
+            const float width=184,cx=152;
+            var camera=new TrackProjection(20,420,480,true,true);
+            using(var image=new Bitmap(304,500))using(var g=Graphics.FromImage(image)){
+                foreach(int lane in new[]{6,7})foreach(int y in new[]{85,230,360,445}){
+                    // Build three segments with known screen-space center and normal.
+                    foreach(var direction in new[]{new Point(0,1),new Point(1,1),new Point(1,0)}){
+                        int dx=direction.X*18,dy=direction.Y*18;
+                        float a=.5f-dx/(width*camera.ScaleAt(y+dy)),b=.5f+dx/(width*camera.ScaleAt(y-dy));
+                        var note=new Note{Lane=lane,Segment=true,Time=(420-y-dy)/400.0,End=(420-y+dy)/400.0,X=a,EndX=b};
+                        var f=new Frame{FixedLane=480,Review=true,Perspective=true,Notes=new List<Note>{note}};
+                        g.Clear(Color.Transparent);
+                        PreviewHighway.DrawLasers(g,f,cx,width,-.15,1,0,camera,20,480);
+                        double length=Math.Sqrt(dx*dx+dy*dy);
+                        int pixels=Enumerable.Range(-12,25).Count(d=>image.GetPixel(
+                            (int)Math.Round(cx+d*dy/length),(int)Math.Round(y+d*dx/length)).A>125);
+                        Check(Math.Abs(pixels-8)<=1,"replay ribbon has the same normal thickness across turns, depths and the judgment line");
+                    }
                 }
             }
         }

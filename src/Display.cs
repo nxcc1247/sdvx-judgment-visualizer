@@ -292,18 +292,22 @@ namespace VoltexScope {
             if(h<45)return;
             bool sideVisible=CompareInputs && f.Review && f.Side!=InputSide.Hidden;
             bool slope=f.Review && f.Perspective;
-            float gap=(float)Math.Round(Math.Min(56,canvasWidth*(slope?.05f:.06f)));
-            float judge=top+h/(1+.55f/2.6f);
-            // Reserve the full footprint below the judgment line and the ribbon at
-            // the outside rail. Mirroring the side track keeps B/C centered on the deck.
-            var camera=new TrackProjection(top,judge,bottom,slope);
-            float footprint=camera.FootWidth*(1+PreviewHighway.LaserWidthRatio*1.4f);
-            float available=sideVisible?(canvasWidth-20-2*gap)/(2+footprint):(canvasWidth-20)/footprint;
-            float sideWidth=(float)Math.Floor(Math.Min(available,Math.Min(290,h*.38f)));
-            float mainSpace=sideVisible?(canvasWidth-24-2*(sideWidth+gap))/footprint:available;
-            float w=slope?(float)Math.Floor(Math.Min(mainSpace,Math.Min(314,h*.411f))):sideWidth;
+            float judge,w,gap,margin,sideWidth;
+            if(slope){
+                float scale=ReplayFloor.Fit(h,canvasWidth/2f-mainOffset-5,CompareInputs);
+                h=scale*(ReplayFloor.Run+ReplayFloor.Tail);top=bottom-h;judge=bottom-scale*ReplayFloor.Tail;
+                w=scale*ReplayFloor.Width;sideWidth=scale*ReplayFloor.InputWidth;gap=scale*ReplayFloor.Gap;
+                margin=scale*(ReplayFloor.ClipWidth-ReplayFloor.Width)/2;
+            }else{
+                gap=(float)Math.Round(Math.Min(56,canvasWidth*.06f));
+                judge=top+h/(1+.55f/2.6f);
+                float footprint=1+PreviewHighway.LaserWidthRatio*1.4f;
+                float available=sideVisible?(canvasWidth-20-2*gap)/(2+footprint):(canvasWidth-20)/footprint;
+                w=sideWidth=(float)Math.Floor(Math.Min(available,Math.Min(290,h*.38f)));
+                margin=(float)Math.Ceiling((footprint-1)*w/2)+2;
+            }
+            var camera=new TrackProjection(top,judge,bottom,slope,f.Review);
             float left=(float)Math.Round((canvasWidth-w)/2f-mainOffset),right=left+w;
-            float margin=(float)Math.Ceiling((footprint-1)*w/2)+2;
             var mainClip=new RectangleF(left-margin,top,w+2*margin,h);
             float inputLeft=f.Side==InputSide.Left?Math.Max(4,mainClip.Left-gap-sideWidth):mainClip.Right+gap;
             bool showInput=sideVisible;
@@ -502,8 +506,11 @@ namespace VoltexScope {
                 }
                 tags.Add(key,tag);
             }
-            g.DrawImageUnscaled(tag,(int)Math.Max(left,Math.Min(x,right-tag.Width)),(int)y);
+            var box=new RectangleF((float)Math.Max(left,Math.Min(x,right-tag.Width)),y,tag.Width,tag.Height);
+            g.DrawImage(tag,box,new RectangleF(0,0,tag.Width,tag.Height),GraphicsUnit.Pixel);
         }
+        static readonly StringFormat centeredLabel=new StringFormat{Alignment=StringAlignment.Center,
+            LineAlignment=StringAlignment.Center,FormatFlags=StringFormatFlags.NoWrap};
         void DrawKey(Graphics g,RectangleF box,int lane,int mask,int tapMask){
             bool fx=lane>=4,down=(mask&(1<<lane))!=0;
             Color rim=fx?Color.FromArgb(174,119,76):Color.FromArgb(147,161,172);
@@ -512,8 +519,8 @@ namespace VoltexScope {
                 g.FillRectangle(fill,box);g.DrawRectangle(border,box.X,box.Y,box.Width,box.Height);
             }
             string name=fx?Chart.Lanes[lane]:((char)('A'+lane)).ToString();
-            TextRenderer.DrawText(g,name,mono,Rectangle.Round(box),down && !fx?Palette.Bg:Palette.Text,
-                TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding|TextFormatFlags.SingleLine);
+            using(var ink=new SolidBrush(down && !fx?Palette.Bg:Palette.Text))
+                g.DrawString(name,mono,ink,box,centeredLabel);
             if(!down && (tapMask&(1<<lane))!=0)
                 using(var pulse=new Pen(Palette.Mint,2))g.DrawLine(pulse,box.Left+2,box.Bottom-2,box.Right-2,box.Bottom-2);
         }
@@ -529,10 +536,9 @@ namespace VoltexScope {
             if(knob.Direction!=0)Arrow(g,cx,cy,knob.Direction,radius*.83f);
             string state=!knob.Known?(Current.KnobTargets?"待机":"无读数"):knob.Direction<0?"左转":knob.Direction>0?"右转":"静止";
             string value=knob.Position.HasValue && width>=100?" "+knob.Position.Value.ToString("0%"):"";
-            var bounds=Rectangle.Round(new RectangleF(cx-width/2,cy+radius+1,width,19));
-            TextRenderer.DrawText(g,name+value+" "+state,small,bounds,
-                knob.Direction==0?color:knob.Direction<0?Palette.TurnLeft:Palette.TurnRight,
-                TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding|TextFormatFlags.SingleLine);
+            var bounds=new RectangleF(cx-width/2,cy+radius+1,width,19);
+            using(var ink=new SolidBrush(knob.Direction==0?color:knob.Direction<0?Palette.TurnLeft:Palette.TurnRight))
+                g.DrawString(name+value+" "+state,small,ink,bounds,centeredLabel);
         }
         static void Arrow(Graphics g,float x,float y,int dir,float size){
             var points=new[]{new PointF(x+dir*size,y),new PointF(x-dir*size*.04f,y-size*.70f),

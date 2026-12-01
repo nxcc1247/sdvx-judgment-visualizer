@@ -5,32 +5,52 @@ using System.Drawing.Drawing2D;
 using System.Linq;
 
 namespace VoltexScope {
+    // Logical lengths for the replay floor, including the portion past the line.
+    // The side-track slot is reserved on either side, independently of its visibility.
+    internal static class ReplayFloor {
+        internal const float Run=400, Tail=85, Width=184, InputWidth=180, Gap=34;
+        internal const float LaserWidth=8;
+        internal const float FootWidth=Width*(1+(1-TrackProjection.FarWidth)*Tail/Run);
+        internal const float ClipWidth=FootWidth+2*LaserWidth;
+        internal static float Fit(float availableHeight,float halfSpace,bool withSideSlot){
+            float reach=ClipWidth/2+(withSideSlot?Gap+InputWidth:0);
+            return Math.Min(availableHeight/(Run+Tail),halfSpace/reach);
+        }
+    }
     // Rail taper and longitudinal foreshortening are independent. Strongly tapered
     // rails can remain readable without making a chip rush through the last rows.
     internal struct TrackProjection {
         internal const float FarWidth=.14f;
         const float DepthRatio=.78f;
-        readonly float top,height,foot,footWidth,footTravel;
-        readonly bool perspective;
-        internal TrackProjection(float top,float judge,float bottom,bool perspective){
+        readonly float top,height,foot,footTravel,depthRatio;
+        readonly bool perspective,replay;
+        internal TrackProjection(float top,float judge,float bottom,bool perspective,bool replay=false){
             this.top=top;height=judge-top;this.perspective=perspective;
-            foot=(bottom-top)/height;footWidth=perspective?FarWidth+(1-FarWidth)*foot:1;
-            footTravel=perspective?foot/(DepthRatio+(1-DepthRatio)*foot):foot;
+            this.replay=replay && perspective;depthRatio=perspective && !replay?DepthRatio:1;
+            foot=(bottom-top)/height;
+            footTravel=foot/(depthRatio+(1-depthRatio)*foot);
         }
-        internal float FootWidth {get{return footWidth;}}
         internal float FootTravel {get{return footTravel;}}
         // The slam has a short face along the floor. Projecting its four corners
         // makes the front edge wider than the back, just like the lane under it.
-        internal float RibbonAspect {get{return perspective?2.5f:1;}}
-        internal float UnitsPerFloorPixel {get{return 8*(perspective?DepthRatio:1)/height;}}
-        internal float PlaneY(float travel){return (travel-1)*height/(perspective?DepthRatio:1);}
+        internal float RibbonAspect {get{return perspective && !replay?2.5f:1;}}
+        internal float UnitsPerFloorPixel {get{return 8*depthRatio/height;}}
+        internal float RibbonWidth(float width){return width*(replay?ReplayFloor.LaserWidth/ReplayFloor.Width:PreviewHighway.LaserWidthRatio);}
+        // Replay ribbons are extruded after projecting their centerline. This
+        // gives a slam and a vertical segment the same perpendicular thickness.
+        internal PointF RibbonCenter(float cx,float width,float x,float travel){
+            float offset=(x-.5f)*width;
+            if(replay){float row=Row(travel);return new PointF(cx+offset*ScaleAt(row),row);}
+            return new PointF(offset,(travel-1)*height/(depthRatio*RibbonAspect));
+        }
         internal PointF RibbonPoint(float center,float x,float y){
-            float row=Row(1+y*RibbonAspect*(perspective?DepthRatio:1)/height);
+            if(replay)return new PointF(x,y);
+            float row=Row(1+y*RibbonAspect*depthRatio/height);
             return new PointF(center+x*ScaleAt(row),row);
         }
         internal float ScaleAt(float row){return perspective?FarWidth+(1-FarWidth)*(row-top)/height:1;}
         internal float Row(float travel){
-            if(!perspective)return top+height*travel;
+            if(depthRatio==1)return top+height*travel;
             float end=DepthRatio+(1-DepthRatio)*foot;
             float depth=travel>footTravel?foot+(travel-footTravel)*end*end/DepthRatio:
                 DepthRatio*travel/(1-(1-DepthRatio)*travel);
@@ -45,7 +65,7 @@ namespace VoltexScope {
             Draw(g,frame,font,frame.ScreenTime,cx,width,top,judge,judge,frame.Perspective);
         }
         internal static void Draw(Graphics g,Frame frame,Font font,double now,float cx,float width,float top,float judge,float bottom,bool perspective=true){
-            var camera=new TrackProjection(top,judge,bottom,perspective);
+            var camera=new TrackProjection(top,judge,bottom,perspective,frame.Review);
             double origin=frame.Units(now),from=frame.Review?frame.TimeAt(origin+8*(1-camera.FootTravel)):now,until=frame.TimeAt(origin+8);
             Func<double,float> row=t=>camera.Row(frame.ScrollDepth(t,origin));
             Func<float,float,float,PointF> point=(x,y,dy)=>new PointF(cx+(x-.5f)*width*camera.ScaleAt(y),y+dy);
@@ -107,9 +127,10 @@ namespace VoltexScope {
                                         double origin,TrackProjection camera,float top,float bottom){
             if(frame.Lasers.Length==0)return;
             // A slam face may still cross the edge after its center has passed it.
-            double padding=width*LaserWidthRatio*2*camera.RibbonAspect*camera.UnitsPerFloorPixel;
+            float ribbonWidth=camera.RibbonWidth(width);
+            double padding=ribbonWidth*2*camera.RibbonAspect*camera.UnitsPerFloorPixel;
             from=frame.TimeAt(frame.Units(from)-padding);until=frame.TimeAt(frame.Units(until)+padding);
-            Func<float,double,PointF> floor=(x,t)=>new PointF((x-.5f)*width,camera.PlaneY(frame.ScrollDepth(t,origin))/camera.RibbonAspect);
+            Func<float,double,PointF> floor=(x,t)=>camera.RibbonCenter(cx,width,x,frame.ScrollDepth(t,origin));
             var state=g.Save();
             try{
                 var clip=g.VisibleClipBounds;
@@ -131,7 +152,7 @@ namespace VoltexScope {
                         }
                         if(points.Count==0){
                             // Square lips show entry and exit even on an isolated slam.
-                            if(n.End==n.Time)points.Add(new PointF(start.X,start.Y+width*LaserWidthRatio));
+                            if(n.End==n.Time)points.Add(new PointF(start.X,start.Y+ribbonWidth));
                             points.Add(start);
                         }
                         if(frame.Tempo!=null && (frame.Scroll!=null || frame.FixedLane>0) && n.X!=n.EndX && a<b){
@@ -163,7 +184,7 @@ namespace VoltexScope {
             return new PointF(-dy/length,dx/length);
         }
         static void PaintRibbon(Graphics g,List<PointF> points,Note last,float cx,float width,TrackProjection camera){
-            float radius=width*LaserWidthRatio*.5f;
+            float radius=camera.RibbonWidth(width)*.5f;
             if(last.Time==last.End){
                 var tail=points[points.Count-1];points.Add(new PointF(tail.X,tail.Y-2*radius));
             }
@@ -190,7 +211,8 @@ namespace VoltexScope {
                 var p=points[i];var v=offsets[i];
                 var a=camera.RibbonPoint(cx,p.X-v.X,p.Y-v.Y);
                 var b=camera.RibbonPoint(cx,p.X+v.X,p.Y+v.Y);
-                float edge=Math.Max(.65f,width*LaserWidthRatio*.1f*camera.ScaleAt((a.Y+b.Y)/2));
+                float dx=b.X-a.X,dy=b.Y-a.Y;
+                float edge=Math.Max(.65f,(float)Math.Sqrt(dx*dx+dy*dy)*.1f);
                 using(var cap=new Pen(last.Lane==6?Color.FromArgb(182,173,246,255):Color.FromArgb(182,255,189,230),edge))
                     g.DrawLine(cap,a,b);
             }
