@@ -13,13 +13,14 @@ using System.Windows.Forms;
 namespace VoltexScope {
     internal sealed class Frame {
         public double Time;
-        public int Mask, Corner, Monitor;
+        public int Mask, TapMask, Corner, Monitor;
         public float ScrollSpeed=1;
         public Knobs Knobs;
         public TempoMap Tempo;
         public double HiSpeed,FixedLane;
         public long Stamp;
-        public bool Moving;
+        public bool Moving, Strict, KnobTargets, Review;
+        public KeySpan[] Presses=new KeySpan[0];
         public double ScreenTime {get{return Time+(Moving?Math.Min(.12,Math.Max(0,(Stopwatch.GetTimestamp()-Stamp)/(double)Stopwatch.Frequency)):0);}}
         public double Units(double t){return FixedLane>0?t*FixedLane/60:Tempo==null?t*ScrollSpeed*8/2.6:Tempo.BeatAt(t)*HiSpeed;}
         double TimeAt(double u){return FixedLane>0?u*60/FixedLane:Tempo==null?u*2.6/(8*ScrollSpeed):Tempo.TimeAt(u/HiSpeed);}
@@ -46,7 +47,9 @@ namespace VoltexScope {
                 b.Write(Tempo==null?0:Tempo.Points.Length);
                 if(Tempo!=null)foreach(var p in Tempo.Points){b.Write(p.Time);b.Write(p.Bpm);}
                 b.Write(KeyActions.Length);foreach(var a in KeyActions){b.Write(a.Time);b.Write((byte)a.Lane);b.Write(a.Down);b.Write(a.Problem);}
-                return ms.ToArray();
+                b.Write(Strict);b.Write(KnobTargets);b.Write(Review);b.Write(Presses.Length);
+                foreach(var k in Presses){b.Write((byte)k.Lane);b.Write(k.Start);b.Write(k.End);b.Write(k.Press);b.Write(k.Release);}
+                b.Write(TapMask);return ms.ToArray();
             }
         }
         public static Frame Decode(byte[] bytes) {
@@ -69,10 +72,17 @@ namespace VoltexScope {
                         f.Stamp=b.ReadInt64();f.Moving=b.ReadBoolean();f.HiSpeed=b.ReadDouble();f.FixedLane=b.ReadDouble();
                         int size=b.ReadInt32();if(size<0 || size>30000)throw new InvalidDataException();
                         if(size>0){var pts=new TempoPoint[size];for(int i=0;i<size;i++)pts[i]=new TempoPoint{Time=b.ReadDouble(),Bpm=b.ReadDouble()};f.Tempo=new TempoMap(pts);}
-                        if(b.BaseStream.Position<b.BaseStream.Length){int events=b.ReadInt32();if(events<0 || events>128)throw new InvalidDataException();
+                        if(b.BaseStream.Position<b.BaseStream.Length){int events=b.ReadInt32();if(events<0 || events>4096)throw new InvalidDataException();
                             f.KeyActions=new KeyAction[events];for(int i=0;i<events;i++)f.KeyActions[i]=new KeyAction{Time=b.ReadDouble(),Lane=b.ReadByte(),Down=b.ReadBoolean(),Problem=b.ReadBoolean()};}
                     }
                 }
+                if(b.BaseStream.Position<b.BaseStream.Length){f.Strict=b.ReadBoolean();f.KnobTargets=b.ReadBoolean();}
+                if(b.BaseStream.Position<b.BaseStream.Length){
+                    f.Review=b.ReadBoolean();int spans=b.ReadInt32();if(spans<0 || spans>8192)throw new InvalidDataException();
+                    f.Presses=new KeySpan[spans];
+                    for(int i=0;i<spans;i++)f.Presses[i]=new KeySpan{Lane=b.ReadByte(),Start=b.ReadDouble(),End=b.ReadDouble(),Press=b.ReadBoolean(),Release=b.ReadBoolean()};
+                }
+                if(b.BaseStream.Position<b.BaseStream.Length)f.TapMask=b.ReadInt32();
                 return f;
             }
         }
@@ -118,7 +128,7 @@ namespace VoltexScope {
         public static Color Bg=Color.FromArgb(18,23,29), Panel=Color.FromArgb(26,32,40),
             Edge=Color.FromArgb(53,64,76), Text=Color.FromArgb(230,235,237), Muted=Color.FromArgb(162,177,186),
             Mint=Color.FromArgb(99,227,197), Amber=Color.FromArgb(255,178,106), Blue=Color.FromArgb(88,178,255),
-            Pink=Color.FromArgb(237,117,180);
+            Pink=Color.FromArgb(237,117,180), TurnLeft=Color.FromArgb(65,229,220), TurnRight=Color.FromArgb(255,211,83), FxOrange=Color.FromArgb(128,232,150,78);
         public static Color HitColor(Note n) {
             if(n.Grade.Contains("MISS") || n.Grade.Contains("ERROR"))return Pink;
             if(!n.Offset.HasValue)return Muted;
@@ -128,8 +138,31 @@ namespace VoltexScope {
     }
     internal class Highway : Control {
         Frame current;
+        readonly ToolTip noteTip=new ToolTip{InitialDelay=120,ReshowDelay=50,AutoPopDelay=11000};
+        readonly List<KeyValuePair<RectangleF,Note>> noteAreas=new List<KeyValuePair<RectangleF,Note>>();
+        string hoverText;
+        protected override void OnMouseMove(MouseEventArgs e){
+            base.OnMouseMove(e);
+            string text="";
+            for(int i=noteAreas.Count-1;i>=0;i--){
+                if(!noteAreas[i].Key.Contains(e.Location))continue;
+                var n=noteAreas[i].Value;
+                text=Chart.Lanes[n.Lane]+"  "+n.DisplayGrade(Current.Strict)+(n.Offset.HasValue?"  "+TimingLabel(n.Offset.Value):"")+
+                    "\n谱面 "+TimeSpan.FromSeconds(n.Time).ToString(@"mm\:ss\.fff");
+                if(n.Offset.HasValue && n.Hit.HasValue)
+                    text+="\n"+(n.Grade=="估算"?"按下 ":"判定 ")+TimeSpan.FromSeconds(n.Hit.Value).ToString(@"mm\:ss\.fff");
+                break;
+            }
+            if(text!=hoverText){hoverText=text;noteTip.SetToolTip(this,text);}
+        }
         readonly AutoResetEvent wake=new AutoResetEvent(false);
         int pending;
+        IntPtr paintWindow;
+        [DllImport("user32.dll")] static extern bool InvalidateRect(IntPtr hwnd,IntPtr rect,bool erase);
+        protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);lock(wake)paintWindow=Handle;Schedule();}
+        protected override void OnHandleDestroyed(EventArgs e){
+            lock(wake){paintWindow=IntPtr.Zero;Interlocked.Exchange(ref pending,0);}base.OnHandleDestroyed(e);
+        }
         volatile bool animating,ending;
         [DllImport("dwmapi.dll")] static extern int DwmFlush();
         public Frame Current {get{return current;}set{current=value;Schedule();if(!animating)Invalidate();}}
@@ -143,18 +176,26 @@ namespace VoltexScope {
                 long stamp=Stopwatch.GetTimestamp();
                 if(DwmFlush()!=0 || Stopwatch.GetTimestamp()-stamp<Stopwatch.Frequency/500)wake.WaitOne(5);
                 if(!animating || ending || Interlocked.Exchange(ref pending,1)!=0)continue;
-                try{BeginInvoke((MethodInvoker)delegate{Interlocked.Exchange(ref pending,0);if(animating && Visible){Invalidate();Update();}});}
-                catch(InvalidOperationException){Interlocked.Exchange(ref pending,0);}
+                lock(wake){
+                    if(paintWindow==IntPtr.Zero || !InvalidateRect(paintWindow,IntPtr.Zero,false))Interlocked.Exchange(ref pending,0);
+                }
             }}finally{lock(wake)wake.Dispose();}
         }
         readonly Font small=new Font("Microsoft YaHei UI",9), mono=new Font("Consolas",10,FontStyle.Bold);
-        protected override void Dispose(bool disposing){if(disposing && !ending){current=null;animating=false;lock(wake){ending=true;wake.Set();}small.Dispose();mono.Dispose();}base.Dispose(disposing);}
+        readonly Font timingFont=new Font("Microsoft YaHei UI",10,FontStyle.Bold);
+        protected override void Dispose(bool disposing){if(disposing && !ending){current=null;animating=false;lock(wake){ending=true;wake.Set();}small.Dispose();mono.Dispose();timingFont.Dispose();noteTip.Dispose();}base.Dispose(disposing);}
         public Highway(){DoubleBuffered=true;ResizeRedraw=true;BackColor=Palette.Bg;TabStop=false;
             new Thread(RenderLoop){Name="Voltex display clock",IsBackground=true}.Start();VisibleChanged+=delegate{Schedule();};}
         protected override void OnPaint(PaintEventArgs e){
-            var f=Current; var g=e.Graphics; g.Clear(Palette.Bg); if(f==null || Height<100 || Width<140)return;
+            try{DrawFrame(e.Graphics);}finally{Interlocked.Exchange(ref pending,0);}
+        }
+        void DrawFrame(Graphics g){
+            noteAreas.Clear();var f=Current; g.Clear(Palette.Bg); if(f==null || Height<100 || Width<140)return;
             g.SmoothingMode=SmoothingMode.AntiAlias;
-            float top=31,bottom=Height-85,h=bottom-top;
+            float keySize=(float)Math.Floor(Math.Max(19,Math.Min(54,Math.Min((Width-18)/5.2f,Height*.064f))));
+            float dialRadius=Math.Max(9,keySize*.30f),fxHeight=Math.Max(14,keySize*.47f);
+            float deckHeight=2*dialRadius+keySize+fxHeight+45;
+            float top=31,bottom=Height-deckHeight-24,h=bottom-top;
             if(h<45)return;
             float w=Math.Min(Width-18,Math.Min(290,h*.38f)),left=(Width-w)/2,right=left+w;
             double now=f.ScreenTime,units=f.Units(now);
@@ -163,7 +204,7 @@ namespace VoltexScope {
             using(var grid=new Pen(Palette.Edge)) using(var muted=new SolidBrush(Palette.Muted))
             using(var white=new SolidBrush(Palette.Text)) using(var mint=new Pen(Palette.Mint,2)){
                 float infoLeft=Math.Max(6,Math.Min(left,(Width-276)/2));
-                g.DrawString(f.Source,small,muted,new RectangleF(infoLeft,5,Width-2*infoLeft-61,22));
+                g.DrawString(f.KnobTargets?f.Source+" · 谱面旋钮":f.Source,small,muted,new RectangleF(infoLeft,5,Width-2*infoLeft-61,22));
                 string time=Chart.Clock(now);
                 g.DrawString(time,mono,white,Width-infoLeft-g.MeasureString(time,mono).Width,7);
                 var old=g.Save(); g.SetClip(new RectangleF(left,top,w,h));
@@ -181,22 +222,41 @@ namespace VoltexScope {
                     using(var p=new Pen(ink,Math.Max(4,w*.035f)))
                         g.DrawLine(p,x1,y(n.Time),x2,y(n.End));
                 }
+                foreach(var n in f.Lasers){
+                    if(Math.Abs(n.EndX-n.X)<.0001)continue;
+                    float y1=y(n.Time),y2=y(n.End),a=Math.Max(top,Math.Min(y1,y2)),b=Math.Min(bottom,Math.Max(y1,y2));
+                    if(b<a)continue;
+                    float py=(a+b)/2,portion=y1==y2?.5f:(py-y1)/(y2-y1);
+                    Arrow(g,left+w*(n.X+(n.EndX-n.X)*portion),py,Math.Sign(n.EndX-n.X),12);
+                }
+                using(var trace=new Pen(Palette.Mint,3))using(var ring=new Pen(Palette.Mint,1.5f)){
+                    foreach(var k in f.Presses){
+                        float px=k.Lane<4?left+(k.Lane+.08f)*unit:left+((k.Lane-4)*2+.94f)*unit;
+                        float down=y(k.Start),up=y(k.End);
+                        g.DrawLine(trace,px,down,px,up);
+                        if(k.Press)g.DrawLine(trace,px-3,down,px+4,down);
+                        if(k.Release)g.DrawEllipse(ring,px-3,up-3,6,6);
+                    }
+                }
                 float[] lastLabel={float.PositiveInfinity,float.PositiveInfinity,float.PositiveInfinity,float.PositiveInfinity,
                                    float.PositiveInfinity,float.PositiveInfinity};
                 foreach(var n in f.Objects){
                     bool fx=n.Lane==4 || n.Lane==5;
                     float center=n.Lane<4?left+(n.Lane+.5f)*unit:fx?left+(n.Lane==4?1:3)*unit:left+(n.Lane==6?.08f:.92f)*w;
                     float nw=unit*(fx?1.72f:n.Lane>=6?.22f:.78f),px=center-nw/2,py=y(n.Time);
-                    var c=n.Lane>=6?(n.Lane==6?Palette.Blue:Palette.Pink):fx?Palette.Amber:Palette.Text;
+                    var c=n.Lane>=6?(n.Lane==6?Palette.Blue:Palette.Pink):fx?Palette.FxOrange:Palette.Text;
+                    int thickness=fx?9:5;
+                    float headTop=py-thickness/2f;
                     if(n.End>n.Time){
-                        float y0=Math.Max(top,y(n.End)),y1=Math.Min(bottom,py);
+                        float y0=Math.Max(top,y(n.End)),y1=Math.Min(bottom,headTop);
                         if(y1>y0)using(var b=new SolidBrush(c))g.FillRectangle(b,px,y0,nw,y1-y0);
                     }
-                    int thickness=fx?9:5;
-                    using(var b=new SolidBrush(c))g.FillRectangle(b,px,py-thickness/2f,nw,thickness);
-                    using(var p=new Pen(Palette.Bg))g.DrawRectangle(p,px,py-thickness/2f,nw,thickness);
-                    if(n.Hit.HasValue && n.Hit.Value<=now && n.Chip){
+                    using(var b=new SolidBrush(c))g.FillRectangle(b,px,headTop,nw,thickness);
+                    using(var p=new Pen(Palette.Bg))g.DrawRectangle(p,px,headTop,nw,thickness);
+                    if(n.Hit.HasValue && (f.Review || n.Hit.Value<=now) && n.Chip){
                         var cc=Palette.HitColor(n);
+                        if(f.Review && py>=top && py<=bottom)
+                            noteAreas.Add(new KeyValuePair<RectangleF,Note>(new RectangleF(px,py-12,nw,29),n));
                         if(n.Offset.HasValue){
                             float pos=y(n.Time+n.Offset.Value/1000);
                             using(var p=new Pen(cc,3))g.DrawLine(p,px+1,pos,px+nw-1,pos);
@@ -204,25 +264,24 @@ namespace VoltexScope {
                             g.DrawLine(p,center-4,py-4,center+4,py+4);g.DrawLine(p,center+4,py-4,center-4,py+4);
                         }
                         if(py>top && py+17<bottom && lastLabel[n.Lane]-py>17){
-                            string tag=n.Offset.HasValue?Chart.Ms(n.Offset.Value):n.ShortGrade;
-                            if(nw>84 && n.Offset.HasValue)tag=n.ShortGrade+" "+tag;
-                            if(n.Offset.HasValue && g.MeasureString(tag,small).Width>nw)tag=n.Offset.Value.ToString("+0;-0;0");
-                            float tagWidth=Math.Min(nw,g.MeasureString(tag,small).Width+3);
-                            using(var back=new SolidBrush(Color.FromArgb(222,Palette.Bg)))g.FillRectangle(back,px,py+3,tagWidth,16);
-                            using(var ink=new SolidBrush(cc))g.DrawString(tag,small,ink,new RectangleF(px,py+2,nw,18));
+                            string tag=f.Review && n.Offset.HasValue?TimingLabel(n.Offset.Value):n.DisplayGrade(f.Strict).Replace("S-CRITICAL","S-CRIT").Replace("CRITICAL","CRIT").Replace("ERROR (MISS)","MISS");
+                            float labelWidth=f.Review?Math.Max(nw,unit-2):nw;
+                            Font labelFont=f.Review && unit>=54?timingFont:small;
+                            if(f.Review && g.MeasureString(tag,labelFont).Width>labelWidth && tag.EndsWith("ms"))
+                                tag=tag.Substring(0,tag.Length-2);
+                            DrawTag(g,tag,labelFont,cc,px,py+2,left,right);
+                            if(f.Review && n.Offset.HasValue && py>top+16 && lastLabel[n.Lane]-py>37){
+                                string grade=n.DisplayGrade(f.Strict).Replace("S-CRITICAL","S-CRIT").Replace("CRITICAL","CRIT");
+                                if(grade=="S-CRIT" && labelWidth<48)grade="S-C";
+                                DrawTag(g,grade,mono,Palette.Text,px,py-16,left,right);
+                            }
                             lastLabel[n.Lane]=py;
                         }
                     }
                 }
                 g.DrawLine(mint,left,judge,right,judge);
-                foreach(var n in f.Lasers){
-                    if(Math.Abs(n.EndX-n.X)<=.06)continue;
-                    float y1=y(n.Time),y2=y(n.End),a=Math.Max(top,Math.Min(y1,y2)),b=Math.Min(bottom,Math.Max(y1,y2));
-                    if(b<a)continue;
-                    float py=(a+b)/2,portion=y1==y2?.5f:(py-y1)/(y2-y1);
-                    Arrow(g,left+w*(n.X+(n.EndX-n.X)*portion),py,Math.Sign(n.EndX-n.X),n.Lane==6?Palette.Blue:Palette.Pink,10);
-                }
                 foreach(var a in f.KeyActions){
+                    if(f.Review && !a.Problem)continue;
                     float py=y(a.Time);if(py<top || py>bottom)continue;
                     float px=a.Lane<4?left+(a.Lane+.82f)*unit:left+((a.Lane-4)*2+.15f)*unit;
                     using(var p=new Pen(a.Problem?Palette.Pink:Palette.Mint,2)){
@@ -232,42 +291,78 @@ namespace VoltexScope {
                 }
                 for(int i=0;i<6;i++)if((f.Mask&(1<<i))!=0){
                     float x=i<4?left+i*unit:left+(i-4)*2*unit;
-                    using(var b=new SolidBrush(Color.FromArgb(185,i<4?Palette.Mint:Palette.Amber)))
+                    using(var b=new SolidBrush(i<4?Color.FromArgb(185,Palette.Mint):Palette.FxOrange))
                         g.FillRectangle(b,x+2,judge+(i<4?2:8),(i<4?unit:2*unit)-4,5);
                 }
+                // A physical encoder can wrap, so its direction is shown separately from the chart laser.
+                if(!f.KnobTargets){
+                    if(f.Knobs.Left.Direction!=0)Arrow(g,left+17,judge-12,f.Knobs.Left.Direction,15);
+                    if(f.Knobs.Right.Direction!=0)Arrow(g,right-17,judge-12,f.Knobs.Right.Direction,15);
+                }
                 g.Restore(old);
-                for(int i=0;i<4;i++){string s=((char)('A'+i)).ToString();g.DrawString(s,mono,muted,left+(i+.5f)*unit-4,bottom+2);}
-                float cell=(Width-2*infoLeft)/2;
-                DrawKnob(g,"VOL-L",f.Knobs.Left,Palette.Blue,infoLeft,bottom+22,cell);
-                DrawKnob(g,"VOL-R",f.Knobs.Right,Palette.Pink,infoLeft+cell,bottom+22,cell);
+                float pitch=keySize*1.26f,deckLeft=(Width-4*pitch)/2;
+                float dialY=bottom+9+dialRadius;
+                DrawKnob(g,"VOL-L",f.Knobs.Left,Palette.Blue,deckLeft+pitch,dialY,dialRadius,2*pitch);
+                DrawKnob(g,"VOL-R",f.Knobs.Right,Palette.Pink,deckLeft+3*pitch,dialY,dialRadius,2*pitch);
+                float keyY=dialY+dialRadius+22,fxY=keyY+keySize+5;
+                for(int i=0;i<4;i++){
+                    float cx=deckLeft+(i+.5f)*pitch;
+                    DrawKey(g,new RectangleF(cx-keySize/2,keyY,keySize,keySize),i,f);
+                }
+                for(int i=0;i<2;i++){
+                    float cx=deckLeft+(1+i*2)*pitch;
+                    DrawKey(g,new RectangleF(cx-keySize*.73f,fxY,keySize*1.46f,fxHeight),4+i,f);
+                }
                 g.DrawString(f.Latest,small,white,infoLeft,Height-20);
             }
         }
-        void DrawKnob(Graphics g,string name,KnobState knob,Color color,float x,float y,float cellWidth){
-            const float radius=9;
-            float cx=x+radius+1,cy=y+17;
-            if(knob.Direction!=0)Arrow(g,cx,cy,knob.Direction,color,11);
-            else using(var ring=new Pen(knob.Known?color:Palette.Edge,2)){
+        static void DrawTag(Graphics g,string text,Font font,Color color,float x,float y,float left,float right){
+            var size=g.MeasureString(text,font,PointF.Empty,StringFormat.GenericTypographic);
+            x=Math.Max(left,Math.Min(x,right-size.Width-2));
+            using(var back=new SolidBrush(Color.FromArgb(228,Palette.Bg)))g.FillRectangle(back,x,y,size.Width+2,size.Height);
+            using(var ink=new SolidBrush(color))g.DrawString(text,font,ink,new PointF(x+1,y),StringFormat.GenericTypographic);
+        }
+        internal static string TimingLabel(double ms){
+            if(Math.Abs(ms)<.5)return "准";
+            return (ms<0?"早":"晚")+Math.Abs(ms).ToString("0")+"ms";
+        }
+        void DrawKey(Graphics g,RectangleF box,int lane,Frame f){
+            bool fx=lane>=4,down=(f.Mask&(1<<lane))!=0;
+            Color rim=fx?Color.FromArgb(174,119,76):Color.FromArgb(147,161,172);
+            using(var fill=new SolidBrush(down?(fx?Palette.FxOrange:Palette.Text):Palette.Panel))
+            using(var border=new Pen(down?(fx?Palette.Amber:Palette.Text):rim,down?2:1)){
+                g.FillRectangle(fill,box);g.DrawRectangle(border,box.X,box.Y,box.Width,box.Height);
+            }
+            string name=fx?Chart.Lanes[lane]:((char)('A'+lane)).ToString();
+            TextRenderer.DrawText(g,name,mono,Rectangle.Round(box),down && !fx?Palette.Bg:Palette.Text,
+                TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding|TextFormatFlags.SingleLine);
+            if(!down && (f.TapMask&(1<<lane))!=0)
+                using(var pulse=new Pen(Palette.Mint,2))g.DrawLine(pulse,box.Left+2,box.Bottom-2,box.Right-2,box.Bottom-2);
+        }
+        void DrawKnob(Graphics g,string name,KnobState knob,Color color,float cx,float cy,float radius,float width){
+            using(var ring=new Pen(knob.Known?color:Palette.Edge,2)){
                 g.DrawEllipse(ring,cx-radius,cy-radius,2*radius,2*radius);
                 if(knob.Position.HasValue){
                     double angle=knob.Position.Value*Math.PI*2-Math.PI/2;
-                    g.DrawLine(ring,cx,cy,cx+(float)Math.Cos(angle)*radius,cy+(float)Math.Sin(angle)*radius);
+                    float dx=(float)Math.Cos(angle),dy=(float)Math.Sin(angle);
+                    g.DrawLine(ring,cx+dx*radius*.48f,cy+dy*radius*.48f,cx+dx*radius,cy+dy*radius);
                 }
             }
-            string direction=!knob.Known?"无读数":knob.Direction<0?"左转":knob.Direction>0?"右转":"静止";
-            string value=knob.Position.HasValue?knob.Position.Value.ToString("0%")+" ":"";
-            float tx=x+24;
-            using(var ink=new SolidBrush(color))g.DrawString(name,mono,ink,tx,y-2);
-            using(var ink=new SolidBrush(knob.Direction==0?Palette.Muted:Palette.Text))
-                g.DrawString(value+direction,small,ink,new RectangleF(tx,y+14,cellWidth-24,20));
+            if(knob.Direction!=0)Arrow(g,cx,cy,knob.Direction,radius*.83f);
+            string state=!knob.Known?(Current.KnobTargets?"待机":"无读数"):knob.Direction<0?"左转":knob.Direction>0?"右转":"静止";
+            string value=knob.Position.HasValue && width>=100?" "+knob.Position.Value.ToString("0%"):"";
+            var bounds=Rectangle.Round(new RectangleF(cx-width/2,cy+radius+1,width,19));
+            TextRenderer.DrawText(g,name+value+" "+state,small,bounds,
+                knob.Direction==0?color:knob.Direction<0?Palette.TurnLeft:Palette.TurnRight,
+                TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding|TextFormatFlags.SingleLine);
         }
-        static void Arrow(Graphics g,float x,float y,int dir,Color color,float size){
-            using(var outline=new Pen(Palette.Bg,5))using(var pen=new Pen(color,3)){
-                var tip=new PointF(x+dir*size*.75f,y);
-                var head=new[]{new PointF(x,y-size*.58f),tip,new PointF(x,y+size*.58f)};
-                g.DrawLine(outline,x-dir*size,y,tip.X,y);g.DrawLines(outline,head);
-                g.DrawLine(pen,x-dir*size,y,tip.X,y);g.DrawLines(pen,head);
-            }
+        static void Arrow(Graphics g,float x,float y,int dir,float size){
+            var points=new[]{new PointF(x+dir*size,y),new PointF(x-dir*size*.04f,y-size*.70f),
+                new PointF(x-dir*size*.04f,y-size*.24f),new PointF(x-dir*size,y-size*.24f),
+                new PointF(x-dir*size,y+size*.24f),new PointF(x-dir*size*.04f,y+size*.24f),
+                new PointF(x-dir*size*.04f,y+size*.70f)};
+            using(var fill=new SolidBrush(dir<0?Palette.TurnLeft:Palette.TurnRight))
+            using(var edge=new Pen(Palette.Bg,2)){g.FillPolygon(fill,points);g.DrawPolygon(edge,points);}
         }
     }
 }

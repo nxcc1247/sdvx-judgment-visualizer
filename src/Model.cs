@@ -50,6 +50,9 @@ namespace VoltexScope {
         public double TimeAt(double beat){var p=Find(beat,true);return p.Time+(beat-p.Beat)*60/p.Bpm;}
     }
     internal struct KeyPoint {public double Time;public int Mask;public bool Baseline;}
+    internal struct KeySpan {
+        public int Lane; public double Start,End; public bool Press,Release;
+    }
     internal sealed class KeyAction {
         public double Time;public int Lane;public bool Down,Problem;public string Label;
         public override string ToString(){return (Time<0?"−":"")+TimeSpan.FromSeconds(Math.Abs(Time)).ToString(@"mm\:ss\.fff")+"   "+Chart.Lanes[Lane]+(Down?" ↓   ":" ↑   ")+Label;}
@@ -62,8 +65,20 @@ namespace VoltexScope {
         public double? Hit, Offset;
         public string Grade = "";
         public bool Chip { get { return Lane < 6 && !Tick && !Segment && End == Time; } }
-        public string ShortGrade { get { return Grade.Replace(" (EARLY)","").Replace(" (LATE)","").Replace(" (HOLD/LASER)","")
-            .Replace("ERROR (MISS)","MISS").Replace("CRITICAL","CRIT"); } }
+        public string DisplayGrade(bool strict){
+            if(Grade=="估算" && Chip && Offset.HasValue){
+                double delta=Math.Abs(Offset.Value);
+                if(strict && delta<=1000.0/48)return "S-CRITICAL";
+                if(delta<=1000.0/24)return "CRITICAL";
+                return delta<=Chart.MatchWindow*1000?"NEAR":"ERROR";
+            }
+            if(Grade.Contains("MISS"))return "ERROR (MISS)";
+            if(Grade.StartsWith("S-CRIT"))return strict?"S-CRITICAL":"CRITICAL";
+            if(Grade.StartsWith("CRIT"))return "CRITICAL";
+            if(Grade.StartsWith("NEAR"))return "NEAR";
+            if(Grade.StartsWith("ERROR"))return "ERROR";
+            return Grade;
+        }
     }
 
     internal sealed class Chart {
@@ -117,10 +132,39 @@ namespace VoltexScope {
                 Actions.Add(a);
             }
         }
-        public int MaskAt(double t){
-            if(EndOfTake>0 && t>EndOfTake)return 0;
+        int KeysThrough(double t){
             int lo=0,hi=Keys.Count;while(lo<hi){int m=(lo+hi)/2;if(Keys[m].Time<=t)lo=m+1;else hi=m;}
-            return lo==0?0:Keys[lo-1].Mask;
+            return lo;
+        }
+        public int MaskAt(double t){
+            int index=KeysThrough(t);
+            return index==0 || EndOfTake>0 && t>EndOfTake?0:Keys[index-1].Mask;
+        }
+        public KeySpan[] PressesBetween(double start,double end){
+            if(Keys.Count==0 || end<start)return new KeySpan[0];
+            if(EndOfTake>0)end=Math.Min(end,EndOfTake);
+            if(start>end)return new KeySpan[0];
+            int first=KeysThrough(start-0.0000001);
+            int mask=first==0?0:Keys[first-1].Mask;
+            var starts=Enumerable.Repeat(start,6).ToArray();
+            var pressed=new bool[6];var spans=new List<KeySpan>();
+            for(int index=first;index<Keys.Count && Keys[index].Time<=end;index++){
+                var k=Keys[index];
+                for(int lane=0;lane<6;lane++){
+                    int bit=1<<lane;
+                    if(!k.Baseline && ((mask^k.Mask)&bit)==0)continue;
+                    if((mask&bit)!=0)spans.Add(new KeySpan{Lane=lane,Start=starts[lane],End=k.Time,Press=pressed[lane],Release=!k.Baseline});
+                    starts[lane]=k.Time;pressed[lane]=!k.Baseline;
+                }
+                mask=k.Mask;
+            }
+            for(int lane=0;lane<6;lane++)if((mask&(1<<lane))!=0)
+                spans.Add(new KeySpan{Lane=lane,Start=starts[lane],End=end,Press=pressed[lane]});
+            return spans.ToArray();
+        }
+        public IEnumerable<KeyAction> ActionsBetween(double start,double end){
+            int lo=0,hi=Actions.Count;while(lo<hi){int m=(lo+hi)/2;if(Actions[m].Time<start)lo=m+1;else hi=m;}
+            for(int i=lo;i<Actions.Count && Actions[i].Time<=end;i++)yield return Actions[i];
         }
         public KeyAction[] RecentActions(double t,int limit){
             int lo=0,hi=Actions.Count;while(lo<hi){int m=(lo+hi)/2;if(Actions[m].Time<=t)lo=m+1;else hi=m;}
@@ -161,6 +205,14 @@ namespace VoltexScope {
             for (int i = lo; i < Notes.Count && Notes[i].Time <= end; i++)
                 if (Notes[i].End >= start) yield return Notes[i];
         }
+        public double ReviewStart {get{
+            var down=Actions.FirstOrDefault(a=>a.Down);
+            var turn=KnobTrace.FirstOrDefault(k=>k.State.Left.Direction!=0 || k.State.Right.Direction!=0);
+            var hit=Notes.FirstOrDefault(n=>n.Hit.HasValue);
+            double first=down!=null?down.Time:hit!=null?hit.Time:0;
+            if(turn.State.Left.Direction!=0 || turn.State.Right.Direction!=0)first=down==null && hit==null?turn.Time:Math.Min(first,turn.Time);
+            return Math.Max(Keys.Count==0?0:Math.Min(0,Keys[0].Time),first-.25);
+        }}
         public Chart CopyForInput() {
             return new Chart(Title,Notes.Select(n=>new Note{Lane=n.Lane,Time=n.Time,End=n.End,X=n.X,EndX=n.EndX,
                 Segment=n.Segment,Tick=n.Tick}).ToList(),false){Estimated=true,Tempo=Tempo,SongId=SongId,Difficulty=Difficulty,HiSpeed=HiSpeed,FixedLane=FixedLane};
@@ -175,6 +227,23 @@ namespace VoltexScope {
             }
             return note;
         }
+        int missCursor;
+        public void MarkMisses(double now){
+            while(missCursor<Notes.Count && Notes[missCursor].Time+MatchWindow<now){
+                var n=Notes[missCursor++];
+                if(n.Chip && !n.Hit.HasValue){n.Hit=n.Time+MatchWindow;n.Grade="ERROR (MISS)";}
+            }
+        }
+        public Knobs TargetKnobsAt(double now){
+            var knobs=new Knobs();
+            foreach(var n in Visible(now-.12,now)){
+                if(!n.Segment || n.End>n.Time && n.End<now)continue;
+                double part=n.End==n.Time?1:Math.Min(1,(now-n.Time)/(n.End-n.Time));
+                var state=new KnobState((float)Math.Max(0,Math.Min(1,n.X+(n.EndX-n.X)*part)),Math.Sign(n.EndX-n.X));
+                if(n.Lane==6)knobs.Left=state;else knobs.Right=state;
+            }
+            return knobs;
+        }
         public static string Ms(double value) { return value.ToString("+0;-0;0",CultureInfo.InvariantCulture) + " ms"; }
         public static string Clock(double sec) { return (sec<0?"−":"")+TimeSpan.FromSeconds(Math.Abs(sec)).ToString(@"mm\:ss\.f"); }
         public static Chart Demo() {
@@ -184,13 +253,25 @@ namespace VoltexScope {
             for (int i=0;i<80;i++) {
                 double t = 0.9 + i*0.27; int d=offsets[i%offsets.Length]; bool miss = i%29==18;
                 var n=new Note {Lane=order[i%order.Length],Time=t,End=t,Hit=miss?t+0.14:t+d/1000.0,
-                    Offset=miss?(double?)null:d,Grade=miss?"MISS":Math.Abs(d)>33?"NEAR":Math.Abs(d)>16?"CRIT":"S-CRIT"};
+                    Offset=miss?(double?)null:d,Grade=miss?"MISS":Math.Abs(d)>1000.0/24?"NEAR":Math.Abs(d)>1000.0/48?"CRIT":"S-CRIT"};
                 notes.Add(n);
                 if(i%16==4) notes.Add(new Note {Lane=0,Time=t+0.01,End=t+0.76});
                 if(i%8==1) notes.Add(new Note {Lane=(i%16==1?6:7),Time=t,End=t+0.91,Segment=true,
                     X=(i%16==1?0.08f:0.92f),EndX=(i%16==1?0.63f:0.37f)});
             }
             var chart=new Chart("示例谱面",notes,true){Tempo=new TempoMap(new TempoPoint{Bpm=60/.54})};
+            var edges=new List<KeyAction>();
+            foreach(var n in chart.Notes.Where(n=>n.Lane<6 && (n.Offset.HasValue || n.End>n.Time))){
+                double down=n.Hit??n.Time;
+                edges.Add(new KeyAction{Lane=n.Lane,Time=down,Down=true});
+                edges.Add(new KeyAction{Lane=n.Lane,Time=n.End>n.Time?n.End:down+.07});
+            }
+            chart.RecordKeys(0,0,true);int mask=0;
+            foreach(var e in edges.OrderBy(e=>e.Time)){
+                mask=e.Down?mask|(1<<e.Lane):mask&~(1<<e.Lane);
+                chart.RecordKeys(e.Time,mask,false);
+            }
+            chart.EndOfTake=chart.Duration;
             var knobs=new Knobs{Left=new KnobState(.08f,0),Right=new KnobState(.92f,0)};
             chart.RecordKnobs(0,knobs);
             foreach(var slide in chart.Notes.Where(n=>n.Segment)){
