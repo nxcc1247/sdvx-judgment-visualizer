@@ -62,6 +62,7 @@ namespace VoltexScope {
             string dir=args[0],p=Path.Combine(dir,"tempo.vox");
             CheckControllerMapping(dir);
             CheckDeck();
+            CheckComparison();
             File.WriteAllText(p,"#FORMAT VERSION\n12\n#END\n#BEAT INFO\n001,01,00 4 4\n002,01,00 3 4\n#END\n#BPM INFO\n001,01,00 120 4\n002,01,00 60 4\n#END\n#TRACK3\n001,02,00 0 0\n002,01,00 48 0\n003,01,00 0 0\n#END\n#TRACK1\n001,01,00 0.0 1\n001,02,00 1.0 2\n#END\n");
             var chart=Readers.Load(p);var keys=chart.Notes.Where(n=>n.Lane==0).ToList();
             Check(keys.Count==3 && keys[0].Time==.5 && keys[1].End==3 && keys[2].Time==5,"VOX clock / meter / hold");
@@ -71,12 +72,15 @@ namespace VoltexScope {
                 .Replace("002,01,00 48 0","002,01,00 240 0").Replace("001,02,00 0 0","001,01,225 0 0"));
             var hires=Readers.Load(high);Check(hires.Notes.Any(n=>n.Lane==0 && Math.Abs(n.Time-.46875)<.000001) &&
                 hires.Notes.Any(n=>n.Time==2 && n.End==3),"240-tick VOX");
-            Check(chart.Match(0,.475)!=null && Math.Abs(keys[0].Offset.Value+25)<.0001,"signed timing");
-            Check(chart.Match(0,.49)==null && chart.Match(1,5)==null && chart.Match(0,2)==null,"no duplicate / cross-lane / hold matches");
-            var estimate=chart.CopyForInput();estimate.Match(0,5.03);
+            chart.RecordKeys(.475,1,false,true);chart.RecordKeys(.48,0,false,true);chart.RecordKeys(.49,1,false,true);
+            Check(Math.Abs(keys[0].Offset.Value+25)<.0001 && chart.Actions.Last().Marker=="多按","signed timing / repeated input");
+            chart.RecordKeys(.55,0,false,true);chart.RecordKeys(2,1,false,true);chart.RecordKeys(5,2,false,true);
+            Check(!keys[1].Hit.HasValue && !keys[2].Hit.HasValue,"no chip judgment for hold or wrong lane");
+            var estimate=chart.CopyForInput();
             estimate.RecordKeys(-.1,0,true);estimate.RecordKeys(.1,16,false);estimate.RecordKeys(.12,0,false);
             estimate.RecordKeys(.492,3,false);estimate.RecordKeys(.52,0,false);
             estimate.RecordKeys(2,1,false);estimate.RecordKeys(2.5,0,false);estimate.RecordKeys(2.65,1,false);estimate.RecordKeys(3.002,0,false);
+            estimate.RecordKeys(5.03,1,false,true);estimate.RecordKeys(5.1,0,false,true);
             estimate.EndOfTake=5.2;estimate.HiSpeed=3.7;estimate.SongId=123;estimate.Difficulty="EXH";
             var turn=new Knobs{Left=new KnobState(.98f,1),Right=new KnobState(null,-1)};
             estimate.RecordKnobs(.8,turn);estimate.RecordKnobs(1.4,new Knobs());
@@ -87,7 +91,7 @@ namespace VoltexScope {
             var back=LocalTakes.Open(saved);Check(back.Estimated && back.Replay && back.Notes.Count==4 &&
                 Math.Abs(back.Notes.Single(n=>n.Offset.HasValue).Offset.Value-30)<.0001,"estimate round trip");
             Check(back.Keys.Count==estimate.Keys.Count && back.MaskAt(.495)==3 && back.MaskAt(.6)==0 && back.MaskAt(2.7)==1 &&
-                back.Actions.Count==10 && back.Actions.Any(a=>a.Label.StartsWith("长条早松")) && back.Actions.Any(a=>a.Label.StartsWith("空按")) &&
+                back.Actions.Count==12 && back.Actions.Any(a=>a.Label.StartsWith("长条早松")) && back.Actions.Any(a=>a.Label.StartsWith("空按")) &&
                 back.Actions.Any(a=>a.Label.StartsWith("长条中途")) && back.SongId==123 && back.HiSpeed==3.7,"raw edges, chords, empty press, hold, song and speed");
             var spans=back.PressesBetween(2.2,2.7);
             Check(spans.Any(k=>k.Lane==0 && !k.Press && k.Release && k.Start==2.2 && k.End==2.5) &&
@@ -164,6 +168,62 @@ namespace VoltexScope {
                 for(int i=0;i<4;i++)Check(image.GetPixel(134+i*51,squareRow-3).ToArgb()==Palette.Text.ToArgb(),"four lit BT squares");
                 frame.Mask=0;view.Current=frame;view.DrawToBitmap(image,view.ClientRectangle);
                 Check(image.GetPixel(134,squareRow-3).ToArgb()!=Palette.Text.ToArgb(),"button releases clear the deck");
+            }
+        }
+        static void CheckComparison(){
+            var early=new Note{Lane=0,Time=1.5,End=1.5};
+            var missed=new Note{Lane=3,Time=1.5,End=1.5};
+            var hold=new Note{Lane=4,Time=1.7,End=2};
+            var nearbyChip=new Note{Lane=4,Time=1.77,End=1.77};
+            var afterTake=new Note{Lane=1,Time=3,End=3};
+            var chart=new Chart("双轨测试",new List<Note>{early,missed,hold,nearbyChip,afterTake},false){
+                EndOfTake=2.8,Tempo=new TempoMap(new TempoPoint{Bpm=120},new TempoPoint{Time=1.45,Bpm=240})};
+            chart.RecordKeys(0,0,true);chart.RecordKeys(1.46,1,false,true);chart.RecordKeys(1.53,0,false,true);
+            chart.RecordKeys(1.71,16,false,true);chart.RecordKeys(1.9,0,false,true);
+            chart.RecordKeys(2.15,2,false,true);chart.RecordKeys(2.2,0,false,true);
+            var f=new Frame{Time=1.4,Review=true,HiSpeed=2,Tempo=chart.Tempo,Notes=chart.Notes};
+            f.ReadInputTrack(chart,false);
+            var remote=Frame.Decode(f.Encode());
+            Check(remote.HasKeys && remote.CaptureEnd==chart.EndOfTake && remote.InputEdges.Length==f.InputEdges.Length &&
+                remote.MissedHeads.Any(n=>n.Time==1.77) && remote.InputEdges.Any(a=>a.Marker=="早松" && a.TargetTime==2),
+                "overlay receives identical input and miss annotations");
+            Check(f.InputEdges.Any(a=>a.Marker=="多按" && a.Time==2.15) &&
+                f.InputEdges.Any(a=>a.Marker=="早松" && a.TargetTime==2) &&
+                f.MissedHeads.SetEquals(new[]{missed,nearbyChip}) && !nearbyChip.Hit.HasValue,
+                "extra, missed, early release and single target per physical press");
+            var live=new Frame{Time=1.47,Tempo=chart.Tempo,HiSpeed=2,Notes=chart.Notes};
+            live.ReadInputTrack(chart,true);
+            Check(live.Presses.Length==1 && live.Presses[0].Start==1.46 && live.Presses[0].End==1.47 &&
+                !live.Presses[0].Release && live.MissedHeads.Count==0,"live trace ends at playhead");
+            using(var view=new Highway{Size=new Size(600,640)})
+            using(var image=new Bitmap(view.Width,view.Height)){
+                view.Current=f;view.DrawToBitmap(image,view.ClientRectangle);
+                // Locate the two track backgrounds and the common judgment line in the actual drawing.
+                var rails=new List<int>();bool inside=false;
+                for(int x=0;x<image.Width;x++){
+                    bool next=image.GetPixel(x,33).ToArgb()!=Palette.Bg.ToArgb();
+                    if(next!=inside){rails.Add(x);inside=next;}
+                }
+                Check(rails.Count==4 && rails[1]-rails[0]==rails[3]-rails[2] &&
+                    Math.Abs(rails[0]+rails[1]-view.Width)<=2,"central chart above controller and equally scaled side track");
+                int judge=Enumerable.Range(31,440).First(y=>image.GetPixel(300,y).ToArgb()==Palette.Mint.ToArgb());
+                Func<double,int> row=t=>(int)Math.Round(judge-(f.Units(t)-f.Units(f.Time))*(judge-31)/8);
+                int width=rails[1]-rails[0],a=rails[2]+width/8,d=rails[2]+7*width/8;
+                var targetPixel=image.GetPixel(rails[0]+width/8,row(1.5));
+                Check(Math.Abs(row(1.5)-row(1.46))>=5 &&
+                    image.GetPixel(a,row(1.46)).ToArgb()==Palette.Blue.ToArgb() &&
+                    targetPixel.R>170 && Math.Abs(targetPixel.B-targetPixel.R)<12,
+                    "early input and target occupy their respective timestamps across a BPM change");
+                Check(image.GetPixel(d,row(1.5)).ToArgb()==Palette.Panel.ToArgb(),"no invented press opposite a miss");
+                foreach(var side in new[]{InputSide.Left,InputSide.Hidden}){
+                    f.Side=side;view.DrawToBitmap(image,view.ClientRectangle);
+                    Check(Frame.Decode(f.Encode()).Side==side &&
+                        image.GetPixel(rails[0]+width/8,row(1.5))==targetPixel &&
+                        image.GetPixel(a,row(1.46)).ToArgb()==Palette.Bg.ToArgb(),"switch side without moving central chart");
+                    int leftInput=view.Width-rails[3]+width/8;
+                    Check(image.GetPixel(leftInput,row(1.46)).ToArgb()==(side==InputSide.Left?Palette.Blue:Palette.Bg).ToArgb(),
+                        "left input track or hidden");
+                }
             }
         }
         static void CheckControllerMapping(string dir){

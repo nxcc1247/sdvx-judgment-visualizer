@@ -26,10 +26,11 @@ namespace VoltexScope {
         readonly Button gameRecord=new Button(),eventsButton=new Button();
         readonly List<Sample> preRoll=new List<Sample>();
         bool hotkeys,gameCapture,stored;
-        readonly ComboBox judgment=new ComboBox();
+        readonly ComboBox judgment=new ComboBox(),inputSide=new ComboBox();
         long lastMusicPoll,lastUi;
         static string SpeedFile {get{return Path.Combine(LocalTakes.Root,"speed.txt");}}
         static string JudgeFile {get{return Path.Combine(LocalTakes.Root,"judgment.txt");}}
+        static string SideFile {get{return Path.Combine(LocalTakes.Root,"input-side.txt");}}
         readonly Button play=new Button(), overlay=new Button(), connect=new Button(), practice=new Button(), save=new Button();
         readonly ComboBox corner=new ComboBox(), monitor=new ComboBox();
         readonly NumericUpDown port=new NumericUpDown(); readonly TextBox password=new TextBox();
@@ -92,7 +93,7 @@ namespace VoltexScope {
             Font=new Font("Microsoft YaHei UI",9); AutoScaleMode=AutoScaleMode.Dpi;
             StartPosition=FormStartPosition.CenterScreen;MinimumSize=new Size(700,575);
             var area=Screen.FromPoint(Cursor.Position).WorkingArea;
-            ClientSize=new Size(Math.Min(800,area.Width-36),Math.Min(895,area.Height-72));
+            ClientSize=new Size(Math.Min(1060,area.Width-36),Math.Min(895,area.Height-72));
             root.Dock=DockStyle.Fill;root.Padding=new Padding(16);root.ColumnCount=1;root.RowCount=5;
             root.RowStyles.Add(new RowStyle(SizeType.Absolute,62));root.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute,0));root.RowStyles.Add(new RowStyle(SizeType.Absolute,52));root.RowStyles.Add(new RowStyle(SizeType.Absolute,30));Controls.Add(root);
@@ -111,8 +112,8 @@ namespace VoltexScope {
             var content=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,Margin=Padding.Empty};
             content.RowCount=1;content.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));content.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,304));
-            trackHost.AccessibleName="谱面轨道";highway.AccessibleName="谱面视图";trackHost.Controls.Add(highway);trackHost.Resize+=delegate{
-                int width=Math.Min(trackHost.ClientSize.Width,460);
+            trackHost.AccessibleName="谱面轨道";highway.AccessibleName="谱面与实际按键双轨";trackHost.Controls.Add(highway);trackHost.Resize+=delegate{
+                int width=Math.Min(trackHost.ClientSize.Width,980);
                 highway.SetBounds((trackHost.ClientSize.Width-width)/2,0,width,trackHost.ClientSize.Height);
             };
             content.Controls.Add(trackHost,0,0);
@@ -141,6 +142,18 @@ namespace VoltexScope {
                 catch(IOException e){message=e.Message;}UpdateView();
             };
             judgeRow.Controls.Add(judgment,1,0);Add(controls,judgeRow,33);
+            var sideRow=Pair(77);sideRow.Controls.Add(Hint("副轨位置"),0,0);
+            SetCombo(inputSide,new[]{"右侧","左侧","隐藏"});inputSide.AccessibleName="副轨位置";
+            try{
+                InputSide saved;
+                if(File.Exists(SideFile) && Enum.TryParse(File.ReadAllText(SideFile),out saved) && Enum.IsDefined(typeof(InputSide),saved))
+                    inputSide.SelectedIndex=(int)saved;
+            }catch(IOException){}
+            inputSide.SelectedIndexChanged+=delegate{
+                try{Directory.CreateDirectory(LocalTakes.Root);File.WriteAllText(SideFile,((InputSide)inputSide.SelectedIndex).ToString());}
+                catch(IOException e){message=e.Message;}UpdateView();
+            };
+            sideRow.Controls.Add(inputSide,1,0);Add(controls,sideRow,33);
             Add(controls,Caption("手台"),28);
             StyleButton(practice,"控制器试打",delegate{if(input=="控制器")StopInput("已结束试打。");else BeginInput(false);});Add(controls,practice,35);
             StyleButton(gameRecord,"录制游戏手台",delegate{if(gameCapture)StopInput("已结束游戏录制。");else BeginInput(false,true);});Add(controls,gameRecord,35);
@@ -373,18 +386,13 @@ namespace VoltexScope {
         }
         void InputSample(int next,long stamp,bool baseline) {
             int pressed=next&~mask;mask=next;
-            if(!armed)RecordKeyPoint(At(stamp),next,baseline);
-            if(gameCapture && armed || baseline || pressed==0)return;
-            if(armed){
-                if(anchor.Lane>=6)return;
-                var first=AnchorGroup().Where(n=>(pressed&(1<<n.Lane))!=0).ToArray();
-                if(first.Length==0)return;
-                StartClock(stamp);
-                foreach(var n in first){n.Hit=anchor.Time;n.Grade="对时";pressed &= ~(1<<n.Lane);}
-                message="相对首键的时间偏差 · 采样与首键误差会影响结果。";
-            }
-            double t=At(stamp);
-            for(int i=0;i<6;i++)if((pressed&(1<<i))!=0)chart.Match(i,t);
+            if(!armed){RecordKeyPoint(At(stamp),next,baseline);return;}
+            if(gameCapture || baseline || pressed==0 || anchor.Lane>=6)return;
+            var first=AnchorGroup().Where(n=>(pressed&(1<<n.Lane))!=0).ToArray();
+            if(first.Length==0)return;
+            StartClock(stamp);
+            foreach(var n in first){n.Hit=anchor.Time;n.Offset=null;n.Grade="对时";}
+            message="相对首键的时间偏差 · 采样与首键误差会影响结果。";
         }
         void StartClock(long stamp){
             FlushPreRoll(stamp,anchor.Time);
@@ -393,7 +401,7 @@ namespace VoltexScope {
         }
         void RecordKeyPoint(double t,int next,bool baseline){
             if(chart.Keys.Count>0)t=Math.Max(chart.Keys.Last().Time,t);
-            chart.RecordKeys(t,next,baseline);
+            chart.RecordKeys(t,next,baseline,true);
         }
         void FlushPreRoll(long stamp,double t){
             foreach(var s in preRoll){double at=t+(s.Stamp-stamp)/Hz;RecordKeyPoint(at,s.Mask,s.Baseline);RecordInputKnobs(at,s.Knobs);}preRoll.Clear();
@@ -469,7 +477,7 @@ namespace VoltexScope {
             double hi=speedType==0?(double)speed.Value:(double)speed.Value/(speedType==2?bpm:chart.Tempo==null?120:chart.Tempo.BpmAt(0));
             double lane=hi*bpm;
             if(input.Length>0){chart.HiSpeed=hi;chart.FixedLane=speedType==2?lane:0;chart.SpeedMode=speedType;chart.SpeedValue=(double)speed.Value;}
-            var frame=new Frame{Time=now,Stamp=Stopwatch.GetTimestamp(),Moving=running,Tempo=chart.Tempo,HiSpeed=hi,
+            var frame=new Frame{Time=now,Stamp=Stopwatch.GetTimestamp(),Moving=running,Tempo=chart.Tempo,HiSpeed=hi,Side=(InputSide)inputSide.SelectedIndex,
                 Strict=judgment.SelectedIndex==1,KnobTargets=input.Length==0 && !chart.Replay && !chart.Estimated,
                 FixedLane=speedType==2 || chart.Tempo==null?lane:0,Source=armed?mode+" · 等待对时":mode,
                 Knobs=input.Length>0?liveKnobs:chart.KnobsAt(now),Mask=input.Length>0?mask:chart.MaskAt(now),Corner=corner.SelectedIndex,Monitor=monitor.SelectedIndex};
@@ -481,12 +489,9 @@ namespace VoltexScope {
             bool review=input.Length==0 && (chart.Replay || chart.Estimated);
             frame.Review=review;var actions=chart.RecentActions(now,128);
             if(running)foreach(var a in actions)if(a.Down && a.Time>=now-.09)frame.TapMask|=1<<a.Lane;
-            if(review){
-                double from=now-frame.Behind-.15,to=now+frame.Ahead+.15;
-                frame.Presses=chart.PressesBetween(from,to);
-                frame.KeyActions=chart.ActionsBetween(from,to).Where(a=>a.Problem).Take(4096).ToArray();
-            }else frame.KeyActions=actions;
-            reviewLegend.Text=!review?"":chart.Keys.Count==0?"蓝早 · 橙晚 · 粉色叉号为异常":"偏差单位 ms · 绿线按住，横杠按下，空圈松开";
+            frame.ReadInputTrack(chart,input.Length>0);
+            frame.KeyActions=review?frame.InputEdges.Where(a=>a.Problem).Take(4096).ToArray():actions;
+            reviewLegend.Text=!review?"":chart.Keys.Count==0?"此记录仅含谱面判定":"主轨看漏按，副轨看多按 · 蓝早、橙晚，单位 ms";
             timeline.Visible=review;
             float overviewHeight=review?64:0;
             if(root.RowStyles[2].Height!=overviewHeight)root.RowStyles[2].Height=overviewHeight;

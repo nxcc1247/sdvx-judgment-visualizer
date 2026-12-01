@@ -55,6 +55,8 @@ namespace VoltexScope {
     }
     internal sealed class KeyAction {
         public double Time;public int Lane;public bool Down,Problem;public string Label;
+        public double? TargetTime;
+        public string Marker;
         public override string ToString(){return (Time<0?"−":"")+TimeSpan.FromSeconds(Math.Abs(Time)).ToString(@"mm\:ss\.fff")+"   "+Chart.Lanes[Lane]+(Down?" ↓   ":" ↑   ")+Label;}
     }
     internal sealed class Note {
@@ -100,7 +102,7 @@ namespace VoltexScope {
         public readonly List<KeyAction> Actions=new List<KeyAction>();
         readonly Note[] heldNotes=new Note[6];
         readonly HashSet<Note> consumed=new HashSet<Note>();
-        public void RecordKeys(double t,int next,bool baseline){
+        public void RecordKeys(double t,int next,bool baseline,bool judgeChips=false){
             if(!(t>=-86400 && t<=86400) || next<0 || next>63 || Keys.Count>0 && t<Keys[Keys.Count-1].Time)
                 throw new FormatException("按键记录时间或状态无效。");
             int old=Keys.Count==0?0:Keys[Keys.Count-1].Mask;
@@ -116,17 +118,21 @@ namespace VoltexScope {
                     var target=near.Where(n=>n.Lane==lane && !consumed.Contains(n) && Math.Abs(t-n.Time)<=MatchWindow)
                         .OrderBy(n=>Math.Abs(t-n.Time)).FirstOrDefault();
                     if(target!=null){
-                        consumed.Add(target);a.Label=(target.Chip?"短键 ":"长条头 ")+Ms((t-target.Time)*1000);
+                        consumed.Add(target);a.TargetTime=target.Time;a.Label=(target.Chip?"短键 ":"长条头 ")+Ms((t-target.Time)*1000);
+                        if(judgeChips && target.Chip && t>=0){
+                            target.Hit=t;target.Offset=(t-target.Time)*1000;target.Grade="估算";
+                        }
                         if(!target.Chip)heldNotes[lane]=target;
                     }else if((hold=near.FirstOrDefault(n=>n.Lane==lane && n.Time<=t && t<n.End))!=null){
-                        a.Label="长条中途按下";a.Problem=true;heldNotes[lane]=hold;
+                        a.Label="长条中途按下";a.Marker="中途按下";a.Problem=true;heldNotes[lane]=hold;
                     }else{
                         var other=near.Where(n=>n.Lane!=lane && !consumed.Contains(n) && Math.Abs(t-n.Time)<=MatchWindow)
                             .OrderBy(n=>Math.Abs(t-n.Time)).FirstOrDefault();
+                        a.Marker=other==null?"多按":"疑似错轨";
                         a.Label=other==null?"空按 / 多按":"疑似错轨 · 邻近 "+Lanes[other.Lane];a.Problem=true;
                     }
                 }else if(hold!=null){
-                    double delta=t-hold.End;a.Problem=delta<-.001;
+                    double delta=t-hold.End;a.TargetTime=hold.End;a.Problem=delta<-.001;if(a.Problem)a.Marker="早松";
                     a.Label=(a.Problem?"长条早松 ":"长条松开 ")+Ms(delta*1000);heldNotes[lane]=null;
                 }else a.Label="松开";
                 Actions.Add(a);
@@ -135,6 +141,10 @@ namespace VoltexScope {
         int KeysThrough(double t){
             int lo=0,hi=Keys.Count;while(lo<hi){int m=(lo+hi)/2;if(Keys[m].Time<=t)lo=m+1;else hi=m;}
             return lo;
+        }
+        public bool MissedHead(Note n,double recordedThrough){
+            return Keys.Count>0 && n.Lane<6 && !n.Tick && !n.Segment && n.Time>=Keys[0].Time &&
+                n.Time+MatchWindow<=recordedThrough && !consumed.Contains(n);
         }
         public int MaskAt(double t){
             int index=KeysThrough(t);
@@ -217,16 +227,6 @@ namespace VoltexScope {
             return new Chart(Title,Notes.Select(n=>new Note{Lane=n.Lane,Time=n.Time,End=n.End,X=n.X,EndX=n.EndX,
                 Segment=n.Segment,Tick=n.Tick}).ToList(),false){Estimated=true,Tempo=Tempo,SongId=SongId,Difficulty=Difficulty,HiSpeed=HiSpeed,FixedLane=FixedLane};
         }
-        public Note Match(int lane, double time) {
-            var note = Visible(time - MatchWindow, time + MatchWindow)
-                .Where(n => n.Chip && n.Lane == lane && !n.Hit.HasValue)
-                .OrderBy(n => Math.Abs(n.Time-time)).FirstOrDefault();
-            if (note != null) {
-                note.Hit = time; note.Offset = (time-note.Time)*1000;
-                note.Grade = "估算";
-            }
-            return note;
-        }
         int missCursor;
         public void MarkMisses(double now){
             while(missCursor<Notes.Count && Notes[missCursor].Time+MatchWindow<now){
@@ -251,7 +251,7 @@ namespace VoltexScope {
             int[] order = {0,2,4,1,3,5,2,0,1,5,3,4,1,2,0,3};
             int[] offsets = {-9,13,-27,7,34,-4,2,-17,0,19,-8,5,14,-48,9,25};
             for (int i=0;i<80;i++) {
-                double t = 0.9 + i*0.27; int d=offsets[i%offsets.Length]; bool miss = i%29==18;
+                double t = 0.9 + i*0.27; int d=offsets[i%offsets.Length]; bool miss = i==5 || i%29==18;
                 var n=new Note {Lane=order[i%order.Length],Time=t,End=t,Hit=miss?t+0.14:t+d/1000.0,
                     Offset=miss?(double?)null:d,Grade=miss?"MISS":Math.Abs(d)>1000.0/24?"NEAR":Math.Abs(d)>1000.0/48?"CRIT":"S-CRIT"};
                 notes.Add(n);
@@ -261,6 +261,8 @@ namespace VoltexScope {
             }
             var chart=new Chart("示例谱面",notes,true){Tempo=new TempoMap(new TempoPoint{Bpm=60/.54})};
             var edges=new List<KeyAction>();
+            edges.Add(new KeyAction{Lane=3,Time=1.55,Down=true});
+            edges.Add(new KeyAction{Lane=3,Time=1.61});
             foreach(var n in chart.Notes.Where(n=>n.Lane<6 && (n.Offset.HasValue || n.End>n.Time))){
                 double down=n.Hit??n.Time;
                 edges.Add(new KeyAction{Lane=n.Lane,Time=down,Down=true});

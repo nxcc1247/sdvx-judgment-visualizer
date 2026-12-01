@@ -18,7 +18,7 @@ public static class VoltexWindowTest {
         IntPtr best=IntPtr.Zero;int left=int.MaxValue;
         EnumChildWindows(parent,delegate(IntPtr h,IntPtr arg){
             Rect r;if(!IsWindowVisible(h) || !GetWindowRect(h,out r))return true;
-            if(r.Right-r.Left>=150 && r.Right-r.Left<=470 && r.Bottom-r.Top>=230 && r.Left<left){best=h;left=r.Left;}
+            if(r.Right-r.Left>=300 && r.Right-r.Left<=980 && r.Bottom-r.Top>=230 && r.Left<left){best=h;left=r.Left;}
             return true;
         },IntPtr.Zero);return best;
     }
@@ -119,13 +119,13 @@ try {
     $surface=[VoltexWindowTest]::TrackSurface($studio.MainWindowHandle)
     if($surface -eq [intptr]::Zero){throw 'Missing track surface'}
     $box=[VoltexWindowTest+Rect]::new();$null=[VoltexWindowTest]::GetWindowRect($surface,[ref]$box)
-    $point=[intptr]((([int](($box.Left+$box.Right)/2)) -band 65535) -bor (([int](($box.Top+$box.Bottom)/2) -band 65535) -shl 16))
     function Playhead { [VoltexWindowTest]::SendMessage($range,0x400,[intptr]::Zero,[intptr]::Zero).ToInt32() }
-    function Wheel([int]$delta,[int]$keys=0) {
+    function Wheel([int]$delta,[int]$keys=0,[double]$part=.5) {
+        $point=[intptr]((([int]($box.Left+($box.Right-$box.Left)*$part)) -band 65535) -bor (([int](($box.Top+$box.Bottom)/2) -band 65535) -shl 16))
         if(![VoltexWindowTest]::PostMessage($surface,0x20a,[intptr](($delta -shl 16) -bor $keys),$point)){throw 'Wheel post failed'}
         Start-Sleep -Milliseconds 130
     }
-    $at=Playhead;Wheel 120;$before=Playhead;Wheel -120;$after=Playhead;Wheel 120 4;$fine=Playhead
+    $at=Playhead;Wheel 120;$before=Playhead;Wheel -120 0 .75;$after=Playhead;Wheel 120 4 .75;$fine=Playhead
     if($before -ge $at -or [Math]::Abs($at-$after) -gt 1 -or $fine -ge $after -or $fine -le $before){throw "Wheel seek failed $at/$before/$after/$fine"}
     Press '播放';Start-Sleep -Milliseconds 150;Wheel 120
     if(!(FindControl '播放')){throw 'Wheel did not pause playback'}
@@ -134,6 +134,16 @@ try {
     $null=[VoltexWindowTest]::SendMessage([intptr]$judge.Current.NativeWindowHandle,0x100,[intptr]40,[intptr]1)
     $null=[VoltexWindowTest]::SendMessage([intptr]$judge.Current.NativeWindowHandle,0x101,[intptr]40,[intptr]1)
     if($testProfile -and (Get-Content -LiteralPath (Join-Path $testProfile 'judgment.txt')) -ne 'strict'){throw 'Strict setting did not persist'}
+    if($testProfile){
+        $side=FindControl '右侧'
+        if(!$side){throw 'Missing input track side control'}
+        $sideHandle=[intptr]$side.Current.NativeWindowHandle
+        foreach($choice in @(@('Left',40),@('Hidden',40),@('Left',38),@('Right',38))){
+            $null=[VoltexWindowTest]::SendMessage($sideHandle,0x100,[intptr]($choice[1]),[intptr]1)
+            $null=[VoltexWindowTest]::SendMessage($sideHandle,0x101,[intptr]($choice[1]),[intptr]1)
+            if((Get-Content -LiteralPath (Join-Path $testProfile 'input-side.txt')) -ne $choice[0]){throw 'Side choice did not persist'}
+        }
+    }
     $caption=FindControl 'HI-SPEED 倍率'
     if(!$caption){throw 'Game scroll mode missing'}
     $null=[VoltexWindowTest]::SendMessage([intptr]$caption.Current.NativeWindowHandle,0x100,[intptr]40,[intptr]1)
@@ -177,7 +187,7 @@ try {
             Get-ChildItem -LiteralPath $takes -Filter '*.take' -File | ForEach-Object {Remove-Item -LiteralPath $_.FullName}
             if(!(Get-ChildItem -LiteralPath $takes)){[IO.Directory]::Delete($takes)}
         }
-        foreach($name in @('last-take.csv','speed.txt','judgment.txt')){$f=Join-Path $testProfile $name;if(Test-Path -LiteralPath $f){Remove-Item -LiteralPath $f}}
+        foreach($name in @('last-take.csv','speed.txt','judgment.txt','input-side.txt')){$f=Join-Path $testProfile $name;if(Test-Path -LiteralPath $f){Remove-Item -LiteralPath $f}}
         if(!(Get-ChildItem -LiteralPath $testProfile)){[IO.Directory]::Delete($testProfile)}
     }
 }

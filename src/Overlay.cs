@@ -48,7 +48,7 @@ namespace VoltexScope {
             var screens=Screen.AllScreens;
             var a=screens[Math.Max(0,Math.Min(monitor,screens.Length-1))].WorkingArea;
             int h=Math.Min(a.Height-20,Math.Min(690,Math.Max(400,(int)(a.Height*.53))));
-            int w=Math.Min(a.Width-20,Math.Max(207,(int)(h*.36)));
+            int w=Math.Min(a.Width-20,Math.Max(300,(int)(h*.72)));
             var desired=new Rectangle(corner%2==0?a.Right-w-10:a.Left+10,corner<2?a.Top+10:a.Bottom-h-10,w,h);
             if(Bounds!=desired)Bounds=desired;
         }
