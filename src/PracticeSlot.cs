@@ -12,7 +12,24 @@ using System.Xml;
 namespace VoltexScope {
     internal static class PracticeSlot {
         internal const string Layer="VoltexStudioPractice",Title="!! WORKBENCH PRACTICE";
+        internal const string SelectHint="选曲页按 FX-L → LEVEL 1，选择 "+Title+"（A/B 封面），用手台按 START 确认。";
         const string Marker=".voltex-practice-v1";
+        internal static bool? InMergedIndex(string root){
+            string mods=Path.Combine(root,"data_mods");
+            try{
+                string id=File.ReadAllText(Path.Combine(mods,Layer,Marker)).Trim();
+                using(var file=new FileStream(Path.Combine(mods,"_cache","others","music_db.xml"),FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+                using(var reader=XmlReader.Create(file,new XmlReaderSettings{XmlResolver=null,DtdProcessing=DtdProcessing.Prohibit})){
+                    while(reader.ReadToFollowing("music")){
+                        if(reader.GetAttribute("id")!=id)continue;
+                        using(var sub=reader.ReadSubtree())
+                            return sub.ReadToFollowing("ascii") && sub.ReadElementContentAsString()=="studio_practice";
+                    }
+                    return false;
+                }
+            }catch(IOException){}catch(XmlException){}catch(UnauthorizedAccessException){}
+            return null;
+        }
         static void CheckOwned(string folder,int id){
             string stem=id+"_studio_practice";
             var files=new HashSet<string>(StringComparer.OrdinalIgnoreCase){Marker,"section.txt",@"others\music_db.merged.xml"};
@@ -111,16 +128,16 @@ namespace VoltexScope {
             foreach(string file in Directory.GetFiles(dir))File.Delete(file);
             Directory.Delete(dir);
         }
-        internal static bool Apply(string root,Song song,SongChart selection,Chart chart,int first,int last){
+        internal static bool Apply(string root,Song song,SongChart selection,Chart chart,int first,int last,Action<string> progress=null){
             if(!Library.IsRoot(root) || !File.Exists(Path.Combine(root,"modules","ifs_hook.dll")))
                 throw new IOException("此安装未检测到支持 data_mods 的 LayeredFS。");
             using(var gate=new Mutex(false,@"Local\VoltexStudio.PracticePublish")){
                 bool owner;try{owner=gate.WaitOne(0);}catch(AbandonedMutexException){owner=true;}
                 if(!owner)throw new IOException("当前练习仍在游玩或写入中，请回到选曲页后重试。");
-                try{return Publish(root,song,selection,chart,first,last);}finally{gate.ReleaseMutex();}
+                try{return Publish(root,song,selection,chart,first,last,progress);}finally{gate.ReleaseMutex();}
             }
         }
-        static bool Publish(string root,Song song,SongChart selection,Chart chart,int first,int last){
+        static bool Publish(string root,Song song,SongChart selection,Chart chart,int first,int last,Action<string> progress){
             string mods=Path.Combine(root,"data_mods"),live=Path.Combine(mods,Layer);
             string old=Path.Combine(root,".voltex-practice-previous");
             if(Directory.Exists(old)){
@@ -142,7 +159,9 @@ namespace VoltexScope {
                 Readers.Load(vox);
                 foreach(string suffix in new[]{"2a","3e"})File.Copy(vox,Path.Combine(folder,stem+"_"+suffix+".vox"));
                 string audio=Path.Combine(folder,stem+".2dx");
+                if(progress!=null)progress("正在转换片段音频…");
                 PracticeAudio.Write(selection.Audio,audio,chart.Measures[first-1],chart.Measures[last]-chart.Measures[first-1],slice.Lead,scratch);
+                if(progress!=null)progress("正在写入游戏曲库…");
                 File.Copy(audio,Path.Combine(folder,stem+"_pre.2dx"));Jacket(folder,id);Database(meta,id,template);
                 File.WriteAllText(Path.Combine(staging,"section.txt"),song.Title+" · "+selection+" · "+first+"–"+last);
                 Directory.CreateDirectory(mods);

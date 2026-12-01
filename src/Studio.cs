@@ -14,11 +14,11 @@ namespace VoltexScope {
         readonly Panel trackHost=new Panel{Dock=DockStyle.Fill,Margin=new Padding(0,0,12,0),BackColor=Palette.Bg};
         readonly TableLayoutPanel root=new TableLayoutPanel();
         readonly SongBrowser browser;
-        readonly GamePicture picture;
+        bool gameDesk,showingGame;
         readonly Button pictureButton=new Button();
         readonly SongAudio music=new SongAudio();
         bool musicPlaying;
-        bool publishingPractice,closeAfterPublish;
+        PracticeDialog practiceDialog;
         double previewFrom,previewUntil;
         string songTitle;
         double Duration {get{return Math.Max(chart.EndOfTake,Math.Max(chart.Duration,music.Length));}}
@@ -57,7 +57,23 @@ namespace VoltexScope {
             return true;
         }
         protected override void WndProc(ref Message m){
-            if((uint)m.Msg==GameWorkspace.OpenReview && browser!=null){OpenLatestGame();return;}
+            if(browser!=null && (uint)m.Msg==GameWorkspace.EnterGameView){
+                gameDesk=true;pictureButton.Visible=true;
+                if(m.WParam!=IntPtr.Zero){
+                    if(Screen.FromHandle(Handle).DeviceName!=Screen.FromHandle(m.WParam).DeviceName){
+                        WindowState=FormWindowState.Normal;Location=Screen.FromHandle(m.WParam).WorkingArea.Location;
+                    }
+                    WindowState=FormWindowState.Maximized;
+                    if(practiceDialog==null)ShowGame();
+                }else if(practiceDialog==null && !OpenLatestGame())OpenLibrary();
+                return;
+            }
+            if(browser!=null && (uint)m.Msg==GameWorkspace.LeaveGameView){
+                gameDesk=false;ClosePicture();pictureButton.Visible=false;return;
+            }
+            if(browser!=null && (uint)m.Msg==GameWorkspace.ViewUnavailable){
+                ClosePicture();message=m.WParam==IntPtr.Zero?"等待 SDVX 启动。":"当前为独占全屏。请用窗口模式重新启动 SDVX。";UpdateView();return;
+            }
             base.WndProc(ref m);
         }
         [STAThread] static void Main(string[] args){
@@ -66,7 +82,6 @@ namespace VoltexScope {
             Application.Run(new Studio(args.Length==1?args[0]:null));
         }
         public Studio(string file) {
-            picture=new GamePicture(this,trackHost);
             timeline=new ReviewTimeline(PauseAt);
             Text="SDVX 判定工作台";BackColor=Palette.Bg;ForeColor=Palette.Text;
             Font=new Font("Microsoft YaHei UI",9); AutoScaleMode=AutoScaleMode.Dpi;
@@ -135,13 +150,8 @@ namespace VoltexScope {
             sideRow.Controls.Add(inputSide,1,0);Add(controls,sideRow,33);
             Add(controls,Caption("游戏"),28);
             Add(controls,autoStatus,24);Add(controls,shortcut,22);
-            Add(controls,Btn("游戏同屏",delegate{ArrangeDesk();}),32);
-            StyleButton(pictureButton,"查看游戏原画",delegate{
-                if(picture.Active){ClosePicture();return;}
-                if(picture.Open()){highway.Visible=false;pictureButton.Text="返回谱面画面";}
-                else message="请先以无边框窗口启动 SDVX，并恢复游戏窗口。";
-                UpdateView();
-            });Add(controls,pictureButton,32);
+            StyleButton(pictureButton,"游戏画面",delegate{if(showingGame)ClosePicture();else ShowGame();UpdateView();});
+            Add(controls,pictureButton,32);pictureButton.Visible=false;
             Add(controls,Caption("打击判定"),28);LabelStyle(recent,10,Palette.Text);Add(controls,recent,66);
             Add(controls,reviewLegend,23);
             Add(controls,Caption("本机回放"),28);
@@ -164,19 +174,25 @@ namespace VoltexScope {
             seek.ValueChanged+=delegate{if(!adjusting)Seek(Earliest+(Duration-Earliest)*seek.Value/10000.0);};
             transport.Controls.Add(play,0,0);transport.Controls.Add(seek,1,0);root.Controls.Add(timeline,0,2);root.Controls.Add(transport,0,3);
             LabelStyle(detail,9,Palette.Muted);root.Controls.Add(detail,0,4);
-            browser=new SongBrowser(PickSong,CloseLibrary,OpenFile,ArrangeDesk){Visible=false};Controls.Add(browser);
+            browser=new SongBrowser(PickSong,delegate{CloseLibrary();if(gameDesk)ShowGame();},OpenFile){Visible=false};Controls.Add(browser);
             Application.AddMessageFilter(this);FormClosed+=delegate{Application.RemoveMessageFilter(this);};
             FormClosing+=delegate(object sender,FormClosingEventArgs e){
-                if(publishingPractice && e.CloseReason==CloseReason.UserClosing){e.Cancel=true;closeAfterPublish=true;return;}
-                timer.Stop();picture.Dispose();StopMusic();music.Dispose();CloseHud();
+                if(practiceDialog!=null && practiceDialog.Writing && e.CloseReason==CloseReason.UserClosing){e.Cancel=true;return;}
+                timer.Stop();ClosePicture();StopMusic();music.Dispose();CloseHud();
             };
-            Shown+=delegate{SetChart(chart,mode,false);if(file!=null && file!="--game-view" && file!="--standalone")LoadPath(file);else if(!OpenLatestGame())OpenLibrary();
-                if(file==null)GameWorkspace.Pair(Handle);
+            Shown+=delegate{if(!gameDesk && file!="--game-view"){
+                SetChart(chart,mode,false);if(file!=null && file!="--standalone")LoadPath(file);else if(!OpenLatestGame())OpenLibrary();}
                 try{LocalTakes.MigrateLast();}catch(Exception e){message="旧回放迁移失败 · "+e.Message;}};
+            Activated+=delegate{if(showingGame)GameWorkspace.SetViewport(Handle,trackHost.Handle);};
+            trackHost.SizeChanged+=delegate{if(showingGame)GameWorkspace.SetViewport(Handle,trackHost.Handle);};
             timer.Interval=16;timer.Tick+=delegate{UpdateView();};timer.Start();
         }
-        void ArrangeDesk(){
-            if(!GameWorkspace.Pair(Handle))MessageBox.Show(this,"请先运行 Enable-GameRecorder.ps1 启用本机同屏后台。","游戏同屏");
+        void ShowGame(){
+            if(!gameDesk)return;
+            if(running)TogglePlay();
+            CloseLibrary();showingGame=true;highway.Visible=false;play.Enabled=seek.Enabled=false;
+            pictureButton.Text="返回谱面画面";UpdateView();
+            GameWorkspace.SetViewport(Handle,trackHost.Handle);
         }
         static TableLayoutPanel Pair(int first){
             var t=new TableLayoutPanel{ColumnCount=2,RowCount=1,Dock=DockStyle.Fill,Margin=Padding.Empty};
@@ -234,7 +250,11 @@ namespace VoltexScope {
                 if(dialog.ShowDialog(this)==DialogResult.OK)LoadPath(dialog.FileName);
             }
         }
-        void ClosePicture(){picture.Close();highway.Visible=true;pictureButton.Text="查看游戏原画";}
+        void ClosePicture(){
+            if(!showingGame)return;
+            showingGame=false;GameWorkspace.SetViewport(Handle,IntPtr.Zero);
+            highway.Visible=true;play.Enabled=seek.Enabled=true;pictureButton.Text="游戏画面";
+        }
         void OpenLibrary(){
             ClosePicture();
 
@@ -257,48 +277,21 @@ namespace VoltexScope {
             }catch(Exception e){MessageBox.Show(this,e.Message,"载入曲目失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
         }
         void OpenPractice(Song song,SongChart selection){
-            int bars=chart.Measures.Length-1;
-            if(bars<1){message="这份谱面缺少小节时间。";return;}
-            using(var box=new Form{Text="游戏内片段练习",ClientSize=new Size(438,215),Font=Font,
-                FormBorderStyle=FormBorderStyle.FixedDialog,StartPosition=FormStartPosition.CenterParent,MaximizeBox=false,MinimizeBox=false}){
-                var table=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(12),ColumnCount=2,RowCount=5};
-                table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));
-                var name=new Label{Text=song.Title+" · "+selection,Dock=DockStyle.Fill};table.Controls.Add(name,0,0);table.SetColumnSpan(name,2);
-                table.Controls.Add(new Label{Text="开始小节",AutoSize=true},0,1);table.Controls.Add(new Label{Text="结束小节（含）",AutoSize=true},1,1);
-                var first=new NumericUpDown{Minimum=1,Maximum=bars,Value=1,Dock=DockStyle.Fill,AccessibleName="开始小节"};
-                var last=new NumericUpDown{Minimum=1,Maximum=bars,Value=Math.Min(8,bars),Dock=DockStyle.Fill,AccessibleName="结束小节"};
-                table.Controls.Add(first,0,2);table.Controls.Add(last,1,2);
-                var times=new Label{Dock=DockStyle.Fill};table.Controls.Add(times,0,3);table.SetColumnSpan(times,2);
-                Action refresh=delegate{times.Text=Chart.Clock(chart.Measures[(int)first.Value-1])+"  —  "+Chart.Clock(chart.Measures[(int)last.Value]);};
-                first.ValueChanged+=delegate{last.Minimum=first.Value;refresh();};last.ValueChanged+=delegate{refresh();};refresh();
-                var preview=new Button{Text="演示此段",Dock=DockStyle.Fill,DialogResult=DialogResult.Retry};
-                var apply=new Button{Text="应用到游戏",Dock=DockStyle.Fill,DialogResult=DialogResult.OK,Enabled=!publishingPractice};
-                table.Controls.Add(preview,0,4);table.Controls.Add(apply,1,4);box.Controls.Add(table);
-                var choice=box.ShowDialog(this);
-                if(choice==DialogResult.Retry){
-                    previewFrom=chart.Measures[(int)first.Value-1];previewUntil=Math.Min(Duration,chart.Measures[(int)last.Value]);
-                    mode="片段演示";running=true;Seek(previewFrom);
-                }else if(choice==DialogResult.OK){
-                    ApplyPractice(song,selection,chart,(int)first.Value,(int)last.Value);
-                }
+            if(chart.Measures.Length<2){message="这份谱面缺少小节时间。";return;}
+            using(var box=new PracticeDialog(browser.LibraryRoot,song,selection,chart,Font)){
+                practiceDialog=box;
+                try{
+                    var result=box.ShowDialog(this);
+                    if(result==DialogResult.Retry){
+                        previewFrom=chart.Measures[box.First-1];previewUntil=Math.Min(Duration,chart.Measures[box.Last]);
+                        mode="片段演示";running=true;Seek(previewFrom);
+                    }else if(result==DialogResult.Yes){
+                        if(gameDesk)ShowGame();
+                        else if(GameWorkspace.FocusGame(browser.LibraryRoot))WindowState=FormWindowState.Minimized;
+                        else message="片段已写入，请点击 SDVX 主窗口。";
+                    }else if(box.Summary!=null)message=box.Summary;
+                }finally{practiceDialog=null;}
             }
-        }
-        async void ApplyPractice(Song song,SongChart selection,Chart selectedChart,int first,int last){
-            if(publishingPractice)return;
-            publishingPractice=true;message="正在准备游戏练习片段…";UpdateView();
-            try{
-                string root=Library.DefaultRoot();
-                bool installed=await System.Threading.Tasks.Task.Run(()=>PracticeSlot.Apply(root,song,selection,selectedChart,first,last));
-                if(IsDisposed)return;
-                message=song.Title+" · "+first+"–"+last+" 小节已应用到 "+PracticeSlot.Title;
-                if(installed){
-                    MessageBox.Show(this,"下次启动 SDVX 后，在选曲页按 FX-L 打开分类，进入 LEVEL 1，选择带 A/B 封面的 "+PracticeSlot.Title+"。以后可在选曲页更新片段。","首次添加游戏练习曲目");
-                }else{
-                    message+=" · 游戏中按 FX-L → LEVEL 1 → A/B 封面";
-                    GameWorkspace.FocusGame();
-                }
-            }catch(Exception e){message="片段未应用 · "+e.Message;if(!IsDisposed)MessageBox.Show(this,e.Message,"片段未应用",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
-            finally{publishingPractice=false;if(!IsDisposed){if(closeAfterPublish)Close();else UpdateView();}}
         }
         void LoadPath(string file,bool privateTake=false){
             try{var c=privateTake?LocalTakes.Open(file):Readers.Load(file);CloseLibrary();SetChart(c,c.AutoTiming=="scene"?"游戏回放 · 场景粗对时":c.AutoTiming=="matched"?"游戏回放 · 打击估算对时":c.Estimated?"估算回放":c.Replay?"判定记录":"谱面预览",false);
@@ -310,6 +303,7 @@ namespace VoltexScope {
             catch(Exception e){MessageBox.Show(this,e.Message,"打开失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
         }
         void SetChart(Chart value,string name,bool autoPlay){
+            ClosePicture();
             previewFrom=previewUntil=0;lastGameTake=null;StopMusic();music.Dispose();musicPlaying=false;songTitle=null;chart=value;stored=false;mode=name;baseTime=value.Replay && name!="演示回放"?value.ReviewStart:Earliest;running=autoPlay;origin=Stopwatch.GetTimestamp();
             if(value.Estimated && value.Keys.Count!=0){
                 if(value.SpeedMode>=0)ConfigureSpeed(value.SpeedMode,value.SpeedValue);
@@ -344,7 +338,7 @@ namespace VoltexScope {
         }
         public bool PreFilterMessage(ref Message m){
             const int MouseWheel=0x020a;
-            if(m.Msg!=MouseWheel || !Enabled || !trackHost.Visible)return false;
+            if(m.Msg!=MouseWheel || showingGame || !Enabled || !trackHost.Visible)return false;
             var target=Control.FromChildHandle(m.HWnd);
             if(target==null || target.FindForm()!=this)return false;
             long xy=m.LParam.ToInt64();
@@ -391,6 +385,12 @@ namespace VoltexScope {
                 shortcut.Text="游戏中呼出 / 收起  "+GameWorkspace.Shortcut();
                 try{autoStatus.Text=File.Exists(GameRecorder.StatusFile)?File.ReadAllText(GameRecorder.StatusFile):"自动录制 · 尚未启用后台";}
                 catch(IOException){}
+            }
+            if(showingGame){
+                timer.Interval=300;source.Text="SDVX · 实时游戏画面";
+                timeline.Visible=false;if(root.RowStyles[2].Height!=0)root.RowStyles[2].Height=0;
+                recent.Text="—";reviewLegend.Text="";detail.Text="点击游戏画面操作 · Esc 打开 spice2x 菜单 · "+GameWorkspace.Shortcut()+" 返回游戏";
+                return;
             }
             ReadMusicClock();
             double now=At(Stopwatch.GetTimestamp());

@@ -13,19 +13,14 @@ using System.Web.Script.Serialization;
 namespace VoltexScope {
     internal static class Verify {
         static void Check(bool pass,string message){if(!pass)throw new Exception(message);}
-        static void CheckScreenPair(){
+        static void CheckGameViewport(){
             var mainSize=new Size(1080,1920);
-            var subSize=new Size(1920,1080);
-            foreach(var area in new[]{new Rectangle(0,0,1080,1872),new Rectangle(-1920,48,1920,1032),new Rectangle(0,0,800,600)})
-            foreach(bool hasSub in new[]{false,true}){
-                Rectangle main,sub,studio;
-                ScreenPair.Split(area,hasSub,mainSize,subSize,out main,out sub,out studio);
-                Check(area.Contains(main) && area.Contains(studio) && !studio.IntersectsWith(main),"game and workbench fit in work area");
-                Check(main.Width>0 && main.Height>0 && Math.Abs(main.Width-main.Height*9.0/16)<=1,"main screen aspect ratio");
-                Check(area.Height>area.Width?studio.Top>=main.Bottom:studio.Left>=main.Right,"workbench side follows monitor orientation");
-                if(hasSub)Check(area.Contains(sub) && sub.Width>0 && sub.Height>0 && Math.Abs(sub.Width-sub.Height*16.0/9)<=1 &&
-                    !main.IntersectsWith(sub) && !studio.IntersectsWith(sub),"sub screen is visible in its own space");
-                else Check(sub.IsEmpty,"single-screen cabinet");
+            foreach(var box in new[]{new Rectangle(40,80,700,1550),new Rectangle(-1610,48,1200,802),new Rectangle(60,60,300,320)})
+            foreach(var subSize in new[]{Size.Empty,new Size(1920,1080)}){
+                Rectangle main,sub;GamePicture.Layout(box,mainSize,subSize,out main,out sub);
+                Check(box.Contains(main) && main.Width>0 && Math.Abs(main.Width-main.Height*9.0/16)<=1,"main fits inside workbench viewport");
+                if(subSize.IsEmpty)Check(sub.IsEmpty,"no sub window");
+                else Check(box.Contains(sub) && sub.Width>0 && !main.IntersectsWith(sub) && Math.Abs(sub.Width-sub.Height*16.0/9)<=1,"interactive sub screen fits without covering main");
             }
         }
         [STAThread] static void Main(string[] args){
@@ -109,7 +104,7 @@ namespace VoltexScope {
             }
             string dir=args[0],p=Path.Combine(dir,"tempo.vox");
             CheckControllerMapping(dir);
-            CheckScreenPair();
+            CheckGameViewport();
             CheckDeck();
             CheckComparison();
             CheckLaserFeedback();
@@ -230,8 +225,47 @@ namespace VoltexScope {
                 Check(expected.Length==actual.Length && expected.Zip(actual,(l,r)=>l.Lane==r.Lane && Math.Abs(l.Time-from+crop.Lead-r.Time)<.001).All(v=>v),"practice chip timing and lanes");
                 string archive=Directory.GetFiles(dest,"*.2dx",SearchOption.AllDirectories).First(p=>!p.EndsWith("_pre.2dx"));
                 using(var player=new SongAudio()){player.Open(archive);Check(Math.Abs(player.Length-(until-from+crop.Lead+.4))<.15,"practice audio sync/length "+player.Length);}
+                string cache=Path.Combine(root,"data_mods","_cache","others","music_db.xml");
+                Directory.CreateDirectory(Path.GetDirectoryName(cache));
+                File.WriteAllText(cache,"<mdb/>");
+                Check(PracticeSlot.InMergedIndex(root)==false,"existing slot absent from game's merged index");
+                File.Copy(Path.Combine(dest,"others","music_db.merged.xml"),cache,true);
+                Check(PracticeSlot.InMergedIndex(root)==true,"existing slot registered in game's merged index");
+                File.Delete(cache);Check(!PracticeSlot.InMergedIndex(root).HasValue,"unknown cache is not a confirmed registration");
+                if(ext==".2dx")CheckPracticeFeedback(root,song,item,chart);
                 Console.WriteLine("PASS "+ext+" -> native 2DX, chart slice, and reusable practice song");
             }
+        }
+        static IEnumerable<System.Windows.Forms.Control> Descendants(System.Windows.Forms.Control c){
+            foreach(System.Windows.Forms.Control child in c.Controls){yield return child;foreach(var nested in Descendants(child))yield return nested;}
+        }
+        static void CheckPracticeFeedback(string root,Song song,SongChart item,Chart chart){
+            string module=Path.Combine(root,"modules","ifs_hook.dll");
+            File.Delete(module); // Only the placeholder in the temporary test installation.
+            Exception failure=null;
+            using(var box=new PracticeDialog(root,song,item,chart,SystemFonts.MessageBoxFont)){
+                box.Opacity=0;box.ShowInTaskbar=false;box.StartPosition=System.Windows.Forms.FormStartPosition.Manual;
+                box.Location=new Point(-10000,-10000);
+                box.Shown+=async delegate{
+                    try{
+                        var apply=Descendants(box).OfType<System.Windows.Forms.Button>().Single(c=>c.Text=="应用到游戏");
+                        foreach(bool retry in new[]{false,true}){
+                            if(retry)File.WriteAllText(module,"fixture");
+                            apply.PerformClick();
+                            Check(!apply.Enabled && box.Writing,"apply gives immediate feedback");
+                            var watch=Stopwatch.StartNew();
+                            while(box.Writing && watch.ElapsedMilliseconds<20000)await System.Threading.Tasks.Task.Delay(20);
+                            Check(!box.Writing && box.Visible && apply.Enabled,"result remains in open practice dialog");
+                            if(!retry)Check(apply.Text=="重试写入" && box.Summary.Contains("LayeredFS"),"failure reason and retry");
+                        }
+                        Check(apply.Text=="切到游戏" && box.Summary.Contains("1–8") && Descendants(box).Any(c=>c.Text.Contains("LEVEL 1")),"successful apply retains range and game steps");
+                        Descendants(box).OfType<System.Windows.Forms.NumericUpDown>().Single(n=>n.AccessibleName=="结束小节").Value=7;
+                        Check(apply.Text=="应用到游戏" && box.Summary==null,"changed range can be applied again");
+                    }catch(Exception e){failure=e;}finally{box.Close();}
+                };
+                box.ShowDialog();
+            }
+            if(failure!=null)throw failure;
         }
         static void CheckAutoAlignment(){
             long hz=Stopwatch.Frequency,start=Stopwatch.GetTimestamp();
