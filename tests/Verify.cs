@@ -494,24 +494,25 @@ namespace VoltexScope {
             var frame=new Frame{FixedLane=480,Notes=new List<Note>{
                 new Note{Lane=0,Time=1,End=1},
                 new Note{Lane=6,Time=1,End=1,X=.55f,EndX=.95f,Segment=true}}};
-            using(var image=new Bitmap(400,280))
+            using(var image=new Bitmap(480,930))
             using(var g=Graphics.FromImage(image)){
                 foreach(bool review in new[]{false,true}){
                     frame.Review=review;
-                    for(int i=0;i<(review?5:4);i++){
-                        frame.Time=.1+i*.25;
+                    // Track each 60 Hz frame, including the continuation below the line.
+                    for(int i=1;i<=(review?61:59);i++){
+                        frame.Time=i/60.0;
                         g.Clear(Color.Black);
-                        PreviewHighway.Draw(g,frame,SystemFonts.DefaultFont,frame.Time,200,200,20,220,review?260:220);
-                        // Eight scroll units per second over 200 pixels. Every quarter
-                        // second advances the chip and the slam by exactly 50 pixels.
-                        int y=40+i*50;
-                        float width=200*(.28f+.72f*(y-20)/200f);
-                        var chip=image.GetPixel((int)(200-.375f*width),y);
-                        Check(chip.R>200 && chip.G>200 && chip.B>200,"chip scrolls at straight-track speed in preview and replay");
-                        bool laser=Enumerable.Range((int)(200+.1f*width),(int)(.3f*width)).Any(x=>{
-                            var color=image.GetPixel(x,y);return color.B>120 && color.B>color.R+35;
-                        });
-                        Check(laser,"laser and chip advance together across the judgment line");
+                        PreviewHighway.Draw(g,frame,SystemFonts.DefaultFont,frame.Time,240,300,60,800,review?925:800);
+                        // In a pinhole view, inverse distance to the vanishing point
+                        // is linear in chart time. Use that independent image-space invariant.
+                        double horizon=60-740*.14/.86;
+                        double y=horizon+1/((1-frame.Time)/(60-horizon)+frame.Time/(800-horizon));
+                        float width=(float)(300*(y-horizon)/(800-horizon));
+                        int px=(int)(240-.375f*width),py=(int)Math.Round(y);
+                        var chip=image.GetPixel(px,py);
+                        Check(chip.R>150 && chip.G>150 && chip.B>150,"chip advances uniformly on the chart plane");
+                        var laser=image.GetPixel((int)(240+.25f*width),i==60?py-3:py);
+                        Check(laser.B>105 && laser.B>laser.R+25,"slam arrives at the same projected row as the chip");
                     }
                 }
             }
@@ -520,24 +521,45 @@ namespace VoltexScope {
             foreach(int lane in new[]{6,7}){
                 Func<double,double,float,float,Note> segment=(a,b,x,endX)=>new Note{
                     Lane=lane,Time=a,End=b,X=x,EndX=endX,Segment=true};
-                var f=new Frame{Notes=new List<Note>{
+                var f=new Frame{FixedLane=20*8*60/210.0,Notes=new List<Note>{
                     segment(1,4,.2f,.2f),segment(4,7,.2f,.5f),segment(7,7,.5f,.8f),
                     segment(9,10,.8f,.8f)}};
                 using(var image=new Bitmap(240,220))
                 using(var g=Graphics.FromImage(image)){
                     g.Clear(Color.Black);
-                    PreviewHighway.DrawLasers(g,f,200,0,10,5,(x,t)=>new PointF(20+200*x,210-(float)t*20),0,220);
+                    PreviewHighway.DrawLasers(g,f,120,200,0,10,0,new TrackProjection(0,210,220,false),0,220);
                     Func<int,int,bool> ink=(x,y)=>{
                         var color=image.GetPixel(x,y);
                         return lane==6?color.B>90 && color.B>color.R+30:color.R>90 && color.R>color.G+30;
                     };
-                    // Sample perpendicular to the centerline, away from the direction chevrons.
+                    // Sample perpendicular to each uninterrupted straight section.
                     Func<int,int,double,double,int> widthAt=(x,y,nx,ny)=>Enumerable.Range(-16,33).Count(d=>
                         ink(x+(int)Math.Round(d*nx),y+(int)Math.Round(d*ny)));
                     var diagonal=Math.Sqrt(.5);
                     foreach(var pixels in new[]{widthAt(60,160,1,0),widthAt(90,100,diagonal,diagonal),widthAt(150,70,0,1)})
-                        Check(Math.Abs(pixels-16)<=2,"vertical, diagonal and instant slam share one on-screen thickness");
+                        Check(Math.Abs(pixels-13)<=2,"vertical, diagonal and instant slam share one lane-relative thickness");
                     Check(ink(120,70) && !ink(180,50) && ink(180,20),"continuous laser corner and separate next phrase");
+                }
+                var camera=new TrackProjection(20,400,470,true);
+                var straight=new Frame{FixedLane=480,Notes=new List<Note>{segment(0,2,.5f,.5f)}};
+                using(var image=new Bitmap(500,480))
+                using(var g=Graphics.FromImage(image)){
+                    PreviewHighway.DrawLasers(g,straight,250,400,.95,2,8,camera,20,470);
+                    foreach(int y in new[]{24,75,220,390,448}){
+                        int pixels=Enumerable.Range(210,80).Count(x=>image.GetPixel(x,y).A>125);
+                        float trackWidth=400*(.14f+.86f*(y-20)/380f);
+                        Check(Math.Abs(pixels-trackWidth*.065f)<=2,"laser keeps its fraction of the lane from far end to foot");
+                    }
+                    float begin=lane==6?.2f:.8f,end=1-begin;
+                    var slam=new Frame{FixedLane=480,Notes=new List<Note>{segment(1,1,begin,end)}};
+                    g.Clear(Color.Transparent);
+                    PreviewHighway.DrawLasers(g,slam,250,400,.95,2,8,camera,20,470);
+                    int exitX=(int)(250+(end-.5f)*400*camera.ScaleAt(365));
+                    int entryX=(int)(250+(begin-.5f)*400*camera.ScaleAt(450));
+                    Check(image.GetPixel(exitX,365).A>125 && image.GetPixel(entryX,450).A>125 &&
+                          image.GetPixel(250,365).A<50 && image.GetPixel(250,450).A<50 &&
+                          image.GetPixel(250,400).A>125 && image.GetPixel(250,400).A<235,
+                          "isolated slam has a translucent face with distinct entry and exit in both directions");
                 }
             }
         }

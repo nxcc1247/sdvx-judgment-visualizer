@@ -1,23 +1,52 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 
 namespace VoltexScope {
+    // Time advances uniformly along the floor. A single planar projection determines
+    // both its screen row and its width. A linear continuation outside the viewport
+    // lets callers clip old input spans without crossing the camera plane.
+    internal struct TrackProjection {
+        internal const float FarWidth=.14f;
+        readonly float top,height,foot,footWidth,footTravel;
+        readonly bool perspective;
+        internal TrackProjection(float top,float judge,float bottom,bool perspective){
+            this.top=top;height=judge-top;this.perspective=perspective;
+            foot=(bottom-top)/height;footWidth=perspective?FarWidth+(1-FarWidth)*foot:1;
+            footTravel=foot/footWidth;
+        }
+        internal float FootWidth {get{return footWidth;}}
+        internal float FootTravel {get{return footTravel;}}
+        // The slam has a short face along the floor. Projecting its four corners
+        // makes the front edge wider than the back, just like the lane under it.
+        internal float RibbonAspect {get{return perspective?2.5f:1;}}
+        internal float UnitsPerFloorPixel {get{return 8*(perspective?FarWidth:1)/height;}}
+        internal float PlaneY(float travel){return (travel-1)*height/(perspective?FarWidth:1);}
+        internal PointF RibbonPoint(float center,float x,float y){
+            float row=Row(1+y*RibbonAspect*(perspective?FarWidth:1)/height);
+            return new PointF(center+x*ScaleAt(row),row);
+        }
+        internal float ScaleAt(float row){return perspective?FarWidth+(1-FarWidth)*(row-top)/height:1;}
+        internal float Row(float travel){
+            if(!perspective)return top+height*travel;
+            float depth=travel>footTravel?foot+(travel-footTravel)*footWidth*footWidth/FarWidth:
+                FarWidth*travel/(1-(1-FarWidth)*travel);
+            return top+height*depth;
+        }
+    }
     internal static class PreviewHighway {
-        internal const float LaserWidthRatio=.08f;
-        internal static float LaserWidth(float width){return Math.Max(4,width*LaserWidthRatio);}
-        internal static float WidthScale(float depth){return .28f+.72f*depth;}
-        internal static float X(float center,float width,float x,float d){return center+(x-.5f)*width*WidthScale(d);}
+        internal const float LaserWidthRatio=.065f;
         public static void Draw(Graphics g,Rectangle area,Frame frame,Font font){
             float cx=area.Width/2f,top=32,judge=area.Height-42;
             float width=Math.Min(area.Width*.9f,(judge-top)*.97f);
             Draw(g,frame,font,frame.ScreenTime,cx,width,top,judge,judge);
         }
         internal static void Draw(Graphics g,Frame frame,Font font,double now,float cx,float width,float top,float judge,float bottom){
-            double origin=frame.Units(now),from=frame.Review?now-frame.Behind:now,until=now+frame.Ahead;
-            Func<double,float> depth=t=>frame.ScrollDepth(t,origin);
-            Func<float,float,float,PointF> point=(x,d,dy)=>new PointF(X(cx,width,x,d),top+(judge-top)*d+dy);
-            float foot=(bottom-top)/(judge-top);
+            var camera=new TrackProjection(top,judge,bottom,true);
+            double origin=frame.Units(now),from=frame.Review?frame.TimeAt(origin+8*(1-camera.FootTravel)):now,until=frame.TimeAt(origin+8);
+            Func<double,float> row=t=>camera.Row(frame.ScrollDepth(t,origin));
+            Func<float,float,float,PointF> point=(x,y,dy)=>new PointF(cx+(x-.5f)*width*camera.ScaleAt(y),y+dy);
             using(var floor=new LinearGradientBrush(new PointF(0,top),new PointF(0,bottom),Color.FromArgb(16,18,29),Color.FromArgb(32,33,46)))
             using(var grid=new Pen(Color.FromArgb(95,110,120,147)))
             using(var bt=new SolidBrush(Color.FromArgb(250,250,255)))
@@ -30,41 +59,41 @@ namespace VoltexScope {
             using(var pinkEdge=new Pen(Color.FromArgb(255,115,203),2))
             using(var highlight=new Pen(Color.FromArgb(215,255,255,255),1.5f)){
                 g.SmoothingMode=SmoothingMode.AntiAlias;
-                g.FillPolygon(floor,new[]{point(0,0,0),point(1,0,0),point(1,foot,0),point(0,foot,0)});
-                for(int i=0;i<=4;i++)g.DrawLine(i==0?blueEdge:i==4?pinkEdge:grid,point(i/4f,0,0),point(i/4f,foot,0));
+                g.FillPolygon(floor,new[]{point(0,top,0),point(1,top,0),point(1,bottom,0),point(0,bottom,0)});
+                for(int i=0;i<=4;i++)g.DrawLine(i==0?blueEdge:i==4?pinkEdge:grid,point(i/4f,top,0),point(i/4f,bottom,0));
                 if(frame.Tempo!=null){
                     double beat=frame.Tempo.BeatAt(from),endBeat=frame.Tempo.BeatAt(until);
                     double step=Math.Max(1,Math.Ceiling((endBeat-beat)/64));
                     for(double b=Math.Ceiling(beat);b<=endBeat;b+=step){
-                        float d=depth(frame.Tempo.TimeAt(b));g.DrawLine(grid,point(0,d,0),point(1,d,0));
+                        float y=row(frame.Tempo.TimeAt(b));g.DrawLine(grid,point(0,y,0),point(1,y,0));
                     }
                 }
                 // Hold bodies are the floor layer. Laser ribbons pass above them;
                 // FX and BT heads remain readable on top.
                 for(int layer=frame.Review?1:0;layer<=1;layer++){
                     bool holds=layer==0;
-                    if(!holds)DrawLasers(g,frame,width,from,until,now,(x,t)=>point(x,depth(t),0),top,bottom);
+                    if(!holds)DrawLasers(g,frame,cx,width,from,until,origin,camera,top,bottom);
                     foreach(var n in frame.Objects){
                         if(n.Lane>=6 || n.End<from || n.Time>until || frame.Review && (n.Tick || n.Time<from) || holds && n.End==n.Time)continue;
                         bool wide=n.Lane>=4;
                         float c=wide?(n.Lane-4)*.5f+.25f:(n.Lane+.5f)/4;
-                        float half=wide?.224f:.112f,near=depth(Math.Max(from,n.Time));
+                        float half=wide?.224f:.112f,near=row(Math.Max(from,n.Time));
                         if(holds){
-                            float far=depth(Math.Min(until,n.End));
+                            float far=row(Math.Min(until,n.End));
                             g.FillPolygon(wide?fxHold:btHold,new[]{point(c-half,near,0),point(c+half,near,0),point(c+half,far,0),point(c-half,far,0)});
                             g.DrawLine(highlight,point(c-half,near,0),point(c-half,far,0));
                         }else{
-                            float h=(wide?4:2.8f)*(.4f+.6f*near);
+                            float h=Math.Max(.55f,(wide?4:2.8f)*camera.ScaleAt(near));
                             g.FillPolygon(wide?fx:bt,new[]{point(c-half,near,-h),point(c+half,near,-h),point(c+half,near,h),point(c-half,near,h)});
                             g.DrawLine(highlight,point(c-half,near,-h),point(c+half,near,-h));
                         }
                     }
                 }
-                g.DrawLine(highlight,point(0,1,0),point(1,1,0));
+                g.DrawLine(highlight,point(0,judge,0),point(1,judge,0));
                 if(frame.Review)return;
                 for(int i=0;i<2;i++){
                     var k=i==0?frame.Knobs.Left:frame.Knobs.Right;if(!k.Position.HasValue)continue;
-                    var p=point(k.Position.Value,1,1);
+                    var p=point(k.Position.Value,judge,1);
                     var cursor=new[]{p,new PointF(p.X-9,p.Y+13),new PointF(p.X+9,p.Y+13)};
                     g.FillPolygon(i==0?blue:pink,cursor);g.DrawPolygon(i==0?blueEdge:pinkEdge,cursor);
                 }
@@ -72,48 +101,41 @@ namespace VoltexScope {
             }
         }
 
-        // Project the VOX centerline first. Stroking the joined path in screen space
-        // keeps the perpendicular thickness constant, including across a horizontal slam.
-        internal static void DrawLasers(Graphics g,Frame frame,float width,double from,double until,double now,
-                                        Func<float,double,PointF> project,float top,float bottom){
+        internal static void DrawLasers(Graphics g,Frame frame,float cx,float width,double from,double until,
+                                        double origin,TrackProjection camera,float top,float bottom){
             if(frame.Lasers.Length==0)return;
-            float thickness=LaserWidth(width);
+            // A slam face may still cross the edge after its center has passed it.
+            double padding=width*LaserWidthRatio*2*camera.RibbonAspect*camera.UnitsPerFloorPixel;
+            from=frame.TimeAt(frame.Units(from)-padding);until=frame.TimeAt(frame.Units(until)+padding);
+            Func<float,double,PointF> floor=(x,t)=>new PointF((x-.5f)*width,camera.PlaneY(frame.ScrollDepth(t,origin))/camera.RibbonAspect);
             var state=g.Save();
             try{
                 var clip=g.VisibleClipBounds;
                 g.SetClip(new RectangleF(clip.Left,top,clip.Width,bottom-top),CombineMode.Intersect);
                 g.SmoothingMode=SmoothingMode.AntiAlias;
                 for(int lane=6;lane<=7;lane++){
-                    using(var path=new GraphicsPath())
-                    using(var arrowsLeft=new GraphicsPath())
-                    using(var arrowsRight=new GraphicsPath()){
-                        Note previous=null;
-                        foreach(var n in frame.Lasers){
-                            if(n.Lane!=lane || n.End<from || n.Time>until)continue;
-                            double a=Math.Max(from,n.Time),b=Math.Min(until,n.End);
-                            if(a==b && n.End>n.Time)continue;
-                            PointF start=project(PositionAt(n,a,n.X),a),end=project(PositionAt(n,b,n.EndX),b);
-                            if(previous==null || previous.End!=n.Time || previous.EndX!=n.X)path.StartFigure();
-                            previous=n;
-                            if(start==end)continue;
-                            if(a<now && now<b){
-                                PointF atJudge=project(PositionAt(n,now,n.X),now);
-                                path.AddLine(start,atJudge);path.AddLine(atJudge,end);
-                            }else path.AddLine(start,end);
-                            // Direction marks belong on a readable lateral span. Dense VOX
-                            // curve samples stay part of the same body at every scroll speed.
-                            if(n.X!=n.EndX && Math.Abs(end.Y-start.Y)<=Math.Abs(end.X-start.X)*.2f)
-                                AddChevrons(n.X>n.EndX?arrowsLeft:arrowsRight,start,end,thickness);
+                    var points=new List<PointF>();
+                    Note last=null;
+                    foreach(var n in frame.Lasers){
+                        if(n.Lane!=lane || n.End<from || n.Time>until)continue;
+                        double a=Math.Max(from,n.Time),b=Math.Min(until,n.End);
+                        if(a==b && n.End>n.Time)continue;
+                        var start=floor(PositionAt(n,a,n.X),a);
+                        var end=floor(PositionAt(n,b,n.EndX),b);
+                        if(start==end)continue;
+                        if(last!=null && (last.End!=n.Time || last.EndX!=n.X)){
+                            PaintRibbon(g,points,last,cx,width,camera);
+                            points.Clear();
                         }
-                        if(path.PointCount==0)continue;
-                        float core=thickness-2*Math.Max(1,thickness*.07f);
-                        using(var edge=new Pen(lane==6?Color.FromArgb(194,105,226,255):Color.FromArgb(194,255,148,214),thickness){LineJoin=LineJoin.Round})
-                        using(var body=new Pen(lane==6?Color.FromArgb(181,0,137,226):Color.FromArgb(181,224,20,142),core){LineJoin=LineJoin.Round}){
-                            g.DrawPath(edge,path);g.DrawPath(body,path);
+                        if(points.Count==0){
+                            // Square lips show entry and exit even on an isolated slam.
+                            if(n.End==n.Time)points.Add(new PointF(start.X,start.Y+width*LaserWidthRatio));
+                            points.Add(start);
                         }
-                        DrawChevrons(g,arrowsLeft,Palette.TurnLeft,thickness);
-                        DrawChevrons(g,arrowsRight,Palette.TurnRight,thickness);
+                        points.Add(end);
+                        last=n;
                     }
+                    if(points.Count>0)PaintRibbon(g,points,last,cx,width,camera);
                 }
             }finally{g.Restore(state);}
         }
@@ -123,22 +145,64 @@ namespace VoltexScope {
             if(time==n.End)return n.EndX;
             return (float)(n.X+(n.EndX-n.X)*(time-n.Time)/(n.End-n.Time));
         }
-        static void AddChevrons(GraphicsPath arrows,PointF start,PointF end,float thickness){
-            float dx=end.X-start.X,dy=end.Y-start.Y,span=Math.Abs(dx);
-            int count=(int)(span/(thickness*1.5f));if(count==0)return;
-            float h=thickness*.23f,step=Math.Sign(dx)*h;
-            for(int i=0;i<count;i++){
-                float f=(i+.5f)/count,x=start.X+f*dx,y=start.Y+f*dy;
-                arrows.StartFigure();arrows.AddLine(x-step*.5f,y-h,x+step*.5f,y);
-                arrows.AddLine(x+step*.5f,y,x-step*.5f,y+h);
+
+        static PointF Normal(PointF a,PointF b){
+            float dx=b.X-a.X,dy=b.Y-a.Y,length=(float)Math.Sqrt(dx*dx+dy*dy);
+            return new PointF(-dy/length,dx/length);
+        }
+        static void PaintRibbon(Graphics g,List<PointF> points,Note last,float cx,float width,TrackProjection camera){
+            float radius=width*LaserWidthRatio*.5f;
+            if(last.Time==last.End){
+                var tail=points[points.Count-1];points.Add(new PointF(tail.X,tail.Y-2*radius));
+            }
+            var offsets=new PointF[points.Count];
+            PointF previous=Normal(points[0],points[1]);
+            int first=0;
+            for(int i=0;i<points.Count;i++){
+                PointF next=i+1<points.Count?Normal(points[i],points[i+1]):previous;
+                float dot=previous.X*next.X+previous.Y*next.Y;
+                // Square miters keep the horizontal slam connected to both legs.
+                // Split a near reversal rather than stretching a corner into a spike.
+                if(dot<-.8f && i>0 && i+1<points.Count){
+                    offsets[i]=new PointF(previous.X*radius,previous.Y*radius);
+                    PaintStrip(g,points,offsets,first,i-first+1,last.Lane,cx,camera);
+                    first=i;previous=next;dot=1;
+                }
+                float factor=radius/(1+dot);
+                offsets[i]=new PointF((previous.X+next.X)*factor,(previous.Y+next.Y)*factor);
+                previous=next;
+            }
+            PaintStrip(g,points,offsets,first,points.Count-first,last.Lane,cx,camera);
+            for(int end=0;end<2;end++){
+                int i=end==0?0:points.Count-1;
+                var p=points[i];var v=offsets[i];
+                var a=camera.RibbonPoint(cx,p.X-v.X,p.Y-v.Y);
+                var b=camera.RibbonPoint(cx,p.X+v.X,p.Y+v.Y);
+                float edge=Math.Max(.65f,width*LaserWidthRatio*.1f*camera.ScaleAt((a.Y+b.Y)/2));
+                using(var cap=new Pen(last.Lane==6?Color.FromArgb(182,173,246,255):Color.FromArgb(182,255,189,230),edge))
+                    g.DrawLine(cap,a,b);
             }
         }
-        static void DrawChevrons(Graphics g,GraphicsPath arrows,Color color,float thickness){
-            if(arrows.PointCount==0)return;
-            using(var outline=new Pen(Palette.Bg,Math.Max(2.5f,thickness*.16f)))
-            using(var ink=new Pen(color,Math.Max(1.2f,thickness*.085f))){
-                g.DrawPath(outline,arrows);g.DrawPath(ink,arrows);
-            }
+        static void PaintStrip(Graphics g,List<PointF> points,PointF[] offsets,int first,int count,int lane,float cx,TrackProjection camera){
+            bool left=lane==6;
+            var outline=new PointF[count*2];
+            Action<float,float,Color> band=(lo,hi,color)=>{
+                for(int j=0;j<count;j++){
+                    var p=points[first+j];var v=offsets[first+j];
+                    outline[j]=camera.RibbonPoint(cx,p.X+lo*v.X,p.Y+lo*v.Y);
+                    outline[2*count-1-j]=camera.RibbonPoint(cx,p.X+hi*v.X,p.Y+hi*v.Y);
+                }
+                using(var brush=new SolidBrush(color))g.FillPolygon(brush,outline,FillMode.Winding);
+            };
+            Color ink=left?Color.FromArgb(0,177,255):Color.FromArgb(255,10,160);
+            Color rim=left?Color.FromArgb(161,246,255):Color.FromArgb(255,179,226);
+            band(-1.36f,1.36f,Color.FromArgb(20,ink));
+            band(-1.16f,1.16f,Color.FromArgb(54,ink));
+            band(-1,1,Color.FromArgb(157,ink));
+            band(-1,-.48f,Color.FromArgb(29,rim));
+            band(.56f,1,Color.FromArgb(32,rim));
+            band(-1,-.83f,Color.FromArgb(209,rim));
+            band(.81f,1,Color.FromArgb(166,rim));
         }
     }
 }

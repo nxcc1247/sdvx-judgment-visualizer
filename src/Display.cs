@@ -47,10 +47,9 @@ namespace VoltexScope {
         }
         public double ScreenTime {get{return Time+(Moving?ClockRate*Math.Min(.16,Math.Max(0,(Stopwatch.GetTimestamp()-Stamp)/(double)Stopwatch.Frequency)):0);}}
         public double Units(double t){return FixedLane>0?t*FixedLane/60:Tempo==null?t*ScrollSpeed*8/2.6:Tempo.BeatAt(t)*HiSpeed;}
-        // Width can change with perspective; along the track, eight scroll units
-        // always cover the full distance from the judgment line (1) to the top (0).
+        // Position on the track plane, before the selected camera projects it.
         public float ScrollDepth(double time,double originUnits){return (float)(1-(Units(time)-originUnits)/8);}
-        double TimeAt(double u){return FixedLane>0?u*60/FixedLane:Tempo==null?u*2.6/(8*ScrollSpeed):Tempo.TimeAt(u/HiSpeed);}
+        internal double TimeAt(double u){return FixedLane>0?u*60/FixedLane:Tempo==null?u*2.6/(8*ScrollSpeed):Tempo.TimeAt(u/HiSpeed);}
         public double Ahead {get{return TimeAt(Units(Time)+8)-Time;}}
         public double Behind {get{return Time-TimeAt(Units(Time)-8*.55/2.6);}}
         public string Source="", Latest="";
@@ -273,12 +272,12 @@ namespace VoltexScope {
             float judge=top+h/(1+.55f/2.6f);
             // Reserve the full footprint below the judgment line and the ribbon at
             // the outside rail. Mirroring the side track keeps B/C centered on the deck.
-            float railScale=slope?PreviewHighway.WidthScale(h/(judge-top)):1;
-            float footprint=railScale+PreviewHighway.LaserWidthRatio;
+            var camera=new TrackProjection(top,judge,bottom,slope);
+            float footprint=camera.FootWidth*(1+PreviewHighway.LaserWidthRatio*1.4f);
             float available=sideVisible?(Width-20-2*gap)/(2+footprint):(Width-20)/footprint;
             float w=(float)Math.Floor(Math.Min(available,Math.Min(290,h*.38f)));
-            float left=(Width-w)/2f,right=left+w;
-            float margin=(float)Math.Ceiling(((railScale-1)*w+PreviewHighway.LaserWidth(w))/2)+2;
+            float left=(float)Math.Round((Width-w)/2f),right=left+w;
+            float margin=(float)Math.Ceiling((footprint-1)*w/2)+2;
             var mainClip=new RectangleF(left-margin,top,w+2*margin,h);
             float inputLeft=f.Side==InputSide.Left?mainClip.Left-gap-w:mainClip.Right+gap;
             bool showInput=sideVisible;
@@ -286,7 +285,7 @@ namespace VoltexScope {
             int mask=f.ReplayChart==null?f.Mask:f.ReplayChart.MaskAt(now);
             var knobs=f.ReplayChart==null?f.Knobs:f.ReplayChart.KnobsAt(now);
             float unit=w/4;
-            Func<double,float> y=t=>top+(judge-top)*f.ScrollDepth(t,units);
+            Func<double,float> y=t=>camera.Row(f.ScrollDepth(t,units));
             using(var muted=new SolidBrush(Palette.Muted))
             using(var white=new SolidBrush(Palette.Text)) using(var mint=new Pen(Palette.Mint,2)){
                 float infoLeft=Math.Max(6,Math.Min(left,(Width-276)/2));
@@ -304,7 +303,7 @@ namespace VoltexScope {
                 if(slope)PreviewHighway.Draw(g,f,small,now,left+w/2,w,top,judge,bottom);
                 else{
                     DrawGrid(g,track,f,now,y);
-                    PreviewHighway.DrawLasers(g,f,w,now-f.Behind,now+f.Ahead,now,(x,t)=>new PointF(left+w*x,y(t)),top,bottom);
+                    PreviewHighway.DrawLasers(g,f,left+w/2,w,f.TimeAt(units+8*(1-camera.FootTravel)),f.TimeAt(units+8),units,camera,top,bottom);
                 }
                 var labels=new List<RectangleF>();
                 foreach(var n in f.Objects){
@@ -319,7 +318,7 @@ namespace VoltexScope {
                     }
                     string grade=f.MissedHeads.Contains(n)?"MISS":n.Hit.HasValue?n.Feedback(f.Strict):"";
                     if(grade!="NEAR" && grade!="MISS")continue;
-                    float x=slope?PreviewHighway.X(left+w/2,w,(head.Left-left)/w,(py-top)/(judge-top)):head.Left;
+                    float x=left+w/2+(head.Left-left-w/2)*camera.ScaleAt(py);
                     Color ink=grade=="MISS"?Palette.Pink:Palette.Amber;
                     float tx=Math.Max(mainClip.Left,Math.Min(mainClip.Right-35,x)),ty=py+2;
                     var box=new RectangleF(tx,ty,35,16);
@@ -331,7 +330,7 @@ namespace VoltexScope {
                     noteAreas.Add(new KeyValuePair<RectangleF,Note>(new RectangleF(x,py-4,Math.Max(34,head.Width),22),n));
                 }
                 if(!slope)g.DrawLine(mint,left,judge,right,judge);
-                DrawLaserMisses(g,track,mainClip,f,y,slope,judge);
+                DrawLaserMisses(g,track,mainClip,f,y,camera);
                 g.Restore(old);
                 if(showInput){
                     track.X=inputLeft;
@@ -359,12 +358,12 @@ namespace VoltexScope {
                 g.DrawString(CompareInputs && w<145?time+"  "+f.Latest:f.Latest,small,white,infoLeft,Height-20);
             }
         }
-        void DrawLaserMisses(Graphics g,RectangleF track,RectangleF bounds,Frame f,Func<double,float> y,bool slope,float judge){
+        void DrawLaserMisses(Graphics g,RectangleF track,RectangleF bounds,Frame f,Func<double,float> y,TrackProjection camera){
             float[] previous={float.PositiveInfinity,float.PositiveInfinity};
             foreach(var m in f.LaserMisses){
                 float py=y(m.Time);if(py<track.Top || py>track.Bottom)continue;
                 int side=m.Lane-6;
-                float x=Math.Max(bounds.Left+5,Math.Min(bounds.Right-5,slope?PreviewHighway.X(track.Left+track.Width/2,track.Width,m.X,(py-track.Top)/(judge-track.Top)):track.Left+track.Width*m.X));
+                float x=Math.Max(bounds.Left+5,Math.Min(bounds.Right-5,track.Left+track.Width/2+(m.X-.5f)*track.Width*camera.ScaleAt(py)));
                 Color color=side==0?Palette.Blue:Palette.Pink;
                 using(var outline=new Pen(Palette.Bg,5))using(var mark=new Pen(color,2)){
                     foreach(var pen in new[]{outline,mark}){
