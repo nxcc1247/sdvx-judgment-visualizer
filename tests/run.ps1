@@ -5,7 +5,7 @@ $testDir=Join-Path ([IO.Path]::GetTempPath()) ('voltex-verify-'+[guid]::NewGuid(
 $null=New-Item -ItemType Directory -Path $testDir
 try {
     $exe=Join-Path $testDir 'Verify.exe'
-    $sources=@('Model','Readers','Spice','Display','Controller','Library','SongAudio','LocalTakes') | ForEach-Object { Join-Path $project "src\$_.cs" }
+    $sources=@('Model','LaserJudgment','Readers','Spice','Display','Controller','Library','SongAudio','LocalTakes') | ForEach-Object { Join-Path $project "src\$_.cs" }
     $vb=Get-ChildItem -LiteralPath (Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\Microsoft.VisualBasic') -Filter Microsoft.VisualBasic.dll -Recurse | Select-Object -First 1 -ExpandProperty FullName
     & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /utf8output /codepage:65001 /optimize+ "/out:$exe" /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.Security.dll "/r:$vb" @sources (Join-Path $PSScriptRoot 'Verify.cs')
     if($LASTEXITCODE){throw 'Test compilation failed.'}

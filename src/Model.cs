@@ -55,7 +55,7 @@ namespace VoltexScope {
     }
     internal sealed class KeyAction {
         public double Time;public int Lane;public bool Down,Problem;public string Label;
-        public double? TargetTime;
+        public double? TargetTime, TimingOffset;
         public string Marker;
         public override string ToString(){return (Time<0?"−":"")+TimeSpan.FromSeconds(Math.Abs(Time)).ToString(@"mm\:ss\.fff")+"   "+Chart.Lanes[Lane]+(Down?" ↓   ":" ↑   ")+Label;}
     }
@@ -67,6 +67,11 @@ namespace VoltexScope {
         public double? Hit, Offset;
         public string Grade = "";
         public bool Chip { get { return Lane < 6 && !Tick && !Segment && End == Time; } }
+        public string Feedback(bool strict){
+            string grade=DisplayGrade(strict);
+            if(grade=="NEAR")return "NEAR";
+            return grade.StartsWith("ERROR")?"MISS":"";
+        }
         public string DisplayGrade(bool strict){
             if(Grade=="估算" && Chip && Offset.HasValue){
                 double delta=Math.Abs(Offset.Value);
@@ -118,9 +123,12 @@ namespace VoltexScope {
                     var target=near.Where(n=>n.Lane==lane && !consumed.Contains(n) && Math.Abs(t-n.Time)<=MatchWindow)
                         .OrderBy(n=>Math.Abs(t-n.Time)).FirstOrDefault();
                     if(target!=null){
-                        consumed.Add(target);a.TargetTime=target.Time;a.Label=(target.Chip?"短键 ":"长条头 ")+Ms((t-target.Time)*1000);
+                        consumed.Add(target);a.TargetTime=target.Time;a.Label=target.Chip?"短键":"长条头";
                         if(judgeChips && target.Chip && t>=0){
                             target.Hit=t;target.Offset=(t-target.Time)*1000;target.Grade="估算";
+                        }
+                        if(target.Chip && target.Feedback(false)!="" && target.Offset.HasValue){
+                            a.TimingOffset=target.Offset;a.Label+=" "+TimingLabel(target.Offset.Value);
                         }
                         if(!target.Chip)heldNotes[lane]=target;
                     }else if((hold=near.FirstOrDefault(n=>n.Lane==lane && n.Time<=t && t<n.End))!=null){
@@ -133,7 +141,7 @@ namespace VoltexScope {
                     }
                 }else if(hold!=null){
                     double delta=t-hold.End;a.TargetTime=hold.End;a.Problem=delta<-.001;if(a.Problem)a.Marker="早松";
-                    a.Label=(a.Problem?"长条早松 ":"长条松开 ")+Ms(delta*1000);heldNotes[lane]=null;
+                    a.Label=a.Problem?"长条早松":"长条松开";heldNotes[lane]=null;
                 }else a.Label="松开";
                 Actions.Add(a);
             }
@@ -191,11 +199,20 @@ namespace VoltexScope {
             }
             KnobTrace.Add(new KnobSample{Time=time,State=state});
         }
-        public Knobs KnobsAt(double time) {
+        internal int KnobsThrough(double time) {
             int lo=0,hi=KnobTrace.Count;
             while(lo<hi){int mid=lo+(hi-lo)/2;if(KnobTrace[mid].Time<=time)lo=mid+1;else hi=mid;}
-            return lo==0?new Knobs():KnobTrace[lo-1].State;
+            return lo;
         }
+        public Knobs KnobsAt(double time) {
+            int i=KnobsThrough(time);return i==0?new Knobs():KnobTrace[i-1].State;
+        }
+        LaserJudgment laserJudgment;
+        public IEnumerable<LaserMiss> LaserMisses(double start,double end,double through){
+            if(laserJudgment==null)laserJudgment=new LaserJudgment(this);
+            return laserJudgment.Misses(start,end,through);
+        }
+        public double KnobRecordingEnd {get{return EndOfTake>0?EndOfTake:KnobTrace.Count==0?0:KnobTrace[KnobTrace.Count-1].Time;}}
         public Chart(string title, List<Note> notes, bool replay) {
             if (notes.Count == 0) throw new FormatException("文件中没有可显示的音符。");
             if(notes.Any(n=>!(n.Time>=0 && n.End>=n.Time && n.End<=86400)
@@ -244,7 +261,10 @@ namespace VoltexScope {
             }
             return knobs;
         }
-        public static string Ms(double value) { return value.ToString("+0;-0;0",CultureInfo.InvariantCulture) + " ms"; }
+        public static string TimingLabel(double ms){
+            if(Math.Abs(ms)<.5)return "0ms";
+            return (ms<0?"早":"晚")+Math.Abs(ms).ToString("0",CultureInfo.InvariantCulture)+"ms";
+        }
         public static string Clock(double sec) { return (sec<0?"−":"")+TimeSpan.FromSeconds(Math.Abs(sec)).ToString(@"mm\:ss\.f"); }
         public static Chart Demo() {
             var notes = new List<Note>();
@@ -276,13 +296,16 @@ namespace VoltexScope {
             chart.EndOfTake=chart.Duration;
             var knobs=new Knobs{Left=new KnobState(.08f,0),Right=new KnobState(.92f,0)};
             chart.RecordKnobs(0,knobs);
+            bool lateTurn=true;
             foreach(var slide in chart.Notes.Where(n=>n.Segment)){
                 for(int step=0;step<=36;step++){
+                    if(lateTurn && step<12)continue;
                     float progress=step/36f;
                     var state=new KnobState(slide.X+(slide.EndX-slide.X)*progress,step==36?0:Math.Sign(slide.EndX-slide.X));
                     if(slide.Lane==6)knobs.Left=state;else knobs.Right=state;
                     chart.RecordKnobs(slide.Time+(slide.End-slide.Time)*progress,knobs);
                 }
+                lateTurn=false;
             }
             return chart;
         }

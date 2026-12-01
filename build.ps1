@@ -4,7 +4,7 @@ $reference = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Refere
 if (!(Test-Path -LiteralPath $reference)) {
     $reference = Get-ChildItem -LiteralPath (Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\Microsoft.VisualBasic') -Filter Microsoft.VisualBasic.dll -Recurse | Select-Object -First 1 -ExpandProperty FullName
 }
-$shared = @('Model.cs','Display.cs') | ForEach-Object { Join-Path $PSScriptRoot "src\$_" }
+$shared = @('Model.cs','LaserJudgment.cs','Display.cs') | ForEach-Object { Join-Path $PSScriptRoot "src\$_" }
 $common = @('/nologo','/optimize+','/platform:x64','/target:winexe','/utf8output','/codepage:65001','/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll')
 $overlay = Join-Path $PSScriptRoot 'VoltexOverlay.exe'
 & $compiler @common "/out:$overlay" @shared (Join-Path $PSScriptRoot 'src\Overlay.cs')

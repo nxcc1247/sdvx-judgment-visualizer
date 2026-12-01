@@ -63,6 +63,7 @@ namespace VoltexScope {
             CheckControllerMapping(dir);
             CheckDeck();
             CheckComparison();
+            CheckLaserFeedback();
             File.WriteAllText(p,"#FORMAT VERSION\n12\n#END\n#BEAT INFO\n001,01,00 4 4\n002,01,00 3 4\n#END\n#BPM INFO\n001,01,00 120 4\n002,01,00 60 4\n#END\n#TRACK3\n001,02,00 0 0\n002,01,00 48 0\n003,01,00 0 0\n#END\n#TRACK1\n001,01,00 0.0 1\n001,02,00 1.0 2\n#END\n");
             var chart=Readers.Load(p);var keys=chart.Notes.Where(n=>n.Lane==0).ToList();
             Check(keys.Count==3 && keys[0].Time==.5 && keys[1].End==3 && keys[2].Time==5,"VOX clock / meter / hold");
@@ -178,7 +179,8 @@ namespace VoltexScope {
             var afterTake=new Note{Lane=1,Time=3,End=3};
             var chart=new Chart("双轨测试",new List<Note>{early,missed,hold,nearbyChip,afterTake},false){
                 EndOfTake=2.8,Tempo=new TempoMap(new TempoPoint{Bpm=120},new TempoPoint{Time=1.45,Bpm=240})};
-            chart.RecordKeys(0,0,true);chart.RecordKeys(1.46,1,false,true);chart.RecordKeys(1.53,0,false,true);
+            const double earlyPress=1.445;
+            chart.RecordKeys(0,0,true);chart.RecordKeys(earlyPress,1,false,true);chart.RecordKeys(1.53,0,false,true);
             chart.RecordKeys(1.71,16,false,true);chart.RecordKeys(1.9,0,false,true);
             chart.RecordKeys(2.15,2,false,true);chart.RecordKeys(2.2,0,false,true);
             var f=new Frame{Time=1.4,Review=true,HiSpeed=2,Tempo=chart.Tempo,Notes=chart.Notes};
@@ -193,7 +195,7 @@ namespace VoltexScope {
                 "extra, missed, early release and single target per physical press");
             var live=new Frame{Time=1.47,Tempo=chart.Tempo,HiSpeed=2,Notes=chart.Notes};
             live.ReadInputTrack(chart,true);
-            Check(live.Presses.Length==1 && live.Presses[0].Start==1.46 && live.Presses[0].End==1.47 &&
+            Check(live.Presses.Length==1 && live.Presses[0].Start==earlyPress && live.Presses[0].End==1.47 &&
                 !live.Presses[0].Release && live.MissedHeads.Count==0,"live trace ends at playhead");
             using(var view=new Highway{Size=new Size(600,640)})
             using(var image=new Bitmap(view.Width,view.Height)){
@@ -210,20 +212,72 @@ namespace VoltexScope {
                 Func<double,int> row=t=>(int)Math.Round(judge-(f.Units(t)-f.Units(f.Time))*(judge-31)/8);
                 int width=rails[1]-rails[0],a=rails[2]+width/8,d=rails[2]+7*width/8;
                 var targetPixel=image.GetPixel(rails[0]+width/8,row(1.5));
-                Check(Math.Abs(row(1.5)-row(1.46))>=5 &&
-                    image.GetPixel(a,row(1.46)).ToArgb()==Palette.Blue.ToArgb() &&
+                Check(Math.Abs(row(1.5)-row(earlyPress))>=5 &&
+                    image.GetPixel(a,row(earlyPress)).ToArgb()==Palette.Blue.ToArgb() &&
                     targetPixel.R>170 && Math.Abs(targetPixel.B-targetPixel.R)<12,
                     "early input and target occupy their respective timestamps across a BPM change");
                 Check(image.GetPixel(d,row(1.5)).ToArgb()==Palette.Panel.ToArgb(),"no invented press opposite a miss");
+                Check(image.GetPixel(rails[0]+width/8,row(1.85)).ToArgb()==Palette.Panel.ToArgb() &&
+                    image.GetPixel(a,row(1.85)).ToArgb()!=Palette.Panel.ToArgb(),"only the input track carries the held body");
+                foreach(var side in new[]{InputSide.Right,InputSide.Left}){
+                    live.Side=side;
+                    view.Current=Frame.Decode(live.Encode());view.DrawToBitmap(image,view.ClientRectangle);
+                    Check(image.GetPixel(300,33).ToArgb()!=Palette.Bg.ToArgb() &&
+                        image.GetPixel(a,33).ToArgb()==Palette.Bg.ToArgb() &&
+                        image.GetPixel(view.Width-1-a,33).ToArgb()==Palette.Bg.ToArgb(),
+                        "live play shows only the centered main track for either saved side");
+                }
+                view.Current=f;
                 foreach(var side in new[]{InputSide.Left,InputSide.Hidden}){
                     f.Side=side;view.DrawToBitmap(image,view.ClientRectangle);
                     Check(Frame.Decode(f.Encode()).Side==side &&
                         image.GetPixel(rails[0]+width/8,row(1.5))==targetPixel &&
-                        image.GetPixel(a,row(1.46)).ToArgb()==Palette.Bg.ToArgb(),"switch side without moving central chart");
+                        image.GetPixel(a,row(earlyPress)).ToArgb()==Palette.Bg.ToArgb(),"switch side without moving central chart");
                     int leftInput=view.Width-rails[3]+width/8;
-                    Check(image.GetPixel(leftInput,row(1.46)).ToArgb()==(side==InputSide.Left?Palette.Blue:Palette.Bg).ToArgb(),
+                    Check(image.GetPixel(leftInput,row(earlyPress)).ToArgb()==(side==InputSide.Left?Palette.Blue:Palette.Bg).ToArgb(),
                         "left input track or hidden");
                 }
+            }
+        }
+        static void CheckLaserFeedback(){
+            Func<int,double,double,float,float,Note> slide=(lane,start,end,x,to)=>new Note{
+                Lane=lane,Time=start,End=end,X=x,EndX=to,Segment=true};
+            var chart=new Chart("旋钮测试",new List<Note>{
+                slide(6,1,1.25,.1f,.3f),slide(6,1.25,1.88,.3f,.8f),slide(6,2,2.4,.7f,.7f),
+                slide(7,1,1,.9f,.2f),slide(7,2.6,2.6,.1f,.8f),slide(6,3.2,3.2,.2f,.9f)
+            },false){Estimated=true,EndOfTake=3};
+            Check(!chart.LaserMisses(0,4,3).Any(),"no raw knob samples is unknown");
+            var knobs=new Knobs{Left=new KnobState(.98f,1),Right=new KnobState(null,0)};
+            chart.RecordKnobs(0,knobs);
+            knobs.Right=new KnobState(null,-1);chart.RecordKnobs(1.05,knobs);
+            knobs.Left=new KnobState(.02f,-1);chart.RecordKnobs(1.43,knobs);
+            knobs.Right=new KnobState(null,0);chart.RecordKnobs(1.5,knobs);
+            var misses=chart.LaserMisses(0,4,chart.KnobRecordingEnd).ToArray();
+            Check(misses.Any(m=>m.Lane==6 && m.Time>1.5 && m.Time<1.88) &&
+                misses.All(m=>m.Lane==6 && m.Time>1.5 && m.Time<1.88 || m.Lane==7 && m.Time==2.6) &&
+                misses.Count(m=>m.Lane==7)==1,"sustained turn, wrapped position, late digital slam, stationary and end-of-take");
+            Check(!chart.LaserMisses(2.5,2.7,2.65).Any(),"live waits for the turn window");
+            knobs.Right=new KnobState();chart.RecordKnobs(2.63,knobs);
+            Check(!chart.LaserMisses(2.5,2.7,3).Any(),"unknown axis inside turn window does not produce a miss");
+            using(var stream=new MemoryStream()){
+                Readers.WriteRecord(chart,stream);stream.Position=0;
+                var loaded=Readers.ReadCsv(stream,"重开",true);
+                Check(loaded.LaserMisses(0,4,3).Select(m=>m.Time).SequenceEqual(chart.LaserMisses(0,4,3).Select(m=>m.Time)),
+                    "laser estimates reproducible from saved raw input");
+            }
+            var game=new Chart("游戏判定",new List<Note>{
+                new Note{Lane=6,Time=.8,End=.8,Tick=true,Hit=.8,Grade="ERROR (MISS)"},
+                new Note{Lane=7,Time=1,End=1,Tick=true,Hit=1,Grade="S-CRITICAL (HOLD/LASER)"}
+            },true);
+            var frame=new Frame{Review=true,Time=.9};frame.ReadInputTrack(game,false);
+            var remote=Frame.Decode(frame.Encode());
+            Check(!remote.HasKeys && remote.LaserMisses.Length==1 && remote.LaserMisses[0].Lane==6 &&
+                remote.LaserMisses[0].Time==.8,"recorded game laser MISS reaches overlay without raw data");
+            foreach(bool strict in new[]{false,true}){
+                foreach(string grade in new[]{"CRITICAL (LATE)","S-CRITICAL","对时","NONE"})
+                    Check(new Note{Grade=grade,Offset=3}.Feedback(strict)=="","quiet successful or unjudged notes");
+                Check(new Note{Grade="估算",Offset=34}.Feedback(strict)=="" && new Note{Grade="估算",Offset=-52}.Feedback(strict)=="NEAR" &&
+                    new Note{Grade="ERROR (LATE)",Offset=160}.Feedback(strict)=="MISS","only NEAR and MISS in both display modes");
             }
         }
         static void CheckControllerMapping(string dir){

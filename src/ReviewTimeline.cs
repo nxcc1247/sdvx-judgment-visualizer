@@ -39,12 +39,14 @@ namespace VoltexScope {
                     float center=(Height+PlotTop-6)/2f,scale=(center-PlotTop)/80f;
                     g.DrawLine(grid,MarginX,center,Width-MarginX,center);
                     foreach(var n in take.Notes){
+                        if(n.Lane>=6 || n.Feedback(false)=="")continue;
                         int x=X(n.Hit??n.Time);
                         if(n.Chip && n.Offset.HasValue){
                             double ms=n.Offset.Value;float y=center+(float)Math.Max(-80,Math.Min(80,ms))*scale;
                             g.FillRectangle(ms<-.5?early:ms>.5?late:exact,x-1,y-1,3,3);
                         }else if(n.Hit.HasValue && (n.Grade.Contains("ERROR") || n.Grade.Contains("MISS")))g.FillRectangle(error,x-1,Height-5,3,4);
                     }
+                    foreach(var m in take.LaserMisses(start,end,take.KnobRecordingEnd))g.FillRectangle(error,X(m.Time)-1,Height-5,3,4);
                     foreach(var a in take.Actions)if(a.Problem)g.FillRectangle(error,X(a.Time)-1,Height-5,3,4);
                 }
             }

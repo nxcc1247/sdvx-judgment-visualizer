@@ -135,7 +135,7 @@ namespace VoltexScope {
             Add(controls,Caption("游玩设置"),28);
             Add(controls,speedCaption,24);Add(controls,speedRow,32);
             var judgeRow=Pair(77);judgeRow.Controls.Add(Hint("判定显示"),0,0);
-            SetCombo(judgment,new[]{"普通判定","严判  S-CRITICAL"});judgment.AccessibleName="判定显示";
+            SetCombo(judgment,new[]{"普通判定","严判"});judgment.AccessibleName="判定显示";
             try{if(File.Exists(JudgeFile) && File.ReadAllText(JudgeFile)=="strict")judgment.SelectedIndex=1;}catch(IOException){}
             judgment.SelectedIndexChanged+=delegate{
                 try{Directory.CreateDirectory(LocalTakes.Root);File.WriteAllText(JudgeFile,judgment.SelectedIndex==1?"strict":"normal");}
@@ -450,8 +450,6 @@ namespace VoltexScope {
                 }
             }catch(Exception e){message="无法读取本机回放 · "+e.Message;}
         }
-        string Description(Note n){return Chart.Lanes[n.Lane]+"   "+n.DisplayGrade(judgment.SelectedIndex==1)+
-            (n.Offset.HasValue?"   "+Highway.TimingLabel(n.Offset.Value):"");}
         void UpdateView(){
             timer.Interval=running || input.Length>0?24:80;
             ReadMusicClock();
@@ -483,32 +481,34 @@ namespace VoltexScope {
                 Knobs=input.Length>0?liveKnobs:chart.KnobsAt(now),Mask=input.Length>0?mask:chart.MaskAt(now),Corner=corner.SelectedIndex,Monitor=monitor.SelectedIndex};
             var visible=chart.Visible(now-Math.Max(1.5,frame.Behind),now+frame.Ahead+.15).Take(4096).ToList();
             if(frame.KnobTargets)frame.Knobs=chart.TargetKnobsAt(now);
-            var hits=visible.Where(n=>n.Hit.HasValue && n.Hit.Value<=now && n.Hit.Value>=now-1.5)
-                .OrderByDescending(n=>n.Hit).Take(3).ToArray();
-            frame.Notes=visible;frame.Latest=hits.Length==0?"":Description(hits[0]);
+            frame.Notes=visible;
             bool review=input.Length==0 && (chart.Replay || chart.Estimated);
             frame.Review=review;var actions=chart.RecentActions(now,128);
             if(running)foreach(var a in actions)if(a.Down && a.Time>=now-.09)frame.TapMask|=1<<a.Lane;
             frame.ReadInputTrack(chart,input.Length>0);
+            var feedback=visible.Where(n=>n.Lane<6 && (frame.MissedHeads.Contains(n) || n.Hit.HasValue && n.Feedback(frame.Strict)!=""))
+                .Select(n=>new {At=n.Hit??n.Time,Target=n.Time,Text=Chart.Lanes[n.Lane]+"   "+
+                    (frame.MissedHeads.Contains(n)?"MISS":n.Feedback(frame.Strict)+(n.Offset.HasValue?"   "+Chart.TimingLabel(n.Offset.Value):""))})
+                .Concat(frame.LaserMisses.Select(m=>new {At=m.Time,Target=m.Time,Text=Chart.Lanes[m.Lane]+"   MISS"})).ToArray();
+            var hits=feedback.Where(h=>h.At<=now && h.At>=now-1.5).OrderByDescending(h=>h.At).Take(3).ToArray();
+            frame.Latest=hits.Length==0?"":hits[0].Text;
             frame.KeyActions=review?frame.InputEdges.Where(a=>a.Problem).Take(4096).ToArray():actions;
-            reviewLegend.Text=!review?"":chart.Keys.Count==0?"此记录仅含谱面判定":"主轨看漏按，副轨看多按 · 蓝早、橙晚，单位 ms";
+            reviewLegend.Text=!review?"":chart.Keys.Count==0?"此记录仅含谱面判定":"主轨看 NEAR / MISS，副轨看实际按键";
             timeline.Visible=review;
             float overviewHeight=review?64:0;
             if(root.RowStyles[2].Height!=overviewHeight)root.RowStyles[2].Height=overviewHeight;
             timeline.SetTake(review?chart:null,Earliest,Duration,now);
-           if(hits.Length==0 && actions.Length>0)frame.Latest=actions[0].ToString();
             highway.Current=frame;
             if(hud!=null && hud.HasExited)CloseHud();
             if(channel!=null)channel.Write(frame);
             if(frame.Stamp-lastUi<Hz*.09 && running)return;lastUi=frame.Stamp;
             speedCaption.Text="HI-SPEED "+hi.ToString("0.00")+"   ·   LANE "+lane.ToString("0");
             source.Text=(songTitle??chart.Title)+"   /   "+mode+"   /   "+Chart.Clock(Duration);
-            detail.Text=message; recent.Text=hits.Length==0?"—":string.Join(Environment.NewLine,hits.Select(Description));
+            detail.Text=message; recent.Text=hits.Length==0?"—":string.Join(Environment.NewLine,hits.Select(h=>h.Text));
             if(review && !running){
-                var nearest=visible.Where(n=>n.Hit.HasValue && n.Chip).OrderBy(n=>Math.Abs(n.Time-now)).Take(3).OrderBy(n=>n.Time).ToArray();
-                if(nearest.Length>0)recent.Text=string.Join(Environment.NewLine,nearest.Select(n=>Chart.Clock(n.Time)+"  "+Description(n)));
+                var nearest=feedback.OrderBy(h=>Math.Abs(h.Target-now)).Take(3).OrderBy(h=>h.Target).ToArray();
+                if(nearest.Length>0)recent.Text=string.Join(Environment.NewLine,nearest.Select(h=>Chart.Clock(h.Target)+"  "+h.Text));
             }
-            if(recent.Text=="—" && actions.Length>0)recent.Text=string.Join(Environment.NewLine,actions.Take(3).Select(a=>a.ToString()));
             network.Text=reader==null?(bindings==null?"手台绑定未就绪":"已读取 spice2x 手台绑定"):reader.Status;
             connect.Text=input=="SpiceAPI"?"断开 spice2x":"连接 spice2x";practice.Text=input=="控制器"?"结束试打":"控制器试打";
             connect.Enabled=input!="控制器";practice.Enabled=input!="SpiceAPI" && !gameCapture;
