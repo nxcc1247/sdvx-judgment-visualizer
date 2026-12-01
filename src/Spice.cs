@@ -114,10 +114,10 @@ namespace VoltexScope {
                 for(int i=0;i<15 && !stopped;i++)Thread.Sleep(100);
             }
         }
-        static string ReadReply(NetworkStream stream,SpiceCipher cipher){
+        static string ReadReply(NetworkStream stream,SpiceCipher cipher,int limit){
             byte[] buffer=new byte[4096];
             using(var body=new MemoryStream()){
-                while(body.Length<65536){
+                while(body.Length<limit){
                     int n=stream.Read(buffer,0,buffer.Length);
                     if(n==0)throw new EndOfStreamException();
                     if(cipher!=null)cipher.Transform(buffer,n);
@@ -133,7 +133,7 @@ namespace VoltexScope {
             string request=json.Serialize(new{id=id,module=module,function=function,@params=args})+"\0";
             byte[] bytes=Encoding.UTF8.GetBytes(request);if(cipher!=null)cipher.Transform(bytes,bytes.Length);
             stream.Write(bytes,0,bytes.Length);
-            var root=json.Deserialize<Dictionary<string,object>>(ReadReply(stream,cipher));
+            var root=json.Deserialize<Dictionary<string,object>>(ReadReply(stream,cipher,module=="capture"?json.MaxJsonLength:65536));
             if(root==null || Convert.ToInt32(root["id"])!=id)throw new FormatException("SpiceAPI 回包编号不符。");
             return ((IList)root["errors"]).Count==0?(IList)root["data"]:null;
         }

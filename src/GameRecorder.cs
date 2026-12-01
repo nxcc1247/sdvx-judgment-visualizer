@@ -6,6 +6,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace VoltexScope {
     internal sealed class GameRecorder : IDisposable {
@@ -77,6 +78,7 @@ namespace VoltexScope {
             var tail=new SceneLog(Path.Combine(root,"log.txt"),(DateTime.Now-game.StartTime).TotalSeconds>8);
             Opened latest=new Opened();AutoTake take=null;
             long end=0,finishAt=0;
+            Task<double?> speedProbe=null;string probedPath=null;double? observedSpeed=null;
             IInputReader reader=null;
             Mutex practiceGate=null;
             Action guard=delegate{
@@ -93,6 +95,9 @@ namespace VoltexScope {
                 try{
                     if(done.Path==null)throw new IOException("本局未观察到游戏打开的独立 VOX 谱面。");
                     var chart=done.Build(Readers.Load(done.Path),end==0?Stopwatch.GetTimestamp():end);
+                    var last=observedSpeed.HasValue?null:GameSpeed.Last(root);
+                    var lane=observedSpeed??last??GameSpeed.Read(root);
+                    if(lane.HasValue){chart.SpeedMode=3;chart.SpeedValue=lane.Value;chart.SpeedOrigin=observedSpeed.HasValue?"hud":last.HasValue?"previous":"profile";}
                     string label=Library.Identify(root,done.Path,chart);
                     if(practiceGate!=null && done.Path.IndexOf("\\"+PracticeSlot.Layer+"\\",StringComparison.OrdinalIgnoreCase)>=0){
                         string dir=Path.GetDirectoryName(done.Path);
@@ -125,6 +130,7 @@ namespace VoltexScope {
                     if(take!=null && end==0 && Math.Abs(stamp-take.Start)<Stopwatch.Frequency)return;
                     if(take!=null){if(end==0)end=stamp;finish();}
                     take=new AutoTake(stamp);
+                    probedPath=null;speedProbe=null;observedSpeed=null;
                     if(latest.Path!=null && Math.Abs(stamp-latest.Stamp)<25*Stopwatch.Frequency)take.Path=latest.Path;
                     guard();
                     latest=new Opened();
@@ -136,6 +142,16 @@ namespace VoltexScope {
                 try{
                     do{
                         readFiles();tail.Read(scene);drain();
+                        if(fixtureRoot==null && take!=null && take.Path!=null){
+                            if(probedPath!=take.Path && end==0 && Stopwatch.GetTimestamp()-take.Start>10*Stopwatch.Frequency){
+                                string path=take.Path;probedPath=path;observedSpeed=null;
+                                speedProbe=Task.Run(()=>GameSpeed.Probe(game,path));
+                            }
+                            if(speedProbe!=null && speedProbe.IsCompleted && probedPath==take.Path){
+                                observedSpeed=speedProbe.Result;speedProbe=null;
+                                if(observedSpeed.HasValue)GameSpeed.Remember(root,observedSpeed.Value);
+                            }
+                        }
                         if(finishAt!=0 && Stopwatch.GetTimestamp()>=finishAt)finish();
                         if(game.HasExited)break;
                     }while(!stop.WaitOne(take==null?350:120));

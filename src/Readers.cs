@@ -25,7 +25,7 @@ namespace VoltexScope {
         internal static Chart ReadCsv(Stream stream,string title,bool privateRecord) {
             var notes = new List<Note>();
             var knobs = new List<KnobSample>();
-            var raw=new List<KeyPoint>();var tempos=new List<TempoPoint>();
+            var raw=new List<KeyPoint>();var tempos=new List<TempoPoint>();var scroll=new List<TempoPoint>();double reference=0;string speedOrigin="";
             int songId=0,speedMode=-1;string difficulty="",autoTiming="",practiceSound="";double hi=3,fixedLane=0,endOfTake=0,speedValue=3;
             Dictionary<string,int> cols=null;
             bool local=false, readingKnobs=false,gameGrades=false;
@@ -59,10 +59,13 @@ namespace VoltexScope {
                         }
                         if(row[0]=="SpeedSetting" && row.Length==3){
                             speedMode=Int(row[1]);speedValue=Number(row[2]);
-                            if(speedMode<0 || speedMode>2 || speedValue<=0 || speedValue>3000)throw new FormatException("流速模式无效。");
+                            if(speedMode<0 || speedMode>3 || speedValue<=0 || speedValue>3000 || speedMode==3 && (speedValue<1 || speedValue>10))throw new FormatException("流速模式无效。");
                             continue;
                         }
                         if(row[0]=="Tempo" && row.Length==3){tempos.Add(new TempoPoint{Time=Number(row[1]),Bpm=Number(row[2])});continue;}
+                        if(privateRecord && row[0]=="SpeedOrigin" && row.Length==2 && (row[1]=="hud" || row[1]=="previous" || row[1]=="profile")){speedOrigin=row[1];continue;}
+                        if(privateRecord && row[0]=="ScrollRate" && row.Length==3){scroll.Add(new TempoPoint{Time=Number(row[1]),Bpm=Number(row[2])});continue;}
+                        if(privateRecord && row[0]=="ReferenceBpm" && row.Length==2){reference=Number(row[1]);if(reference<=0 || reference>10000)throw new FormatException("基准 BPM 无效。");continue;}
                         if(row[0]=="Keys" && row.Length==4){raw.Add(new KeyPoint{Time=Number(row[1]),Mask=Int(row[2]),Baseline=Int(row[3])==1});continue;}
                         if(!row.Contains("TargetTimeSec") || !row.Contains("OffsetMs")) continue;
                         cols=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
@@ -104,6 +107,8 @@ namespace VoltexScope {
             var chart=new Chart(title,notes,true){Estimated=local && !gameGrades,AutoTiming=autoTiming,PracticeSound=practiceSound,
                 SongId=songId,Difficulty=difficulty,HiSpeed=hi,FixedLane=fixedLane,EndOfTake=endOfTake,SpeedMode=speedMode,SpeedValue=speedValue};
             if(tempos.Count>0)chart.Tempo=new TempoMap(tempos.ToArray());
+            if(scroll.Count>0)chart.Scroll=new TempoMap(true,scroll.ToArray());
+            chart.ReferenceBpm=reference;chart.SpeedOrigin=speedOrigin;
             foreach(var k in raw)chart.RecordKeys(k.Time,k.Mask,k.Baseline);
             foreach(var k in knobs)chart.RecordKnobs(k.Time,k.State);
             if(chart.Estimated && raw.Count>0 && endOfTake>0)chart.MarkMisses(endOfTake);
@@ -124,7 +129,10 @@ namespace VoltexScope {
                 w.WriteLine(string.Join(",",new[]{"ScopeTake","2",chart.SongId.ToString(Inv),chart.Difficulty,
                     chart.HiSpeed.ToString("R",Inv),chart.FixedLane.ToString("R",Inv),chart.EndOfTake.ToString("R",Inv)}));
                 if(chart.SpeedMode>=0)w.WriteLine("SpeedSetting,"+chart.SpeedMode.ToString(Inv)+","+chart.SpeedValue.ToString("R",Inv));
+                if(chart.SpeedOrigin!="")w.WriteLine("SpeedOrigin,"+chart.SpeedOrigin);
                 if(chart.Tempo!=null)foreach(var p in chart.Tempo.Points)w.WriteLine("Tempo,"+p.Time.ToString("R",Inv)+","+p.Bpm.ToString("R",Inv));
+                if(chart.ReferenceBpm>0)w.WriteLine("ReferenceBpm,"+chart.ReferenceBpm.ToString("R",Inv));
+                if(chart.Scroll!=null)foreach(var p in chart.Scroll.Points)w.WriteLine("ScrollRate,"+p.Time.ToString("R",Inv)+","+p.Bpm.ToString("R",Inv));
                 foreach(var k in chart.Keys)w.WriteLine("Keys,"+k.Time.ToString("R",Inv)+","+k.Mask.ToString(Inv)+","+(k.Baseline?"1":"0"));
                 w.WriteLine("ScopeEstimate,TargetTimeSec,EndSec,JudgeTimeSec,Lane,NoteType,GradeName,OffsetMs,X,EndX");
                 foreach(var n in chart.Notes)
@@ -146,6 +154,7 @@ namespace VoltexScope {
         sealed class Tempo { public double Tick, Bpm, Seconds; }
         static Chart ReadVox(string path) {
             var rows=new List<Row>(); string section=""; int maxMeasure=1, format=0, resolution=48;
+            bool constantScroll=false;double referenceBpm=0;var speedChanges=new List<Row>();
             foreach(var raw in File.ReadLines(path)) {
                 var line=raw.Split(new[]{"//"},2,StringSplitOptions.None)[0].Trim();
                 if(line.Length==0) continue;
@@ -170,15 +179,23 @@ namespace VoltexScope {
                     resolution=Int(line);if(resolution<1 || resolution>100000)throw new FormatException("节拍精度无效。");
                     continue;
                 }
-                if(section!="#BEAT INFO" && section!="#BPM INFO" &&
+                if(section=="#BPM OPTION"){
+                    var option=line.Split((char[])null,StringSplitOptions.RemoveEmptyEntries);
+                    if(option.Length==2 && option[0]=="ConstantScroll")constantScroll=option[1]=="1";
+                    if(option.Length==2 && option[0]=="RepresentativeBpm"){referenceBpm=Number(option[1]);if(referenceBpm<=0 || referenceBpm>10000)throw new FormatException("基准 BPM 无效。");}
+                    continue;
+                }
+                bool control=section=="#SPCONTROLER" || section=="#LOCKED_SPCONTROLER";
+                if(!control && section!="#BEAT INFO" && section!="#BPM INFO" &&
                     !(section.Length==7 && section.StartsWith("#TRACK") && section[6]>='1' && section[6]<='8')) continue;
                 var fields=line.Split((char[])null,StringSplitOptions.RemoveEmptyEntries);
+                if(control && (fields.Length<5 || fields[1]!="ManualSpeed" || fields[2]!="0" || fields[3]!="0"))continue;
                 var ts=fields[0].Split(',');
                 if(ts.Length!=3 || fields.Length<2) throw new FormatException("VOX 行格式错误 " + line);
                 var row=new Row {Section=section,Fields=fields,M=Int(ts[0]),Beat=Int(ts[1]),Sub=Int(ts[2])};
                 if(row.M<1 || row.M>10000 || row.Beat<1 || row.Beat>192 || row.Sub<0 || row.Sub>100000)
                     throw new FormatException("VOX 节拍位置无效。");
-                rows.Add(row); maxMeasure=Math.Max(maxMeasure,row.M);
+                if(control)speedChanges.Add(row);else rows.Add(row);maxMeasure=Math.Max(maxMeasure,row.M);
             }
             var starts=new double[maxMeasure+2]; var beatTicks=new double[maxMeasure+2];
             var meters=rows.Where(r=>r.Section=="#BEAT INFO").ToLookup(r=>r.M);
@@ -222,9 +239,26 @@ namespace VoltexScope {
                     }
                 }
             }
-            return new Chart(Path.GetFileNameWithoutExtension(path),notes,false){
-                Measures=Enumerable.Range(1,maxMeasure+1).Select(m=>seconds(starts[m])).ToArray(),
-                Tempo=new TempoMap(tempos.Select(p=>new TempoPoint{Time=p.Seconds,Bpm=p.Bpm}).ToArray())};
+            var timing=new TempoMap(tempos.Select(p=>new TempoPoint{Time=p.Seconds,Bpm=p.Bpm}).ToArray());
+            if(referenceBpm==0)referenceBpm=timing.DominantBpm(seconds(starts[maxMeasure+1]));
+            var chart=new Chart(Path.GetFileNameWithoutExtension(path),notes,false){Tempo=timing,ReferenceBpm=referenceBpm,
+                Measures=Enumerable.Range(1,maxMeasure+1).Select(m=>seconds(starts[m])).ToArray()};
+            if(constantScroll || speedChanges.Count>0){
+                var factors=new SortedDictionary<double,double>();
+                foreach(var r in speedChanges){
+                    double factor=Number(r.Fields[4].TrimStart('f','F'));
+                    if(factor<0 || factor>10000)throw new FormatException("谱面滚速无效。");
+                    factors[seconds(tick(r))]=factor;
+                }
+                var rates=new List<TempoPoint>();double multiplier=1;
+                foreach(double time in timing.Points.Select(p=>p.Time).Union(factors.Keys).OrderBy(t=>t)){
+                    if(factors.ContainsKey(time))multiplier=factors[time];
+                    double rate=(constantScroll?referenceBpm:timing.BpmAt(time))*multiplier;
+                    if(rates.Count==0 || rates[rates.Count-1].Bpm!=rate)rates.Add(new TempoPoint{Time=time,Bpm=rate});
+                }
+                chart.Scroll=new TempoMap(true,rates.ToArray());
+            }
+            return chart;
         }
     }
 }

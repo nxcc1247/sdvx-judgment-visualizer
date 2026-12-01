@@ -10,6 +10,8 @@ $overlay = Join-Path $PSScriptRoot 'VoltexOverlay.exe'
 & $compiler @common "/out:$overlay" @shared (Join-Path $PSScriptRoot 'src\Overlay.cs')
 if ($LASTEXITCODE) { throw 'Overlay build failed.' }
 $studio = Join-Path $PSScriptRoot 'VoltexStudio.exe'
-$appSources = @('Studio.cs','ReviewTimeline.cs','Readers.cs','Spice.cs','Controller.cs','Installation.cs','Library.cs','SongBrowser.cs','SongAudio.cs','LocalTakes.cs','AutoTake.cs','GameChartTrace.cs','GameRecorder.cs','WorkspaceGuard.cs','GameWorkspace.cs','GamePicture.cs','PracticeDialog.cs','PracticeChart.cs','PracticeAudio.cs','PracticeSlot.cs') | ForEach-Object { Join-Path $PSScriptRoot "src\$_" }
-& $compiler @common "/out:$studio" '/r:System.Web.Extensions.dll' '/r:System.Security.dll' "/r:$reference" "/r:$PSScriptRoot\NAudio.dll" @shared @appSources
+$winmeta=@('Foundation','Globalization','Media','Graphics','Storage') | ForEach-Object {"/r:$env:WINDIR\System32\WinMetadata\Windows.$_.winmd"}
+$facade=Get-ChildItem "$env:WINDIR\Microsoft.NET\assembly\GAC_MSIL\System.Runtime" -Filter System.Runtime.dll -Recurse | Select-Object -First 1 -ExpandProperty FullName
+$appSources = @('Studio.cs','ReviewTimeline.cs','Readers.cs','Spice.cs','Controller.cs','Installation.cs','Library.cs','SongBrowser.cs','SongAudio.cs','LocalTakes.cs','AutoTake.cs','GameChartTrace.cs','LaneSpeedHud.cs','GameSpeed.cs','GameRecorder.cs','WorkspaceGuard.cs','GameWorkspace.cs','GamePicture.cs','PracticeDialog.cs','PracticeChart.cs','PracticeAudio.cs','PracticeSlot.cs') | ForEach-Object { Join-Path $PSScriptRoot "src\$_" }
+& $compiler @common @winmeta "/r:$facade" "/out:$studio" '/r:System.Web.Extensions.dll' '/r:System.Security.dll' "/r:$reference" "/r:$PSScriptRoot\NAudio.dll" @shared @appSources
 if ($LASTEXITCODE) { throw 'Studio build failed.' }

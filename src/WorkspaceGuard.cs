@@ -42,12 +42,9 @@ namespace VoltexScope {
             changed.Clear();
         }
     }
-    internal sealed class ControllerLock {
+    internal sealed class LocalGameApi {
         readonly int port,pid;readonly string password;
-        readonly Dictionary<string,object[][]> held=new Dictionary<string,object[][]>();
-        public bool Pending {get{return held.Count!=0;}}
-        static readonly HashSet<string> buttons=new HashSet<string>{"Start","BT-A","BT-B","BT-C","BT-D","FX-L","FX-R","VOL-L Left","VOL-L Right","VOL-R Left","VOL-R Right"};
-        public ControllerLock(Process game){
+        public LocalGameApi(Process game){
             pid=game.Id;
             string path=ControllerBindings.FindFile(GameRecorder.GameRoot(game));if(path==null)throw new IOException("未找到 spice2x 配置");
             var xml=new XmlDocument{XmlResolver=null};
@@ -73,12 +70,23 @@ namespace VoltexScope {
                 return false;
             }finally{Marshal.FreeHGlobal(table);}
         }
-        public void Set(bool enable){
+        public SpiceCipher Cipher(){return password.Length==0?null:new SpiceCipher(password);}
+        public TcpClient Open(int timeout){
             if(!GameOwnsPort())throw new IOException("本机游戏尚未开启配置的接口");
-            using(var client=new TcpClient(AddressFamily.InterNetwork){NoDelay=true,SendTimeout=650,ReceiveTimeout=650}){
-                client.Connect(IPAddress.Loopback,port);
+            var client=new TcpClient(AddressFamily.InterNetwork){NoDelay=true,SendTimeout=timeout,ReceiveTimeout=timeout};
+            try{client.Connect(IPAddress.Loopback,port);return client;}catch{client.Close();throw;}
+        }
+    }
+    internal sealed class ControllerLock {
+        readonly LocalGameApi api;
+        readonly Dictionary<string,object[][]> held=new Dictionary<string,object[][]>();
+        public bool Pending {get{return held.Count!=0;}}
+        static readonly HashSet<string> buttons=new HashSet<string>{"Start","BT-A","BT-B","BT-C","BT-D","FX-L","FX-R","VOL-L Left","VOL-L Right","VOL-R Left","VOL-R Right"};
+        public ControllerLock(Process game){api=new LocalGameApi(game);}
+        public void Set(bool enable){
+            using(var client=api.Open(650)){
                 var stream=client.GetStream();int id=0;var json=new JavaScriptSerializer();
-                var cipher=password.Length==0?null:new SpiceCipher(password);
+                var cipher=api.Cipher();
                 Func<string,string,object[],IList> call=(m,f,args)=>{
                     var data=SpiceReader.Request(stream,cipher,json,ref id,m,f,args);
                     if(data==null)throw new IOException("游戏未接受手台控制");return data;
@@ -148,6 +156,7 @@ namespace VoltexScope {
                         long now=Stopwatch.GetTimestamp(),hz=Stopwatch.Frequency;
                         if(game!=null && game.HasExited){game.Dispose();game=null;controls=null;locked=false;mute.Dispose();muted=false;nextAudio=nextInput=nextGame=0;}
                         if(acquired && want!=0 && game==null && now>=nextGame){game=GameRecorder.FindGame();nextGame=now+hz;}
+                        if(game!=null && focus==game.Id){inside=false;want=0;}
                         bool useInputs=acquired && game!=null && (want&Input)!=0;
                         if(useInputs && !locked && now>=nextInput){
                             try{

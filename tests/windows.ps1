@@ -47,6 +47,8 @@ $testProfile=$null
 if($StudioId){$studio=Get-Process -Id $StudioId}else{
     $testProfile=Join-Path ([IO.Path]::GetTempPath()) ('voltex-window-'+[guid]::NewGuid().ToString('N'))
     $oldProfile=$env:VOLTEX_REPLAY_DIR
+    $null=New-Item -ItemType Directory -Path $testProfile
+    [IO.File]::WriteAllText((Join-Path $testProfile 'workspace-options.txt'),"0`n0")
     try{$env:VOLTEX_REPLAY_DIR=$testProfile;$studio=Start-Process -FilePath (Join-Path $project 'VoltexStudio.exe') -ArgumentList '--standalone' -PassThru}
     finally{$env:VOLTEX_REPLAY_DIR=$oldProfile}
 }
@@ -131,6 +133,8 @@ try {
     if($before -ge $at -or [Math]::Abs($at-$after) -gt 1 -or $fine -ge $after -or $fine -le $before){throw "Wheel seek failed $at/$before/$after/$fine"}
     Press '播放';Start-Sleep -Milliseconds 150;Wheel 120
     if(!(FindControl '播放')){throw 'Wheel did not pause playback'}
+    if(FindControl '游戏 LANE-SPEED'){throw 'Settings should be hidden during playback'}
+    Press '设置'
     $judge=FindControl '普通判定'
     if(!$judge){throw 'Missing judgment mode'}
     $null=[VoltexWindowTest]::SendMessage([intptr]$judge.Current.NativeWindowHandle,0x100,[intptr]40,[intptr]1)
@@ -146,13 +150,16 @@ try {
             if((Get-Content -LiteralPath (Join-Path $testProfile 'input-side.txt')) -ne $choice[0]){throw 'Side choice did not persist'}
         }
     }
-    $caption=FindControl 'HI-SPEED 倍率'
+    $caption=FindControl '游戏 LANE-SPEED'
     if(!$caption){throw 'Game scroll mode missing'}
-    $null=[VoltexWindowTest]::SendMessage([intptr]$caption.Current.NativeWindowHandle,0x100,[intptr]40,[intptr]1)
-    $null=[VoltexWindowTest]::SendMessage([intptr]$caption.Current.NativeWindowHandle,0x101,[intptr]40,[intptr]1)
-    if(!(FindControl '播放')){throw 'Paused scroll adjustment failed'}
     $null=[VoltexWindowTest]::SendMessage([intptr]$caption.Current.NativeWindowHandle,0x100,[intptr]38,[intptr]1)
     $null=[VoltexWindowTest]::SendMessage([intptr]$caption.Current.NativeWindowHandle,0x101,[intptr]38,[intptr]1)
+    if(!(FindControl '播放')){throw 'Paused scroll adjustment failed'}
+    $null=[VoltexWindowTest]::SendMessage([intptr]$caption.Current.NativeWindowHandle,0x100,[intptr]40,[intptr]1)
+    $null=[VoltexWindowTest]::SendMessage([intptr]$caption.Current.NativeWindowHandle,0x101,[intptr]40,[intptr]1)
+    Press '收起设置'
+    if(FindControl '游戏 LANE-SPEED'){throw 'Settings failed to close'}
+    Press '设置'
     Start-Sleep -Milliseconds 100
     if($PreviewPng){Snapshot $studio.MainWindowHandle $PreviewPng}
     $prevFocus=[VoltexWindowTest]::GetForegroundWindow()

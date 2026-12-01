@@ -61,7 +61,7 @@ static class FrameProbe {
     $proc=Start-Process (Join-Path $temp 'VoltexStudio.exe') -PassThru
     $null=$proc.WaitForInputIdle(5000);Start-Sleep -Milliseconds 350
     $form=[Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
-    $actions=if($Replay){@('播放')}else{@('返回工作台','打开悬浮窗','演示')}
+    $actions=if($Replay){@('播放')}else{@('返回工作台','设置','打开悬浮窗','演示')}
     foreach($name in $actions){
         $button=$null
         for($attempt=0;$attempt -lt 50 -and !$button;$attempt++){

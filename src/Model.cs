@@ -31,10 +31,11 @@ namespace VoltexScope {
     internal struct TempoPoint {public double Time,Beat,Bpm;}
     internal sealed class TempoMap {
         public readonly TempoPoint[] Points;
-        public TempoMap(params TempoPoint[] points){
+        public TempoMap(params TempoPoint[] points):this(false,points){}
+        internal TempoMap(bool visual,TempoPoint[] points){
             if(points.Length==0 || points[0].Time!=0)throw new FormatException("缺少起始 BPM。");
             for(int i=0;i<points.Length;i++){
-                if(!(points[i].Bpm>0 && points[i].Bpm<=10000 && points[i].Time>=0 && points[i].Time<=86400) ||
+                if(!(points[i].Bpm>=(visual?0:double.Epsilon) && points[i].Bpm<=(visual?1e8:10000) && points[i].Time>=0 && points[i].Time<=86400) ||
                     i>0 && points[i].Time<points[i-1].Time)throw new FormatException("无效的 BPM 变化。");
                 if(i>0)points[i].Beat=points[i-1].Beat+(points[i].Time-points[i-1].Time)*points[i-1].Bpm/60;
             }
@@ -47,7 +48,20 @@ namespace VoltexScope {
         }
         public double BpmAt(double t){return Find(t,false).Bpm;}
         public double BeatAt(double t){var p=Find(t,false);return p.Beat+(t-p.Time)*p.Bpm/60;}
-        public double TimeAt(double beat){var p=Find(beat,true);return p.Time+(beat-p.Beat)*60/p.Bpm;}
+        internal IEnumerable<double> ChangesBetween(double from,double until){
+            int lo=0,hi=Points.Length;
+            while(lo<hi){int m=(lo+hi)/2;if(Points[m].Time<=from)lo=m+1;else hi=m;}
+            for(int i=lo;i<Points.Length && Points[i].Time<until;i++)yield return Points[i].Time;
+        }
+        public double TimeAt(double beat){var p=Find(beat,true);return p.Bpm==0?p.Time:p.Time+(beat-p.Beat)*60/p.Bpm;}
+        internal double DominantBpm(double end){
+            var spans=new Dictionary<double,double>();
+            for(int i=0;i<Points.Length && Points[i].Time<end;i++){
+                var p=Points[i];double seconds;spans.TryGetValue(p.Bpm,out seconds);
+                spans[p.Bpm]=seconds+Math.Min(end,i+1<Points.Length?Points[i+1].Time:end)-p.Time;
+            }
+            return spans.Count==0?Points[0].Bpm:spans.OrderByDescending(s=>s.Value).First().Key;
+        }
     }
     internal struct KeyPoint {public double Time;public int Mask;public bool Baseline;}
     internal struct KeySpan {
@@ -100,11 +114,14 @@ namespace VoltexScope {
         public string AutoTiming="";
         public string PracticeSound="";
         public TempoMap Tempo;
+        public TempoMap Scroll;
+        public double ReferenceBpm;
         public double[] Measures=new double[0];
         public int SongId;
         public string Difficulty="";
         public double HiSpeed=3,FixedLane,EndOfTake=0;
         public int SpeedMode=-1;
+        public string SpeedOrigin="";
         public double SpeedValue=3;
         public readonly List<KeyPoint> Keys=new List<KeyPoint>();
         public readonly List<KeyAction> Actions=new List<KeyAction>();
@@ -247,7 +264,7 @@ namespace VoltexScope {
         }}
         public Chart CopyForInput() {
             return new Chart(Title,Notes.Select(n=>new Note{Lane=n.Lane,Time=n.Time,End=n.End,X=n.X,EndX=n.EndX,
-                Segment=n.Segment,Tick=n.Tick}).ToList(),false){Estimated=true,Tempo=Tempo,SongId=SongId,Difficulty=Difficulty,HiSpeed=HiSpeed,FixedLane=FixedLane};
+                Segment=n.Segment,Tick=n.Tick}).ToList(),false){Estimated=true,Tempo=Tempo,Scroll=Scroll,ReferenceBpm=ReferenceBpm,SongId=SongId,Difficulty=Difficulty,HiSpeed=HiSpeed,FixedLane=FixedLane,SpeedMode=SpeedMode,SpeedValue=SpeedValue};
         }
         int missCursor;
         public void MarkMisses(double now){

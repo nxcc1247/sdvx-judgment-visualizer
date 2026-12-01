@@ -2,48 +2,50 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Linq;
 
 namespace VoltexScope {
-    // Time advances uniformly along the floor. A single planar projection determines
-    // both its screen row and its width. A linear continuation outside the viewport
-    // lets callers clip old input spans without crossing the camera plane.
+    // Rail taper and longitudinal foreshortening are independent. Strongly tapered
+    // rails can remain readable without making a chip rush through the last rows.
     internal struct TrackProjection {
         internal const float FarWidth=.14f;
+        const float DepthRatio=.78f;
         readonly float top,height,foot,footWidth,footTravel;
         readonly bool perspective;
         internal TrackProjection(float top,float judge,float bottom,bool perspective){
             this.top=top;height=judge-top;this.perspective=perspective;
             foot=(bottom-top)/height;footWidth=perspective?FarWidth+(1-FarWidth)*foot:1;
-            footTravel=foot/footWidth;
+            footTravel=perspective?foot/(DepthRatio+(1-DepthRatio)*foot):foot;
         }
         internal float FootWidth {get{return footWidth;}}
         internal float FootTravel {get{return footTravel;}}
         // The slam has a short face along the floor. Projecting its four corners
         // makes the front edge wider than the back, just like the lane under it.
         internal float RibbonAspect {get{return perspective?2.5f:1;}}
-        internal float UnitsPerFloorPixel {get{return 8*(perspective?FarWidth:1)/height;}}
-        internal float PlaneY(float travel){return (travel-1)*height/(perspective?FarWidth:1);}
+        internal float UnitsPerFloorPixel {get{return 8*(perspective?DepthRatio:1)/height;}}
+        internal float PlaneY(float travel){return (travel-1)*height/(perspective?DepthRatio:1);}
         internal PointF RibbonPoint(float center,float x,float y){
-            float row=Row(1+y*RibbonAspect*(perspective?FarWidth:1)/height);
+            float row=Row(1+y*RibbonAspect*(perspective?DepthRatio:1)/height);
             return new PointF(center+x*ScaleAt(row),row);
         }
         internal float ScaleAt(float row){return perspective?FarWidth+(1-FarWidth)*(row-top)/height:1;}
         internal float Row(float travel){
             if(!perspective)return top+height*travel;
-            float depth=travel>footTravel?foot+(travel-footTravel)*footWidth*footWidth/FarWidth:
-                FarWidth*travel/(1-(1-FarWidth)*travel);
+            float end=DepthRatio+(1-DepthRatio)*foot;
+            float depth=travel>footTravel?foot+(travel-footTravel)*end*end/DepthRatio:
+                DepthRatio*travel/(1-(1-DepthRatio)*travel);
             return top+height*depth;
         }
     }
     internal static class PreviewHighway {
         internal const float LaserWidthRatio=.065f;
-        public static void Draw(Graphics g,Rectangle area,Frame frame,Font font){
-            float cx=area.Width/2f,top=32,judge=area.Height-42;
-            float width=Math.Min(area.Width*.9f,(judge-top)*.97f);
-            Draw(g,frame,font,frame.ScreenTime,cx,width,top,judge,judge);
+        public static void Draw(Graphics g,Rectangle area,Frame frame,Font font,float offset){
+            float cx=area.Width/2f-offset,top=32,judge=area.Height-42;
+            float width=Math.Min((area.Width-2*offset)*.94f,(judge-top)*(frame.Perspective?1.045f:.72f));
+            Draw(g,frame,font,frame.ScreenTime,cx,width,top,judge,judge,frame.Perspective);
         }
-        internal static void Draw(Graphics g,Frame frame,Font font,double now,float cx,float width,float top,float judge,float bottom){
-            var camera=new TrackProjection(top,judge,bottom,true);
+        internal static void Draw(Graphics g,Frame frame,Font font,double now,float cx,float width,float top,float judge,float bottom,bool perspective=true){
+            var camera=new TrackProjection(top,judge,bottom,perspective);
             double origin=frame.Units(now),from=frame.Review?frame.TimeAt(origin+8*(1-camera.FootTravel)):now,until=frame.TimeAt(origin+8);
             Func<double,float> row=t=>camera.Row(frame.ScrollDepth(t,origin));
             Func<float,float,float,PointF> point=(x,y,dy)=>new PointF(cx+(x-.5f)*width*camera.ScaleAt(y),y+dy);
@@ -120,8 +122,8 @@ namespace VoltexScope {
                         if(n.Lane!=lane || n.End<from || n.Time>until)continue;
                         double a=Math.Max(from,n.Time),b=Math.Min(until,n.End);
                         if(a==b && n.End>n.Time)continue;
-                        var start=floor(PositionAt(n,a,n.X),a);
-                        var end=floor(PositionAt(n,b,n.EndX),b);
+                        var start=floor(PositionAt(frame.Tempo,n,a,n.X),a);
+                        var end=floor(PositionAt(frame.Tempo,n,b,n.EndX),b);
                         if(start==end)continue;
                         if(last!=null && (last.End!=n.Time || last.EndX!=n.X)){
                             PaintRibbon(g,points,last,cx,width,camera);
@@ -132,6 +134,14 @@ namespace VoltexScope {
                             if(n.End==n.Time)points.Add(new PointF(start.X,start.Y+width*LaserWidthRatio));
                             points.Add(start);
                         }
+                        if(frame.Tempo!=null && (frame.Scroll!=null || frame.FixedLane>0) && n.X!=n.EndX && a<b){
+                            IEnumerable<double> changes=frame.Tempo.ChangesBetween(a,b);
+                            if(frame.Scroll!=null)changes=changes.Union(frame.Scroll.ChangesBetween(a,b)).OrderBy(t=>t);
+                            foreach(double t in changes){
+                                var p=floor(PositionAt(frame.Tempo,n,t,n.X),t);
+                                if(p!=points[points.Count-1] && p!=end)points.Add(p);
+                            }
+                        }
                         points.Add(end);
                         last=n;
                     }
@@ -139,11 +149,13 @@ namespace VoltexScope {
                 }
             }finally{g.Restore(state);}
         }
-        static float PositionAt(Note n,double time,float instant){
+        static float PositionAt(TempoMap tempo,Note n,double time,float instant){
             if(n.End==n.Time)return instant;
             if(time==n.Time)return n.X;
             if(time==n.End)return n.EndX;
-            return (float)(n.X+(n.EndX-n.X)*(time-n.Time)/(n.End-n.Time));
+            double fraction=tempo==null?(time-n.Time)/(n.End-n.Time):
+                (tempo.BeatAt(time)-tempo.BeatAt(n.Time))/(tempo.BeatAt(n.End)-tempo.BeatAt(n.Time));
+            return (float)(n.X+(n.EndX-n.X)*fraction);
         }
 
         static PointF Normal(PointF a,PointF b){

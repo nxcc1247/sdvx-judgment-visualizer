@@ -18,6 +18,7 @@ namespace VoltexScope {
         public float ScrollSpeed=1;
         public Knobs Knobs;
         public TempoMap Tempo;
+        public TempoMap Scroll;
         public double HiSpeed,FixedLane;
         public long Stamp;
         public double ClockRate=1;
@@ -46,10 +47,10 @@ namespace VoltexScope {
             foreach(var n in Notes)if(chart.MissedHead(n,CaptureEnd))MissedHeads.Add(n);
         }
         public double ScreenTime {get{return Time+(Moving?ClockRate*Math.Min(.16,Math.Max(0,(Stopwatch.GetTimestamp()-Stamp)/(double)Stopwatch.Frequency)):0);}}
-        public double Units(double t){return FixedLane>0?t*FixedLane/60:Tempo==null?t*ScrollSpeed*8/2.6:Tempo.BeatAt(t)*HiSpeed;}
+        public double Units(double t){return FixedLane>0?t*FixedLane/60:Tempo==null?t*ScrollSpeed*8/2.6:(Scroll??Tempo).BeatAt(t)*HiSpeed;}
         // Position on the track plane, before the selected camera projects it.
         public float ScrollDepth(double time,double originUnits){return (float)(1-(Units(time)-originUnits)/8);}
-        internal double TimeAt(double u){return FixedLane>0?u*60/FixedLane:Tempo==null?u*2.6/(8*ScrollSpeed):Tempo.TimeAt(u/HiSpeed);}
+        internal double TimeAt(double u){return FixedLane>0?u*60/FixedLane:Tempo==null?u*2.6/(8*ScrollSpeed):(Scroll??Tempo).TimeAt(u/HiSpeed);}
         public double Ahead {get{return TimeAt(Units(Time)+8)-Time;}}
         public double Behind {get{return Time-TimeAt(Units(Time)-8*.55/2.6);}}
         public string Source="", Latest="";
@@ -87,7 +88,9 @@ namespace VoltexScope {
                 b.Write(LaserMisses.Length);
                 foreach(var m in LaserMisses){b.Write((byte)m.Lane);b.Write(m.Time);b.Write(m.X);}
                 foreach(var a in InputEdges)b.Write(a.TimingOffset??double.NaN);
-                b.Write(Perspective);b.Write(ClockRate);return ms.ToArray();
+                b.Write(Perspective);b.Write(ClockRate);
+                if(Scroll!=null){b.Write(Scroll.Points.Length);foreach(var p in Scroll.Points){b.Write(p.Time);b.Write(p.Bpm);}}
+                return ms.ToArray();
             }
         }
         public static Frame Decode(byte[] bytes) {
@@ -142,6 +145,11 @@ namespace VoltexScope {
                         foreach(var a in f.InputEdges){double ms=b.ReadDouble();if(!double.IsNaN(ms))a.TimingOffset=ms;}
                         if(b.BaseStream.Position<b.BaseStream.Length)f.Perspective=b.ReadBoolean();
                         if(b.BaseStream.Position<b.BaseStream.Length)f.ClockRate=b.ReadDouble();
+                        if(b.BaseStream.Position<b.BaseStream.Length){
+                            int size=b.ReadInt32();if(size<=0 || size>30000 || size>(b.BaseStream.Length-b.BaseStream.Position)/16)throw new InvalidDataException();
+                            var rates=new TempoPoint[size];for(int i=0;i<size;i++)rates[i]=new TempoPoint{Time=b.ReadDouble(),Bpm=b.ReadDouble()};
+                            f.Scroll=new TempoMap(true,rates);
+                        }
                     }
                 }
                 return f;
@@ -198,7 +206,18 @@ namespace VoltexScope {
         }
     }
     internal class Highway : Control {
-        bool CompareInputs {get{return Width>=300;}}
+        // Normal desktop review is the reference layout. Fit the complete canvas
+        // once, so the camera, deck, side track and hit testing scale together.
+        static readonly Size designSize=new Size(696,655);
+        internal bool WorkbenchCanvas {get;set;}
+        Size Canvas {get{return WorkbenchCanvas?designSize:ClientSize;}}
+        float CanvasScale {get{return WorkbenchCanvas?Math.Min(Width/(float)designSize.Width,Height/(float)designSize.Height):1;}}
+        internal static Rectangle WorkbenchBounds(Size area){
+            float scale=Math.Min(1.08f,Math.Min(area.Width/(float)designSize.Width,area.Height/(float)designSize.Height));
+            int w=(int)Math.Round(designSize.Width*scale),h=(int)Math.Round(designSize.Height*scale);
+            return new Rectangle((area.Width-w)/2,(area.Height-h)/2,w,h);
+        }
+        bool CompareInputs {get{return Canvas.Width>=300;}}
         Frame current;
         readonly ToolTip noteTip=new ToolTip{InitialDelay=120,ReshowDelay=50,AutoPopDelay=11000};
         readonly List<KeyValuePair<RectangleF,Note>> noteAreas=new List<KeyValuePair<RectangleF,Note>>();
@@ -206,16 +225,18 @@ namespace VoltexScope {
         string hoverText;
         protected override void OnMouseMove(MouseEventArgs e){
             base.OnMouseMove(e);
+            float scale=CanvasScale;if(scale<=0)return;
+            var location=new PointF(e.X/scale,e.Y/scale);
             string text="";
             for(int i=noteAreas.Count-1;i>=0;i--){
-                if(!noteAreas[i].Key.Contains(e.Location))continue;
+                if(!noteAreas[i].Key.Contains(location))continue;
                 var n=noteAreas[i].Value;
                 text=Chart.Lanes[n.Lane]+"  "+(Current.MissedHeads.Contains(n)?"MISS":n.Feedback(Current.Strict))+
                     "\n谱面 "+TimeSpan.FromSeconds(n.Time).ToString(@"mm\:ss\.fff");
                 break;
             }
             foreach(var area in inputAreas){
-                if(!area.Key.Contains(e.Location))continue;
+                if(!area.Key.Contains(location))continue;
                 var a=area.Value;text=a.ToString();
                 if(a.TargetTime.HasValue)text+="\n谱面 "+TimeSpan.FromSeconds(a.TargetTime.Value).ToString(@"mm\:ss\.fff");
                 break;
@@ -259,27 +280,32 @@ namespace VoltexScope {
         }
         void DrawFrame(Graphics g){
             noteAreas.Clear();inputAreas.Clear();var f=Current; g.Clear(Palette.Bg); if(f==null || Height<100 || Width<140)return;
-            if(f.KnobTargets && !f.Review){PreviewHighway.Draw(g,ClientRectangle,f,small);return;}
+            float zoom=CanvasScale;if(zoom!=1)g.ScaleTransform(zoom,zoom);
+            int canvasWidth=Canvas.Width,canvasHeight=Canvas.Height;
+            float mainOffset=WorkbenchCanvas?14:0;
+            if(f.KnobTargets && !f.Review){PreviewHighway.Draw(g,new Rectangle(Point.Empty,Canvas),f,small,mainOffset);return;}
             g.SmoothingMode=SmoothingMode.None;
-            float keySize=(float)Math.Floor(Math.Max(19,Math.Min(54,Math.Min((Width-18)/5.2f,Height*.064f))));
+            float keySize=(float)Math.Floor(Math.Max(19,Math.Min(54,Math.Min((canvasWidth-18)/5.2f,canvasHeight*.064f))));
             float dialRadius=Math.Max(9,keySize*.30f),fxHeight=Math.Max(14,keySize*.47f);
             float deckHeight=2*dialRadius+keySize+fxHeight+45;
-            float top=31,bottom=Height-deckHeight-24,h=bottom-top;
+            float top=31,bottom=canvasHeight-deckHeight-24,h=bottom-top;
             if(h<45)return;
-            float gap=(float)Math.Round(Math.Min(56,Width*.06f));
             bool sideVisible=CompareInputs && f.Review && f.Side!=InputSide.Hidden;
             bool slope=f.Review && f.Perspective;
+            float gap=(float)Math.Round(Math.Min(56,canvasWidth*(slope?.05f:.06f)));
             float judge=top+h/(1+.55f/2.6f);
             // Reserve the full footprint below the judgment line and the ribbon at
             // the outside rail. Mirroring the side track keeps B/C centered on the deck.
             var camera=new TrackProjection(top,judge,bottom,slope);
             float footprint=camera.FootWidth*(1+PreviewHighway.LaserWidthRatio*1.4f);
-            float available=sideVisible?(Width-20-2*gap)/(2+footprint):(Width-20)/footprint;
-            float w=(float)Math.Floor(Math.Min(available,Math.Min(290,h*.38f)));
-            float left=(float)Math.Round((Width-w)/2f),right=left+w;
+            float available=sideVisible?(canvasWidth-20-2*gap)/(2+footprint):(canvasWidth-20)/footprint;
+            float sideWidth=(float)Math.Floor(Math.Min(available,Math.Min(290,h*.38f)));
+            float mainSpace=sideVisible?(canvasWidth-24-2*(sideWidth+gap))/footprint:available;
+            float w=slope?(float)Math.Floor(Math.Min(mainSpace,Math.Min(314,h*.411f))):sideWidth;
+            float left=(float)Math.Round((canvasWidth-w)/2f-mainOffset),right=left+w;
             float margin=(float)Math.Ceiling((footprint-1)*w/2)+2;
             var mainClip=new RectangleF(left-margin,top,w+2*margin,h);
-            float inputLeft=f.Side==InputSide.Left?mainClip.Left-gap-w:mainClip.Right+gap;
+            float inputLeft=f.Side==InputSide.Left?Math.Max(4,mainClip.Left-gap-sideWidth):mainClip.Right+gap;
             bool showInput=sideVisible;
             double now=f.ScreenTime,units=f.Units(now);
             int mask=f.ReplayChart==null?f.Mask:f.ReplayChart.MaskAt(now);
@@ -288,7 +314,7 @@ namespace VoltexScope {
             Func<double,float> y=t=>camera.Row(f.ScrollDepth(t,units));
             using(var muted=new SolidBrush(Palette.Muted))
             using(var white=new SolidBrush(Palette.Text)) using(var mint=new Pen(Palette.Mint,2)){
-                float infoLeft=Math.Max(6,Math.Min(left,(Width-276)/2));
+                float infoLeft=Math.Max(6,Math.Min(left,(canvasWidth-276)/2));
                 string time=Chart.Clock(now);
                 var track=new RectangleF(left,top,w,h);
                 if(CompareInputs){
@@ -296,8 +322,8 @@ namespace VoltexScope {
                     if(showInput)g.DrawString("副轨 · 实际按键",small,white,inputLeft,6);
                     if(w>=145)g.DrawString(time,mono,muted,right-g.MeasureString(time,mono).Width,7);
                 }else{
-                    g.DrawString(f.KnobTargets?f.Source+" · 谱面旋钮":f.Source,small,muted,new RectangleF(infoLeft,5,Width-2*infoLeft-61,22));
-                    g.DrawString(time,mono,white,Width-infoLeft-g.MeasureString(time,mono).Width,7);
+                    g.DrawString(f.KnobTargets?f.Source+" · 谱面旋钮":f.Source,small,muted,new RectangleF(infoLeft,5,canvasWidth-2*infoLeft-61,22));
+                    g.DrawString(time,mono,white,canvasWidth-infoLeft-g.MeasureString(time,mono).Width,7);
                 }
                 var old=g.Save();g.SetClip(mainClip,CombineMode.Intersect);
                 if(slope)PreviewHighway.Draw(g,f,small,now,left+w/2,w,top,judge,bottom);
@@ -333,16 +359,17 @@ namespace VoltexScope {
                 DrawLaserMisses(g,track,mainClip,f,y,camera);
                 g.Restore(old);
                 if(showInput){
-                    track.X=inputLeft;
+                    track.X=inputLeft;track.Width=sideWidth;
                     old=g.Save();g.SetClip(track,CombineMode.Intersect);
-                    DrawGrid(g,track,f,now,y);
-                    DrawInputTrack(g,track,f,now,y);
+                    Func<double,float> sideRow=t=>top+(judge-top)*f.ScrollDepth(t,units);
+                    DrawGrid(g,track,f,now,sideRow);
+                    DrawInputTrack(g,track,f,now,sideRow);
                     g.DrawLine(mint,track.Left,judge,track.Right,judge);
                     if(knobs.Left.Direction!=0)Arrow(g,track.Left+13,judge-12,knobs.Left.Direction,11);
                     if(knobs.Right.Direction!=0)Arrow(g,track.Right-13,judge-12,knobs.Right.Direction,11);
                     g.Restore(old);
                 }
-                float pitch=keySize*1.26f,deckLeft=(Width-4*pitch)/2;
+                float pitch=keySize*1.26f,deckLeft=(canvasWidth-4*pitch)/2-mainOffset;
                 float dialY=bottom+9+dialRadius;
                 DrawKnob(g,"VOL-L",knobs.Left,Palette.Blue,deckLeft+pitch,dialY,dialRadius,2*pitch);
                 DrawKnob(g,"VOL-R",knobs.Right,Palette.Pink,deckLeft+3*pitch,dialY,dialRadius,2*pitch);
@@ -355,7 +382,7 @@ namespace VoltexScope {
                     float cx=deckLeft+(1+i*2)*pitch;
                     DrawKey(g,new RectangleF(cx-keySize*.73f,fxY,keySize*1.46f,fxHeight),4+i,mask,f.TapMask);
                 }
-                g.DrawString(CompareInputs && w<145?time+"  "+f.Latest:f.Latest,small,white,infoLeft,Height-20);
+                g.DrawString(CompareInputs && w<145?time+"  "+f.Latest:f.Latest,small,white,infoLeft,canvasHeight-20);
             }
         }
         void DrawLaserMisses(Graphics g,RectangleF track,RectangleF bounds,Frame f,Func<double,float> y,TrackProjection camera){

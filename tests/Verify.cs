@@ -130,6 +130,7 @@ namespace VoltexScope {
             CheckDeck();
             CheckComparison();
             CheckScrollSpeed();
+            CheckChartScroll(dir);
             CheckLaserRibbon();
             CheckLaserFeedback();
             CheckAutoAlignment();
@@ -491,11 +492,23 @@ namespace VoltexScope {
             }
         }
         static void CheckScrollSpeed(){
+            var normal=Highway.WorkbenchBounds(new Size(1000,717));var full=Highway.WorkbenchBounds(new Size(1080,1680));
+            var small=Highway.WorkbenchBounds(new Size(430,420));
+            Check(normal.Size==full.Size && full.Width==752 && full.Left*2+full.Width==1080 && Math.Abs(small.Height*696.0/655-small.Width)<1,"proportional workbench");
+            var flat=new TrackProjection(60,800,925,false);var inclined=new TrackProjection(60,800,925,true);
+            Check(Math.Abs(flat.Row(.9f)-flat.Row(.8f)-74)<.001 && Math.Abs(flat.Row(.2f)-flat.Row(.1f)-74)<.001 &&
+                inclined.Row(1)-inclined.Row(.9f)<95 && inclined.Row(.1f)>116,"straight linear, gentle perspective near judge");
             var frame=new Frame{FixedLane=480,Notes=new List<Note>{
                 new Note{Lane=0,Time=1,End=1},
                 new Note{Lane=6,Time=1,End=1,X=.55f,EndX=.95f,Segment=true}}};
             using(var image=new Bitmap(480,930))
             using(var g=Graphics.FromImage(image)){
+                foreach(double time in new[]{.1,.2,.7,.8,.9}){
+                    frame.Time=time;g.Clear(Color.Black);
+                    PreviewHighway.Draw(g,frame,SystemFonts.DefaultFont,time,240,300,60,800,800,false);
+                    var c=image.GetPixel(128,(int)Math.Round(60+740*time));
+                    Check(c.R>150 && c.G>150 && c.B>150,"straight preview advances the same pixels in every 100 ms");
+                }
                 foreach(bool review in new[]{false,true}){
                     frame.Review=review;
                     // Track each 60 Hz frame, including the continuation below the line.
@@ -503,11 +516,10 @@ namespace VoltexScope {
                         frame.Time=i/60.0;
                         g.Clear(Color.Black);
                         PreviewHighway.Draw(g,frame,SystemFonts.DefaultFont,frame.Time,240,300,60,800,review?925:800);
-                        // In a pinhole view, inverse distance to the vanishing point
-                        // is linear in chart time. Use that independent image-space invariant.
-                        double horizon=60-740*.14/.86;
+                        // Longitudinal foreshortening is milder than the rail taper.
+                        double horizon=60-740*.78/.22;
                         double y=horizon+1/((1-frame.Time)/(60-horizon)+frame.Time/(800-horizon));
-                        float width=(float)(300*(y-horizon)/(800-horizon));
+                        float width=(float)(300*(.14+.86*(y-60)/740));
                         int px=(int)(240-.375f*width),py=(int)Math.Round(y);
                         var chip=image.GetPixel(px,py);
                         Check(chip.R>150 && chip.G>150 && chip.B>150,"chip advances uniformly on the chart plane");
@@ -516,6 +528,30 @@ namespace VoltexScope {
                     }
                 }
             }
+        }
+        static void CheckChartScroll(string dir){
+            string path=Path.Combine(dir,"scroll.vox");
+            File.WriteAllText(path,"#BEAT INFO\n001,01,00 4 4\n#END\n#BPM INFO\n001,01,00 120 4\n002,01,00 240 4\n#END\n"+
+                "#BPM OPTION\nConstantScroll 1\nRepresentativeBpm 180\n#END\n#LOCKED_SPCONTROLER\n"+
+                "002,02,00 ManualSpeed 0 0 f0.5\n002,03,00 ManualSpeed 0 0 f0.00\n002,04,00 ManualSpeed 0 0 f2\n003,01,00 ManualSpeed 0 0 f1\n#END\n"+
+                "#TRACK3\n001,01,00 0 0\n003,01,00 0 0\n#END\n");
+            var c=Readers.Load(path);c.SpeedMode=3;c.SpeedValue=7.93;
+            using(var stream=new MemoryStream()){
+                Readers.WriteRecord(c,stream);stream.Position=0;c=Readers.ReadCsv(stream,"test",true);
+            }
+            var f=Frame.Decode(new Frame{Tempo=c.Tempo,Scroll=c.Scroll,HiSpeed=793/c.ReferenceBpm}.Encode());
+            Func<double,double> rate=t=>(f.Units(t+.01)-f.Units(t))*60;
+            Check(c.SpeedMode==3 && c.SpeedValue==7.93 && f.Tempo.BpmAt(2)==240 && Math.Abs(rate(.5)-7.93)<1e-7 &&
+                Math.Abs(rate(2.1)-7.93)<1e-7 && Math.Abs(rate(2.3)-3.965)<1e-7 && rate(2.6)==0 &&
+                Math.Abs(rate(2.8)-15.86)<1e-7 && Math.Abs(rate(3.1)-7.93)<1e-7 && Math.Abs(f.TimeAt(f.Units(2.8))-2.8)<1e-7,
+                "chart tempo independent of visible scroll, slowdown, stop, acceleration, restore and replay transport");
+            string game=Path.Combine(dir,"contents"),save=Path.Combine(dir,"asphyxia","savedata","sdvx@asphyxia.db");
+            Directory.CreateDirectory(Path.GetDirectoryName(save));
+            string row="{\"_id\":\"a\",\"collection\":\"profile\",\"version\":7,\"laneSpeed\":793}";
+            File.WriteAllText(save,row);Check(GameSpeed.Read(game)==7.93,"game profile speed");
+            File.AppendAllText(save,"\n"+row.Replace("\"a\"","\"b\""));Check(GameSpeed.Read(game)==null,"ambiguous players");
+            File.AppendAllText(save,"\n{\"_id\":\"b\",\"$$deleted\":true}");Check(GameSpeed.Read(game)==7.93,"deleted profile");
+            File.WriteAllText(save,row.Replace("793","0"));Check(GameSpeed.Read(game)==null,"unknown speed");
         }
         static void CheckLaserRibbon(){
             foreach(int lane in new[]{6,7}){
@@ -557,7 +593,7 @@ namespace VoltexScope {
                     int exitX=(int)(250+(end-.5f)*400*camera.ScaleAt(365));
                     int entryX=(int)(250+(begin-.5f)*400*camera.ScaleAt(450));
                     Check(image.GetPixel(exitX,365).A>125 && image.GetPixel(entryX,450).A>125 &&
-                          image.GetPixel(250,365).A<50 && image.GetPixel(250,450).A<50 &&
+                          image.GetPixel(250,355).A<50 && image.GetPixel(250,450).A<50 &&
                           image.GetPixel(250,400).A>125 && image.GetPixel(250,400).A<235,
                           "isolated slam has a translucent face with distinct entry and exit in both directions");
                 }

@@ -56,7 +56,7 @@ namespace VoltexScope {
         readonly System.Windows.Forms.Timer monitor=new System.Windows.Forms.Timer{Interval=2000};
         readonly GameRecorder recorder;
         IntPtr shown,main; Process game,starting;
-        bool enterPending,reportedUnavailable;
+        bool enterPending,liveView;
         bool? windowed;
         long nextProbe;
         internal GameWorkspace(){
@@ -107,7 +107,7 @@ namespace VoltexScope {
                 if(minimize)GamePicture.ShowWindow(shown,7);
             }
             if(minimize && GamePicture.IsWindow(main))SetForegroundWindow(main);
-            shown=IntPtr.Zero;enterPending=reportedUnavailable=false;monitor.Interval=2000;
+            shown=IntPtr.Zero;enterPending=liveView=false;monitor.Interval=2000;
         }
         // The D3D9 parameters printed before spice2x overrides them still say Windowed: 0.
         // Read the effective launcher switch or the final swap-chain mode instead.
@@ -126,7 +126,7 @@ namespace VoltexScope {
             return null;
         }
         void RefreshWindows(){
-            if(game!=null && game.HasExited){ForgetGame();reportedUnavailable=false;}
+            if(game!=null && game.HasExited)ForgetGame();
             if(game==null)game=GameRecorder.FindGame();
             if(game!=null && !GamePicture.IsWindow(main))main=GamePicture.Find(game.Id,"- Main Screen",true);
             if(main!=IntPtr.Zero && !windowed.HasValue && Stopwatch.GetTimestamp()>=nextProbe){
@@ -145,21 +145,20 @@ namespace VoltexScope {
                 PostMessage(shown,EnterGameView,main,IntPtr.Zero);
                 return;
             }
-            if(main==IntPtr.Zero || windowed==false){
-                if(!reportedUnavailable){PostMessage(shown,ViewUnavailable,main,IntPtr.Zero);reportedUnavailable=true;}
-                return;
+            if(liveView && (main==IntPtr.Zero || windowed==false)){
+                liveView=false;PostMessage(shown,ViewUnavailable,main,IntPtr.Zero);
             }
-            if(reportedUnavailable){reportedUnavailable=false;PostMessage(shown,EnterGameView,main,IntPtr.Zero);}
         }
         protected override void WndProc(ref Message m){
             if((uint)m.Msg==Viewport){
                 if(shown!=IntPtr.Zero && m.WParam==shown && !GamePicture.IsIconic(shown)){
-                    if(m.LParam==IntPtr.Zero)SetForegroundWindow(shown);
+                    liveView=m.LParam!=IntPtr.Zero;
+                    if(!liveView)SetForegroundWindow(shown);
                     else if(windowed!=false && GamePicture.IsWindow(main)){
                         if(GamePicture.IsIconic(main))GamePicture.ShowWindow(main,9);
                         if(windowed==true)GamePicture.Fullscreen(main);
                         SetForegroundWindow(main);
-                    }
+                    }else{liveView=false;PostMessage(shown,ViewUnavailable,main,IntPtr.Zero);}
                 }
                 return;
             }
