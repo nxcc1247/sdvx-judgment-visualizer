@@ -25,6 +25,7 @@ namespace VoltexScope {
         readonly SongAudio sample=new SongAudio();
         readonly Dictionary<string,Image> thumbs=new Dictionary<string,Image>();
         readonly Queue<string> thumbOrder=new Queue<string>();
+        readonly HashSet<string> thumbLoads=new HashSet<string>();
         readonly PageLayer layer=new PageLayer();
         readonly Action<Song,SongChart,bool> choose;
         Image cover;
@@ -247,6 +248,28 @@ namespace VoltexScope {
             try{using(var image=Image.FromFile(file))return size==0?new Bitmap(image):new Bitmap(image,size,size);}
             catch(ArgumentException){return null;}catch(IOException){return null;}catch(OutOfMemoryException){return null;}
         }
+        // List jackets load on a worker thread, so scrolling never waits for the disk; the row shows a placeholder and
+        // is repainted when its picture arrives. LoadImage reports unreadable files as null, so the task does not fault.
+        Image Thumb(Song song,string jacket,int size){
+            string key=jacket+"|"+size;Image image;
+            if(thumbs.TryGetValue(key,out image))return image;
+            if(thumbLoads.Add(key))
+                Task.Run(()=>LoadImage(SmallJacket(jacket),size)).ContinueWith(t=>{
+                    thumbLoads.Remove(key);
+                    if(IsDisposed){if(t.Result!=null)t.Result.Dispose();return;}
+                    thumbs[key]=t.Result;thumbOrder.Enqueue(key);
+                    if(thumbOrder.Count>160){var stale=thumbOrder.Dequeue();if(thumbs[stale]!=null)thumbs[stale].Dispose();thumbs.Remove(stale);}
+                    list.RefreshSong(song);
+                },TaskScheduler.FromCurrentSynchronizationContext());
+            return null;
+        }
+        // The game ships each jacket in a 108 px version (jk_xxxx_n_s.png) that decodes much faster than the 300 px one.
+        static string SmallJacket(string file){
+            string stem=file.Substring(0,file.Length-4);
+            if(stem.EndsWith("_b",StringComparison.OrdinalIgnoreCase) || stem.EndsWith("_s",StringComparison.OrdinalIgnoreCase))stem=stem.Substring(0,stem.Length-2);
+            string small=stem+"_s.png";
+            return File.Exists(small)?small:file;
+        }
         // One row of the song list; the hovered row lifts its fill and edge inside the same slanted outline.
         void DrawSong(Graphics g,Song s,Rectangle area,bool selected,bool hover){
             g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
@@ -256,11 +279,7 @@ namespace VoltexScope {
                 selected?UiSkin.Cyan:hover?Color.FromArgb(200,UiSkin.Cyan):UiSkin.RowEdge,selected?2.5f*u:hover?1.6f*u:1.2f*u,selected);
             var first=s==Current && Chart!=null?Chart:s.Charts.FirstOrDefault(c=>c.Kind==preferred && c.Matches(Category,Grade))??
                 s.Charts.FirstOrDefault(c=>c.Matches(Category,Grade))??s.Charts[0];
-            int thumb=(int)(80*u);Image img=null;
-            if(first.Jacket!=null && !thumbs.TryGetValue(first.Jacket+"|"+thumb,out img)){
-                img=LoadImage(first.Jacket,thumb);string key=first.Jacket+"|"+thumb;thumbs[key]=img;thumbOrder.Enqueue(key);
-                if(thumbOrder.Count>96){var stale=thumbOrder.Dequeue();if(thumbs[stale]!=null)thumbs[stale].Dispose();thumbs.Remove(stale);}
-            }
+            var img=first.Jacket==null?null:Thumb(s,first.Jacket,(int)(80*u));
             UiSkin.Jacket(g,img,new RectangleF(row.X+34*u,row.Y+9*u,80*u,80*u));
             var plate=new RectangleF(row.X+130*u,row.Y+12*u,150*u,38*u);
             if(!UiSkin.Draw(g,"ver07/psd_level:level_small_"+first.Kind.ToLowerInvariant(),plate))

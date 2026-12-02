@@ -55,6 +55,7 @@ namespace VoltexScope {
             UpdateView();
         }
         long lastMusicPoll,lastUi;
+        Action playbackFrame;
         static string SpeedFile {get{return Path.Combine(LocalTakes.Root,"speed.txt");}}
         static string JudgeFile {get{return Path.Combine(LocalTakes.Root,"judgment.txt");}}
         static string SideFile {get{return Path.Combine(LocalTakes.Root,"input-side.txt");}}
@@ -232,7 +233,7 @@ namespace VoltexScope {
             Application.AddMessageFilter(this);FormClosed+=delegate{Application.RemoveMessageFilter(this);};
             FormClosing+=delegate(object sender,FormClosingEventArgs e){
                 if(practiceDialog!=null && practiceDialog.Writing && e.CloseReason==CloseReason.UserClosing){e.Cancel=true;return;}
-                timer.Stop();if(guard!=null){guard.Dispose();guard=null;}ClosePicture();StopMusic();music.Dispose();CloseHud();
+                timer.Stop();DisplayClock.Remove(playbackFrame);if(guard!=null){guard.Dispose();guard=null;}ClosePicture();StopMusic();music.Dispose();CloseHud();
             };
             windowButtons=new WindowButtons(this){PageBelow=()=>browser.Visible?(Control)browser:root};Controls.Add(windowButtons);
             Resize+=delegate{GuardState();PlaceWindowButtons();};VisibleChanged+=delegate{GuardState();};
@@ -243,6 +244,7 @@ namespace VoltexScope {
                 SetChart(chart,mode,false);if(file!=null && file!="--standalone")LoadPath(file);else if(!OpenLatestGame())ShowLibrary(false);}
                 try{LocalTakes.MigrateLast();}catch(Exception e){message="旧回放迁移失败："+e.Message;}};
             timer.Interval=16;timer.Tick+=delegate{UpdateView();};timer.Start();
+            playbackFrame=PlaybackFrame;
         }
         void AddGameTool(string name,Action action){
             var button=Btn(name,delegate{action();});
@@ -538,6 +540,7 @@ namespace VoltexScope {
             }
             if(game){gameView.Chart=chart;gameView.Current=frame;}
             else highway.Current=frame;
+            if(running)DisplayClock.Add(playbackFrame);else DisplayClock.Remove(playbackFrame);
             if(hud!=null && hud.HasExited)CloseHud();
             if(channel!=null)channel.Write(frame);
             if(frame.Stamp-lastUi<Hz*.09 && running)return;lastUi=frame.Stamp;
@@ -547,6 +550,14 @@ namespace VoltexScope {
             eventsButton.Enabled=chart.Actions.Count>0;
             play.Text=running?"暂停":"播放";
             save.Enabled=(chart.Replay || chart.Estimated) && mode!="演示回放" && !stored;
+            if(!seek.Capture){adjusting=true;seek.Value=Math.Max(0,Math.Min(10000,(int)(10000*(now-Earliest)/(Duration-Earliest))));adjusting=false;}
+        }
+        // While playing, the progress bar and the clock follow the display refresh like the play screen does; the rest of
+        // the page keeps its slower refresh in UpdateView.
+        void PlaybackFrame(){
+            if(!running || showingGame || !root.Visible){DisplayClock.Remove(playbackFrame);return;}
+            double now=Math.Min(Duration,At(Stopwatch.GetTimestamp()));
+            clockText.Set(Chart.Clock(now),Chart.Clock(Duration));
             if(!seek.Capture){adjusting=true;seek.Value=Math.Max(0,Math.Min(10000,(int)(10000*(now-Earliest)/(Duration-Earliest))));adjusting=false;}
         }
         HudInfo MakeHudInfo(){

@@ -18,10 +18,10 @@ namespace VoltexScope {
         static ShutterTransition current;
         readonly Bitmap snapshot;readonly ShutterCard card;
         readonly Stopwatch clock=Stopwatch.StartNew();
-        readonly Timer timer=new Timer{Interval=15};
+        readonly Action frame;
         readonly int w,h;readonly float k;
         IntPtr memDc,dib,oldBitmap;Bitmap surface;Graphics g;
-        Bitmap leftDoor,rightDoor;float seamTop,seamBottom,travel;
+        Bitmap leftDoor,rightDoor,plate,glow,face;Graphics glowGraphics;int leftX,rightX;float seamTop,seamBottom,travel;
 
         internal static bool Allowed {get{return SystemInformation.UIEffectsEnabled;}}
 
@@ -45,7 +45,11 @@ namespace VoltexScope {
             if((GetWindowLong(owner.Handle,-20)&0x8)!=0)SetWindowPos(t.Handle,(IntPtr)(-1),0,0,0,0,0x13); // WS_EX_TOPMOST → HWND_TOPMOST, no move, size or activation
             try{change();}
             catch{t.Finish();throw;}
-            t.clock.Restart();t.timer.Start();
+            // The new page's first paint (layout, cached layers, the play screen's textures) happens now, under the
+            // snapshot, so it does not stall the doors once they start moving.
+            RedrawWindow(owner.Handle,IntPtr.Zero,IntPtr.Zero,0x100|0x80); // RDW_UPDATENOW | RDW_ALLCHILDREN
+            t.Prepare();
+            t.clock.Restart();DisplayClock.Add(t.frame);
         }
 
         ShutterTransition(Form owner,Bitmap snapshot,ShutterCard card){
@@ -55,8 +59,8 @@ namespace VoltexScope {
             k=Math.Min(w,h)/1080f;
             seamTop=w/2f+.074f*h;seamBottom=w/2f-.074f*h;travel=w/2f+.074f*h+40*k;
             CreateSurface();
-            leftDoor=Door(true);rightDoor=Door(false);
-            timer.Tick+=delegate{
+            leftDoor=Door(true,out leftX);rightDoor=Door(false,out rightX);
+            frame=delegate{
                 double ms=clock.Elapsed.TotalMilliseconds;
                 if(ms>=OpenEnd)Finish();else Render(ms);
             };
@@ -70,13 +74,14 @@ namespace VoltexScope {
             base.WndProc(ref m);
         }
         void Finish(){
-            timer.Stop();if(current==this)current=null;
+            DisplayClock.Remove(frame);if(current==this)current=null;
             if(!IsDisposed)Close();
         }
         protected override void Dispose(bool disposing){
             if(disposing){
-                timer.Dispose();snapshot.Dispose();
-                if(leftDoor!=null)leftDoor.Dispose();if(rightDoor!=null)rightDoor.Dispose();
+                DisplayClock.Remove(frame);snapshot.Dispose();
+                if(leftDoor!=null)leftDoor.Dispose();if(rightDoor!=null)rightDoor.Dispose();if(plate!=null)plate.Dispose();
+                if(glowGraphics!=null)glowGraphics.Dispose();if(glow!=null)glow.Dispose();if(face!=null)face.Dispose();
                 if(g!=null)g.Dispose();if(surface!=null)surface.Dispose();
             }
             if(memDc!=IntPtr.Zero){SelectObject(memDc,oldBitmap);DeleteDC(memDc);memDc=IntPtr.Zero;}
@@ -84,6 +89,12 @@ namespace VoltexScope {
             base.Dispose(disposing);
         }
 
+        // Loads the textures and builds the cached pictures before the clock starts, so the frames that first need them do not stall.
+        void Prepare(){
+            UiSkin.Image(Parts[0].Id);UiSkin.Image("ver07/shutter:logo_parts_02");
+            if(UiSkin.Image(Parts[1].Id)!=null)face=EmblemFace();
+            if(card!=null)plate=Nameplate();
+        }
         static double Clamp(double v){return v<0?0:v>1?1:v;}
         static double OutCubic(double t){t=1-t;return 1-t*t*t;}
         static double OutBack(double t){const double c=1.6;t-=1;return 1+(c+1)*t*t*t+c*t*t;}
@@ -101,13 +112,18 @@ namespace VoltexScope {
             if(dib==IntPtr.Zero)throw new InvalidOperationException("无法创建转场画面。");
             oldBitmap=SelectObject(memDc,dib);
             surface=new Bitmap(w,h,w*4,PixelFormat.Format32bppPArgb,bits);
-            g=Graphics.FromImage(surface);g.SmoothingMode=SmoothingMode.AntiAlias;g.InterpolationMode=InterpolationMode.HighQualityBilinear;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
+            g=Graphics.FromImage(surface);g.SmoothingMode=SmoothingMode.AntiAlias;g.InterpolationMode=InterpolationMode.Bilinear;g.PixelOffsetMode=PixelOffsetMode.HighQuality; // moving parts: plain bilinear keeps frames short
         }
 
-        // A door in its closed position: slanted slab, fine triangular lattice, guide rails and the glowing seam.
-        Bitmap Door(bool left){
-            var bmp=new Bitmap(w,h,PixelFormat.Format32bppPArgb);
+        // A door in its closed position: slanted slab, fine triangular lattice, guide rails and the glowing seam. The bitmap
+        // covers only the door's own span (x is where it starts), so each frame blends about half as many pixels.
+        Bitmap Door(bool left,out int x){
+            int glow=(int)Math.Ceiling(20*k)+2;
+            x=left?0:Math.Max(0,(int)Math.Floor(Math.Min(seamTop,seamBottom))-glow);
+            int right=left?Math.Min(w,(int)Math.Ceiling(Math.Max(seamTop,seamBottom))+glow):w;
+            var bmp=new Bitmap(Math.Max(1,right-x),h,PixelFormat.Format32bppPArgb);
             using(var d=Graphics.FromImage(bmp)){
+                d.TranslateTransform(-x,0);
                 d.SmoothingMode=SmoothingMode.AntiAlias;
                 var pts=left?new[]{new PointF(-2,0),new PointF(seamTop,0),new PointF(seamBottom,h),new PointF(-2,h)}
                             :new[]{new PointF(seamTop,0),new PointF(w+2,0),new PointF(w+2,h),new PointF(seamBottom,h)};
@@ -132,23 +148,42 @@ namespace VoltexScope {
         }
 
         void Render(double ms){
-            g.Clear(Color.Transparent);
-            if(ms<CloseEnd)g.DrawImageUnscaled(snapshot,0,0);
+            // before the doors meet the opaque snapshot replaces the whole surface; afterwards the open gap must be clear
+            if(ms<CloseEnd){g.CompositingMode=CompositingMode.SourceCopy;Blit(snapshot,0);g.CompositingMode=CompositingMode.SourceOver;}
+            else g.Clear(Color.Transparent);
             float p=(float)ClosedAmount(ms),o=(1-p)*travel;
-            if(p>0){g.DrawImageUnscaled(leftDoor,(int)Math.Round(-o),0);g.DrawImageUnscaled(rightDoor,(int)Math.Round(o),0);}
+            if(p>0){Blit(leftDoor,leftX-(int)Math.Round(o));Blit(rightDoor,rightX+(int)Math.Round(o));}
             Flash(ms);Emblem(ms);Nameplate(ms);
             Present();
         }
+        // Pixel-for-pixel copy at x (the bitmaps' resolution may differ from the surface's, so no unscaled drawing).
+        void Blit(Bitmap image,int x){g.DrawImage(image,new Rectangle(x,0,image.Width,image.Height),0,0,image.Width,image.Height,GraphicsUnit.Pixel);}
+        // Wash, bloom and light streak at the moment the doors meet. The wash and the bloom are smooth gradients, so they
+        // are drawn at a quarter of the window's resolution and copied up without filtering (GDI+ filtering of a picture
+        // this large, or a full-size gradient, costs several frames); the thin streak stays at full resolution.
         void Flash(double ms){
             if(ms<CloseEnd-10 || ms>CloseEnd+150)return;
-            float t=(float)Clamp((ms-(CloseEnd-10))/160),a=1-t,cx=w/2f,cy=h/2f;
-            using(var bloom=new GraphicsPath()){
-                float rx=(520+380*t)*k,ry=(300+140*t)*k;bloom.AddEllipse(cx-rx,cy-ry,rx*2,ry*2);
-                using(var pb=new PathGradientBrush(bloom){CenterColor=Color.FromArgb((int)(150*a),220,255,170),SurroundColors=new[]{Color.FromArgb(0,220,255,170)}})g.FillPath(pb,bloom);
+            float t=(float)Clamp((ms-(CloseEnd-10))/160),a=1-t;
+            const int quarter=4;
+            if(glow==null){
+                glow=new Bitmap(Math.Max(1,(w+quarter-1)/quarter),Math.Max(1,(h+quarter-1)/quarter),PixelFormat.Format32bppPArgb);
+                glowGraphics=Graphics.FromImage(glow);glowGraphics.SmoothingMode=SmoothingMode.AntiAlias;
             }
+            var q=glowGraphics;
+            q.CompositingMode=CompositingMode.SourceCopy;
+            using(var b=new SolidBrush(Color.FromArgb((int)(34*a),230,255,200)))q.FillRectangle(b,0,0,glow.Width,glow.Height);
+            q.CompositingMode=CompositingMode.SourceOver;
+            float cx=glow.Width/2f,cy=glow.Height/2f,kq=k/quarter;
+            using(var bloom=new GraphicsPath()){
+                float rx=(520+380*t)*kq,ry=(300+140*t)*kq;bloom.AddEllipse(cx-rx,cy-ry,rx*2,ry*2);
+                using(var pb=new PathGradientBrush(bloom){CenterColor=Color.FromArgb((int)(150*a),220,255,170),SurroundColors=new[]{Color.FromArgb(0,220,255,170)}})q.FillPath(pb,bloom);
+            }
+            var mode=g.InterpolationMode;var offset=g.PixelOffsetMode;
+            g.InterpolationMode=InterpolationMode.NearestNeighbor;g.PixelOffsetMode=PixelOffsetMode.Half;
+            g.DrawImage(glow,new Rectangle(0,0,glow.Width*quarter,glow.Height*quarter),0,0,glow.Width,glow.Height,GraphicsUnit.Pixel);
+            g.InterpolationMode=mode;g.PixelOffsetMode=offset;
             var streak=UiSkin.Image("ver07/shutter:logo_parts_02");
-            if(streak!=null){float sw=w*(.9f+.9f*t),sh=sw*streak.Height/streak.Width*.6f;UiSkin.Draw(g,"ver07/shutter:logo_parts_02",new RectangleF(cx-sw/2,cy-sh/2,sw,sh),a);}
-            using(var b=new SolidBrush(Color.FromArgb((int)(34*a),230,255,200)))g.FillRectangle(b,0,0,w,h);
+            if(streak!=null){float sw=w*(.9f+.9f*t),sh=sw*streak.Height/streak.Width*.6f;UiSkin.Draw(g,"ver07/shutter:logo_parts_02",new RectangleF((w-sw)/2,(h-sh)/2,sw,sh),a);}
         }
 
         // Emblem parts are placed by their own measured centres (fitted from the texture outlines), not their image centres:
@@ -165,13 +200,15 @@ namespace VoltexScope {
             new Part("ver07/shutter:logo_parts_11",161.2f,160.5f,155.5f,1.12f),  // lime ring
             new Part("ver07/shutter:logo_parts_04",188f,113.7f,(321f-10f)*2/3,.66f) // ∇ by its centroid; circumradius is 2/3 of its height
         };
+        // The emblem's scale at the start of its bounce.
+        const float EmblemMax=1.35f;
         void Emblem(double ms){
             if(ms<300)return;
             double a,s;
-            if(ms<HoldEnd){double t=Clamp((ms-300)/180);s=1.35-.35*OutBack(t);a=Clamp((ms-300)/90);}
+            if(ms<HoldEnd){double t=Clamp((ms-300)/180);s=EmblemMax-.35*OutBack(t);a=Clamp((ms-300)/90);}
             else{double t=Clamp((ms-HoldEnd)/150);s=1+.28*OutCubic(t);a=1-t;}
             if(a<=0)return;
-            float cx=w/2f,cy=h*.4f,R=(float)(170*k*s),alpha=(float)a,spin=(float)(ms*.22),pulse=(float)(.75+.25*Math.Sin(ms/70));
+            float cx=w/2f,cy=h*.4f,R=(float)(170*k*s),alpha=(float)a,spin=(float)(ms*.22);
             if(UiSkin.Image(Parts[1].Id)==null){
                 // without the game's textures: a lime ring and a ∇ in the same proportions
                 using(var pen=new Pen(Color.FromArgb((int)(230*alpha),UiSkin.Lime),6*k))g.DrawEllipse(pen,cx-R,cy-R,2*R,2*R);
@@ -180,13 +217,43 @@ namespace VoltexScope {
                     g.DrawPolygon(pen,new[]{new PointF(cx-r*.866f,cy-r*.5f),new PointF(cx+r*.866f,cy-r*.5f),new PointF(cx,cy+r)});
                 return;
             }
-            for(int i=0;i<Parts.Length;i++){
-                var part=Parts[i];var img=UiSkin.Image(part.Id);if(img==null)continue;
-                float scale=R*part.Radius/part.NativeR,partAlpha=alpha*(i==2?.9f:i==4?pulse:1);
-                var state=g.Save();g.TranslateTransform(cx,cy);if(i==0)g.RotateTransform(spin);
-                UiSkin.Draw(g,part.Id,new RectangleF(-part.Px*scale,-part.Py*scale,img.Width*scale,img.Height*scale),partAlpha);
+            // the turning bezel goes underneath, then the fixed parts as one picture
+            var bezel=Parts[0];var bezelImage=UiSkin.Image(bezel.Id);
+            if(bezelImage!=null){
+                float scale=R*bezel.Radius/bezel.NativeR;
+                var state=g.Save();g.TranslateTransform(cx,cy);g.RotateTransform(spin);
+                UiSkin.Draw(g,bezel.Id,new RectangleF(-bezel.Px*scale,-bezel.Py*scale,bezelImage.Width*scale,bezelImage.Height*scale),alpha);
                 g.Restore(state);
             }
+            if(face==null)face=EmblemFace();
+            float size=face.Width*(float)s;var dest=new RectangleF(cx-size/2,cy-size/2,size,size);
+            // at rest (scale 1, fully shown) the picture is copied pixel for pixel, which is far cheaper than resampling it
+            if(alpha>=1 && Math.Abs(s-1)<.002)g.DrawImage(face,new Rectangle((int)Math.Round(cx-face.Width/2f),(int)Math.Round(cy-face.Height/2f),face.Width,face.Height),0,0,face.Width,face.Height,GraphicsUnit.Pixel);
+            else if(alpha>=1)g.DrawImage(face,dest);
+            else using(var ia=new ImageAttributes()){
+                ia.SetColorMatrix(new ColorMatrix{Matrix33=alpha});
+                g.DrawImage(face,new[]{dest.Location,new PointF(dest.Right,dest.Top),new PointF(dest.Left,dest.Bottom)},new RectangleF(0,0,face.Width,face.Height),GraphicsUnit.Pixel,ia);
+            }
+        }
+        // Every part except the bezel, composed once around its common centre at the resting scale.
+        Bitmap EmblemFace(){
+            float R=170*k,half=1;
+            for(int i=1;i<Parts.Length;i++){
+                var part=Parts[i];var img=UiSkin.Image(part.Id);if(img==null)continue;
+                float scale=R*part.Radius/part.NativeR;
+                half=Math.Max(half,Math.Max(Math.Max(part.Px,img.Width-part.Px),Math.Max(part.Py,img.Height-part.Py))*scale);
+            }
+            int side=(int)Math.Ceiling(half*2)+2;
+            var bmp=new Bitmap(side,side,PixelFormat.Format32bppPArgb);
+            using(var e=Graphics.FromImage(bmp)){
+                e.InterpolationMode=InterpolationMode.HighQualityBicubic;e.PixelOffsetMode=PixelOffsetMode.HighQuality;e.TranslateTransform(side/2f,side/2f);
+                for(int i=1;i<Parts.Length;i++){
+                    var part=Parts[i];var img=UiSkin.Image(part.Id);if(img==null)continue;
+                    float scale=R*part.Radius/part.NativeR;
+                    UiSkin.Draw(e,part.Id,new RectangleF(-part.Px*scale,-part.Py*scale,img.Width*scale,img.Height*scale),i==2?.9f:1);
+                }
+            }
+            return bmp;
         }
         void Nameplate(double ms){
             if(card==null || ms<380)return;
@@ -194,22 +261,35 @@ namespace VoltexScope {
             if(ms<HoldEnd){double t=Clamp((ms-380)/140);a=t;lift=(1-OutCubic(t))*28;}
             else{double t=Clamp((ms-HoldEnd)/110);a=1-t;lift=0;}
             if(a<=0)return;
-            float cx=w/2f,y=(float)(h*.4f+238*k+lift*k),alpha=(float)a,pw=660*k,ph=107*k;
-            var plate=new RectangleF(cx-pw/2,y,pw,ph);
-            if(!UiSkin.Draw(g,"ver07/play_now:7_nameplate",plate,alpha))
-                UiSkin.Slant(g,plate,ph*.3f,Color.FromArgb((int)(220*alpha),12,18,24),Color.FromArgb((int)(220*alpha),UiSkin.Lime),1.5f);
-            var white=Color.FromArgb((int)(255*alpha),Color.White);
-            UiSkin.Text(g,card.Title,UiSkin.Title,34*k,white,cx,y+ph/2,1,false,FontStyle.Regular,pw*.85f);
-            float py=y+ph+31*k,left=cx;
-            if(card.Kind.Length>0){
-                float lw=150*k,lh=lw*52/202;left=cx-lw-12*k;
-                string id="ver07/psd_level:level_small_"+card.Kind.ToLowerInvariant();
-                if(UiSkin.Draw(g,id,new RectangleF(left,py-lh/2,lw,lh),alpha))
-                    UiSkin.Text(g,card.Level,UiSkin.Digits,lh*.36f,white,left+(164f-14)/178*lw,py-lh/2+25f*lh/52,2);
-                else UiSkin.Text(g,card.Kind+"  "+card.Level,UiSkin.Latin,18*k,white,left+lw/2,py,1);
-                left=cx+12*k;
+            if(plate==null)plate=Nameplate();
+            float y=(float)(h*.4f+238*k+lift*k);
+            using(var ia=new ImageAttributes()){
+                ia.SetColorMatrix(new ColorMatrix{Matrix33=(float)a});
+                g.DrawImage(plate,new Rectangle((w-plate.Width)/2,(int)Math.Round(y),plate.Width,plate.Height),0,0,plate.Width,plate.Height,GraphicsUnit.Pixel,ia);
             }
-            UiSkin.Text(g,card.Artist,UiSkin.Subtitle,24*k,Color.FromArgb((int)(255*alpha),UiSkin.Muted),card.Kind.Length>0?left:cx,py,card.Kind.Length>0?0:1,false,FontStyle.Regular,pw*.45f);
+        }
+        // The nameplate and the line under it, drawn once at full opacity; frames only fade and lift the bitmap.
+        Bitmap Nameplate(){
+            float pw=660*k,ph=107*k;
+            var bmp=new Bitmap((int)Math.Ceiling(pw)+2,(int)Math.Ceiling(ph+62*k),PixelFormat.Format32bppPArgb);
+            using(var p=Graphics.FromImage(bmp)){
+                p.SmoothingMode=SmoothingMode.AntiAlias;p.InterpolationMode=InterpolationMode.HighQualityBilinear;p.PixelOffsetMode=PixelOffsetMode.HighQuality;
+                float cx=bmp.Width/2f;var box=new RectangleF(cx-pw/2,0,pw,ph);
+                if(!UiSkin.Draw(p,"ver07/play_now:7_nameplate",box))
+                    UiSkin.Slant(p,box,ph*.3f,Color.FromArgb(220,12,18,24),Color.FromArgb(220,UiSkin.Lime),1.5f);
+                UiSkin.Text(p,card.Title,UiSkin.Title,34*k,Color.White,cx,ph/2,1,false,FontStyle.Regular,pw*.85f);
+                float py=ph+31*k,left=cx;
+                if(card.Kind.Length>0){
+                    float lw=150*k,lh=lw*52/202;left=cx-lw-12*k;
+                    string id="ver07/psd_level:level_small_"+card.Kind.ToLowerInvariant();
+                    if(UiSkin.Draw(p,id,new RectangleF(left,py-lh/2,lw,lh)))
+                        UiSkin.Text(p,card.Level,UiSkin.Digits,lh*.36f,Color.White,left+(164f-14)/178*lw,py-lh/2+25f*lh/52,2);
+                    else UiSkin.Text(p,card.Kind+"  "+card.Level,UiSkin.Latin,18*k,Color.White,left+lw/2,py,1);
+                    left=cx+12*k;
+                }
+                UiSkin.Text(p,card.Artist,UiSkin.Subtitle,24*k,UiSkin.Muted,card.Kind.Length>0?left:cx,py,card.Kind.Length>0?0:1,false,FontStyle.Regular,pw*.45f);
+            }
+            return bmp;
         }
         void Present(){
             var screen=new NativePoint{X=Left,Y=Top};var size=new NativeSize{Cx=w,Cy=h};var source=new NativePoint();
@@ -225,6 +305,7 @@ namespace VoltexScope {
             public int Size,Width,Height;public short Planes,BitCount;public int Compression,SizeImage,XPelsPerMeter,YPelsPerMeter,ClrUsed,ClrImportant;
         }
         [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr hwnd,int index);
+        [DllImport("user32.dll")] static extern bool RedrawWindow(IntPtr hwnd,IntPtr rect,IntPtr region,uint flags);
         [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int cx,int cy,uint flags);
         [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(IntPtr hwnd,IntPtr screenDc,ref NativePoint position,ref NativeSize size,
             IntPtr sourceDc,ref NativePoint source,int key,ref BlendFunction blend,int flags);

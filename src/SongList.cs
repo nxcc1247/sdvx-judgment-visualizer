@@ -9,7 +9,7 @@ using System.Windows.Forms;
 
 namespace VoltexScope {
     // Song list of the select page with pixel scrolling. The wheel and touchpads move a target position and the view
-    // glides to it every frame; dragging the scroll bar follows the pointer directly. Rows are painted by
+    // glides to it on every display refresh; dragging the scroll bar follows the pointer directly. Rows are painted by
     // the page once into cached bitmaps, so scrolling only copies them over the page background that shows through.
     internal sealed class SongList : Control {
         internal delegate void RowPainter(Graphics g,Song song,Rectangle area,bool selected,bool hover);
@@ -17,29 +17,33 @@ namespace VoltexScope {
         readonly List<Song> items=new List<Song>();
         readonly Dictionary<int,RowImage> rows=new Dictionary<int,RowImage>();
         readonly RowPainter paintRow;
-        readonly Timer glide=new Timer{Interval=15};
+        readonly Action frame;
         readonly Stopwatch clock=new Stopwatch();
         int selected=-1,hover=-1,rowHeight=110;
         float offset,target;
-        bool dragging;float dragStart,dragOffset;
+        bool gliding,dragging;float dragStart,dragOffset;
         Point pointer=new Point(-1,-1);
         internal event EventHandler SelectedIndexChanged,Activated;
 
         internal SongList(RowPainter paintRow){
-            this.paintRow=paintRow;
+            this.paintRow=paintRow;frame=Step;
             SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.Selectable|
                 ControlStyles.ResizeRedraw|ControlStyles.SupportsTransparentBackColor,true);
             BackColor=Color.Transparent;TabStop=true;AccessibleName=Text="曲目列表";AccessibleRole=AccessibleRole.List;
-            glide.Tick+=delegate{Step();};
         }
         protected override void Dispose(bool disposing){
-            if(disposing){glide.Dispose();ClearRows();}
+            if(disposing){DisplayClock.Remove(frame);ClearRows();}
             base.Dispose(disposing);
         }
         // Drops every cached row, for changes that affect all of them (the preferred difficulty, filters, sizes).
         internal void ClearRows(){
             foreach(var row in rows.Values)row.Image.Dispose();
             rows.Clear();Invalidate();
+        }
+        // Repaints the rows of one song, for example when its jacket has finished loading.
+        internal void RefreshSong(Song song){
+            foreach(var index in rows.Keys.Where(i=>i<items.Count && items[i]==song).ToArray()){rows[index].Image.Dispose();rows.Remove(index);}
+            Invalidate();
         }
         Bitmap Row(int index,int width){
             bool isSelected=index==selected,isHover=index==hover;
@@ -85,8 +89,8 @@ namespace VoltexScope {
         float Clamp(float v){return Math.Max(0,Math.Min(Max,v));}
         void ScrollTo(float value,bool animate){
             target=Clamp(value);
-            if(!animate || !Motion.Allowed){offset=target;glide.Stop();Invalidate();return;}
-            if(!glide.Enabled){clock.Restart();glide.Start();}
+            if(!animate || !Motion.Allowed){offset=target;StopGlide();Invalidate();return;}
+            if(!gliding){gliding=true;clock.Restart();DisplayClock.Add(frame);}
         }
         void ScrollIntoView(int index,bool animate){
             if(index<0)return;
@@ -98,9 +102,10 @@ namespace VoltexScope {
             double dt=Math.Min(.05,clock.Elapsed.TotalSeconds);clock.Restart();
             float move=(float)(1-Math.Exp(-dt/.07));
             offset+=(target-offset)*move;
-            if(Math.Abs(target-offset)<.5f){offset=target;glide.Stop();}
+            if(Math.Abs(target-offset)<.5f){offset=target;StopGlide();}
             UpdateHover();Invalidate();
         }
+        void StopGlide(){if(gliding){gliding=false;DisplayClock.Remove(frame);}}
         int RowAt(int y){int i=(int)((y+offset)/rowHeight);return y<0 || i<0 || i>=items.Count?-1:i;}
         void UpdateHover(){
             int next=pointer.X<0 || pointer.X>=Width-ScrollWidth?-1:RowAt(pointer.Y);
@@ -136,7 +141,7 @@ namespace VoltexScope {
             base.OnMouseMove(e);pointer=e.Location;
             if(dragging){
                 float travel=Height-Thumb.Height;
-                if(travel>0){offset=target=Clamp(dragOffset+(e.Y-dragStart)*Max/travel);glide.Stop();Invalidate();}
+                if(travel>0){offset=target=Clamp(dragOffset+(e.Y-dragStart)*Max/travel);StopGlide();Invalidate();}
                 return;
             }
             UpdateHover();
