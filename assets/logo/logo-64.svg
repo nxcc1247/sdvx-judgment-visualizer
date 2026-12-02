@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+<title>VOLTEX STUDIO</title>
+<defs>
+  <linearGradient id="chrome" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#FFFFFF"/><stop offset="0.16" stop-color="#C7D0D8"/>
+    <stop offset="0.34" stop-color="#56616C"/><stop offset="0.5" stop-color="#F3F7FA"/>
+    <stop offset="0.64" stop-color="#8C97A2"/><stop offset="0.82" stop-color="#363E47"/>
+    <stop offset="1" stop-color="#D9E1E8"/>
+  </linearGradient>
+  <linearGradient id="panel" x1="0" y1="0" x2="0.4" y2="1">
+    <stop offset="0" stop-color="#132131"/><stop offset="0.55" stop-color="#080C12"/><stop offset="1" stop-color="#1E0E2C"/>
+  </linearGradient>
+  <linearGradient id="gloss" x1="0" y1="0" x2="0.55" y2="0.7">
+    <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.10"/><stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0.02"/><stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0"/>
+  </linearGradient>
+  <linearGradient id="early" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#FF8AD8"/><stop offset="1" stop-color="#FF4FB8"/></linearGradient>
+  <linearGradient id="late" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#50D7FF"/><stop offset="1" stop-color="#9AEBFF"/></linearGradient>
+  <radialGradient id="streak" cx="0.5" cy="0.5" r="0.5">
+    <stop offset="0" stop-color="#F2FFD2"/><stop offset="0.35" stop-color="#C4F45A" stop-opacity="0.85"/><stop offset="1" stop-color="#C4F45A" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="flare" cx="0.5" cy="0.5" r="0.5">
+    <stop offset="0" stop-color="#FFFFFF"/><stop offset="0.4" stop-color="#C4F45A" stop-opacity="0.6"/><stop offset="1" stop-color="#C4F45A" stop-opacity="0"/>
+  </radialGradient>
+  <pattern id="hex" patternUnits="userSpaceOnUse" width="15" height="8.66"><path d="M0,4.33 L2.5,0 L7.5,0 L10,4.33 L7.5,8.66 L2.5,8.66 Z M10,4.33 L15,4.33" fill="none" stroke="#C4F45A" stroke-width="0.7"/></pattern>
+  <clipPath id="inner"><polygon points="69.89,41 218.11,41 223,45.89 223,178.11 186.11,215 37.89,215 33,210.11 33,77.89"/></clipPath>
+  <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="4"/></filter>
+  <filter id="glowS" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="1.6"/></filter>
+  <filter id="glowL" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="10"/></filter>
+</defs>
+  <polygon points="68,30 220,30 234,44 234,180 188,226 36,226 22,212 22,76" fill="#05070A" opacity="0.6" transform="translate(0 3)" filter="url(#glowS)"/>
+  <polygon points="68,30 220,30 234,44 234,180 188,226 36,226 22,212 22,76" fill="url(#chrome)"/>
+  <polygon points="68,30 220,30 234,44 234,180 188,226 36,226 22,212 22,76" fill="none" stroke="#FFFFFF" stroke-opacity="0.65" stroke-width="1.2"/>
+  <polygon points="69.89,41 218.11,41 223,45.89 223,178.11 186.11,215 37.89,215 33,210.11 33,77.89" fill="#05070A" stroke="#05070A" stroke-width="5"/>
+  <polygon points="69.89,41 218.11,41 223,45.89 223,178.11 186.11,215 37.89,215 33,210.11 33,77.89" fill="url(#panel)"/>
+  <g clip-path="url(#inner)">
+    <rect width="256" height="256" fill="url(#hex)" opacity="0.13"/>
+    <ellipse cx="128" cy="236" rx="120" ry="60" fill="#8A6CFF" opacity="0.25" filter="url(#glowL)"/>
+    <polygon points="69.89,41 218.11,41 223,45.89 223,178.11 186.11,215 37.89,215 33,210.11 33,77.89" fill="url(#gloss)"/>
+    <polygon points="70,113 126,113 134.64,89 78.64,89" fill="url(#early)" opacity="0.8" filter="url(#glow)"/>
+    <polygon points="186,143 130,143 121.36,167 177.36,167" fill="url(#late)" opacity="0.8" filter="url(#glow)"/>
+    <polygon points="70,113 126,113 134.64,89 78.64,89" fill="url(#early)" stroke="#FFFFFF" stroke-opacity="0.6" stroke-width="1.2"/>
+    <polygon points="186,143 130,143 121.36,167 177.36,167" fill="url(#late)" stroke="#FFFFFF" stroke-opacity="0.6" stroke-width="1.2"/>
+  </g>
+  
+  <polygon points="69.89,41 218.11,41 223,45.89 223,178.11 186.11,215 37.89,215 33,210.11 33,77.89" fill="none" stroke="#C4F45A" stroke-width="3" filter="url(#glowS)"/>
+  <polygon points="69.89,41 218.11,41 223,45.89 223,178.11 186.11,215 37.89,215 33,210.11 33,77.89" fill="none" stroke="#C4F45A" stroke-width="1.6"/>
+  <polygon points="4,123 252,123 252,133 4,133" fill="#C4F45A" filter="url(#glow)"/>
+  <polygon points="4,123 252,123 252,133 4,133" fill="#C4F45A"/>
+  <ellipse cx="128" cy="128" rx="127" ry="11" fill="url(#streak)" opacity="0.35"/>
+  <ellipse cx="128" cy="128" rx="127" ry="2.2" fill="url(#streak)"/>
+  <ellipse cx="128" cy="128" rx="18" ry="18" fill="url(#flare)" opacity="0.8"/>
+  <ellipse cx="128" cy="128" rx="1.6" ry="16" fill="url(#flare)"/>
+</svg>

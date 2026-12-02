@@ -151,6 +151,8 @@ namespace VoltexScope {
         public Studio(string file) {
             uiScale=DeviceDpi/96f; // fixed pixel sizes below are written for 96 DPI
             Text="SDVX 判定工作台";BackColor=ReplayArt.Page;ForeColor=Palette.Text;
+            // The window and taskbar icon; build.ps1 embeds assets/logo/VoltexStudio.ico (a form without one shows the WinForms default).
+            using(var s=typeof(Studio).Assembly.GetManifestResourceStream("VoltexStudio.ico"))if(s!=null)Icon=new Icon(s);
             Font=new Font("Microsoft YaHei UI",9); AutoScaleMode=AutoScaleMode.Dpi;
             StartPosition=FormStartPosition.CenterScreen;MinimumSize=new Size(700,575);
             // The replay page is laid out on a 16:9 design, so the first window is a 16:9 share of the screen.

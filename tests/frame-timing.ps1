@@ -8,12 +8,16 @@ $priorProfile=$env:VOLTEX_REPLAY_DIR
 try {
     if($Revision){
         $archive=Join-Path $temp 'sources.zip'
-        git -C $project archive -o $archive $Revision -- src build.ps1
+        $paths=@('src','build.ps1')
+        if(git -C $project ls-tree --name-only $Revision -- assets/logo/VoltexStudio.ico){$paths+='assets/logo/VoltexStudio.ico'}
+        git -C $project archive -o $archive $Revision -- @paths
         if($LASTEXITCODE){throw 'Revision not found'}
         Expand-Archive -LiteralPath $archive -DestinationPath $temp
     }else{
         Copy-Item -LiteralPath (Join-Path $project 'src') -Destination $temp -Recurse
         Copy-Item -LiteralPath (Join-Path $project 'build.ps1') -Destination $temp
+        $null=New-Item -ItemType Directory -Path (Join-Path $temp 'assets\logo')
+        Copy-Item -LiteralPath (Join-Path $project 'assets\logo\VoltexStudio.ico') -Destination (Join-Path $temp 'assets\logo')
     }
     Copy-Item -LiteralPath (Join-Path $project 'NAudio.dll') -Destination $temp
     $display=Join-Path $temp 'src\Display.cs'
