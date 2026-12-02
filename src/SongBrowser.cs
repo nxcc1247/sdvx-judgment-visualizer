@@ -1,26 +1,32 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace VoltexScope {
+    // Song select page. The layout follows a 1920x1080 design scaled to the window; every control keeps its
+    // original text so keyboard use, screen readers and the UI tests behave as before.
     internal sealed class SongBrowser : UserControl {
+        const float DesignW=1920,DesignH=1080;
         readonly TextBox search=new TextBox();
         readonly ComboBox kind=new ComboBox(),level=new ComboBox();
-        readonly TableLayoutPanel difficulty=Table(3);
-        readonly Label noCover=TextLabel("暂无曲绘",11,Palette.Muted);
-        readonly ListBox list=new ListBox();
-        readonly Label count,track,artist,info,status;
-        readonly PictureBox cover=new PictureBox();
-        readonly Button practice,play,preview;
+        readonly List<LevelPlate> plates=new List<LevelPlate>();
+        readonly SongList list;
+        readonly AccessibleCaption titleCaption=new AccessibleCaption();
+        readonly Label count=new Label(),status=new Label();
+        readonly GameButton practice=new GameButton("游戏内练习",GameButtonLook.Primary),play=new GameButton("演示谱面",GameButtonLook.Secondary),
+            preview=new GameButton("试听"),rootButton=new GameButton("曲库位置"),importButton=new GameButton("导入文件…"),backButton=new GameButton("返回工作台");
         readonly Timer delay=new Timer{Interval=320},finish=new Timer();
         readonly SongAudio sample=new SongAudio();
         readonly Dictionary<string,Image> thumbs=new Dictionary<string,Image>();
         readonly Queue<string> thumbOrder=new Queue<string>();
         readonly Action<Song,SongChart,bool> choose;
+        Image cover;
         List<Song> songs=new List<Song>();
         string root,preferred="EXH";
         internal string LibraryRoot {get{return root;}}
@@ -28,74 +34,133 @@ namespace VoltexScope {
         System.Threading.CancellationTokenSource scanStop;
         readonly Timer retry=new Timer{Interval=6000};
         bool filtering,loading,active;
-        Song Current {get{return list.SelectedItem as Song;}}
+        float k=1,ox,oy;
+        Song Current {get{return list.SelectedSong;}}
         SongChart Chart;
         string Category {get{return kind.SelectedIndex<=0?null:kind.Text;}}
         int Grade {get{return Math.Max(0,level.SelectedIndex);}}
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr h,int msg,IntPtr w,string l);
         public SongBrowser(Action<Song,SongChart,bool> choose,Action back,Action import){
-            this.choose=choose;
-            Dock=DockStyle.Fill;BackColor=Palette.Bg;ForeColor=Palette.Text;
-            Padding=new Padding(18,12,18,14);
-            var layout=Table(1);layout.RowCount=4;
-            Rows(layout,54,62,-1,26);Controls.Add(layout);
-            var header=Table(4);header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            foreach(int width in new[]{92,94,100})header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,width));
-            header.Controls.Add(TextLabel("本地曲库",19,Palette.Text),0,0);
-            header.Controls.Add(Button("曲库位置",PickRoot),1,0);
-            header.Controls.Add(Button("导入文件…",import),2,0);
-            header.Controls.Add(Button("返回工作台",back),3,0);layout.Controls.Add(header,0,0);
-            var filters=Table(3);
-            filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            filters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,102));filters.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,100));
-            Rows(filters,23,36);
-            filters.Controls.Add(TextLabel("搜索曲名、艺人或曲目 ID",9,Palette.Muted),0,0);
-            filters.Controls.Add(TextLabel("难度分类",9,Palette.Muted),1,0);filters.Controls.Add(TextLabel("等级",9,Palette.Muted),2,0);
-            search.AccessibleName="搜索曲库";search.Dock=DockStyle.Fill;search.Font=new Font(Font.FontFamily,11);
-            filters.Controls.Add(search,0,1);
-            Combo(kind,"难度分类");kind.Items.Add("全部难度");kind.SelectedIndex=0;filters.Controls.Add(kind,1,1);
-            Combo(level,"等级");level.Items.Add("全部等级");for(int i=1;i<=20;i++)level.Items.Add("Lv. "+i);
-            level.SelectedIndex=0;filters.Controls.Add(level,2,1);layout.Controls.Add(filters,0,1);
-            var body=Table(2);body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,54));body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,46));
-            list.Dock=DockStyle.Fill;list.IntegralHeight=false;list.DrawMode=DrawMode.OwnerDrawFixed;
-            list.BorderStyle=BorderStyle.None;list.ItemHeight=60;list.BackColor=Palette.Panel;list.ForeColor=Palette.Text;
-            list.AccessibleName="曲目列表";list.Margin=new Padding(0,4,9,4);list.DrawItem+=DrawSong;
-            body.Controls.Add(list,0,0);
-            var card=Table(1);card.BackColor=Palette.Panel;card.Padding=new Padding(14,8,14,10);card.Margin=new Padding(0,4,0,4);
-            Rows(card,-1,60,32,28,25,35,38,46,28);
-            cover.Dock=DockStyle.Fill;cover.SizeMode=PictureBoxSizeMode.Zoom;cover.AccessibleName="当前难度曲绘";cover.Margin=new Padding(0,6,0,8);
-            noCover.TextAlign=ContentAlignment.MiddleCenter;cover.Controls.Add(noCover);
-            card.Controls.Add(cover,0,0);
-            track=TextLabel("",16,Palette.Text);artist=TextLabel("",10,Palette.Muted);info=TextLabel("",9,Palette.Mint);
-            card.Controls.Add(track,0,1);card.Controls.Add(artist,0,2);card.Controls.Add(info,0,3);
-            card.Controls.Add(TextLabel("谱面难度",9,Palette.Muted),0,4);
-            for(int col=0;col<3;col++)difficulty.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100f/3));
-            card.Controls.Add(difficulty,0,5);
-            preview=Button("试听",TogglePreview);card.Controls.Add(preview,0,6);
-            var actions=Table(2);actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,48));actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,52));
-            play=Button("演示谱面",delegate{SelectChart(false);});practice=Button("游戏内练习",delegate{SelectChart(true);});
-            practice.BackColor=Palette.Mint;practice.ForeColor=Palette.Bg;actions.Controls.Add(play,0,0);actions.Controls.Add(practice,1,0);card.Controls.Add(actions,0,7);
-            status=TextLabel("",8,Palette.Muted);card.Controls.Add(status,0,8);
-            body.Controls.Add(card,1,0);layout.Controls.Add(body,0,2);
-            count=TextLabel("",9,Palette.Muted);layout.Controls.Add(count,0,3);
+            this.choose=choose;list=new SongList(DrawSong);
+            Dock=DockStyle.Fill;BackColor=Color.FromArgb(6,9,13);ForeColor=Color.White;AccessibleName="本地曲库";
+            SetStyle(ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint|ControlStyles.ResizeRedraw,true);
+            search.AccessibleName="搜索曲库";search.BorderStyle=BorderStyle.None;search.BackColor=UiSkin.Field;search.ForeColor=Color.White;
+            search.HandleCreated+=delegate{SendMessage(search.Handle,0x1501,(IntPtr)1,"搜索曲名、艺术家或曲目编号");}; // EM_SETCUEBANNER placeholder
+            Combo(kind,"难度分类");kind.Items.Add("全部难度");kind.SelectedIndex=0;
+            Combo(level,"等级");level.Items.Add("全部等级");for(int i=1;i<=20;i++)level.Items.Add("Lv. "+i);level.SelectedIndex=0;
+            list.BackColor=BackColor;list.ForeColor=Color.White;
+            Chrome.Dark(kind,"DarkMode_CFD");Chrome.Dark(level,"DarkMode_CFD"); // dark drop-down chrome
+            foreach(var l in new[]{count,status}){l.BackColor=Color.Transparent;l.ForeColor=UiSkin.Muted;l.AutoEllipsis=true;}
+            count.TextAlign=ContentAlignment.MiddleRight;status.TextAlign=ContentAlignment.MiddleLeft;
+            rootButton.Click+=delegate{PickRoot();};importButton.Click+=delegate{import();};backButton.Click+=delegate{back();};
+            preview.Click+=delegate{TogglePreview();};play.Click+=delegate{SelectChart(false);};practice.Click+=delegate{SelectChart(true);};
+            Controls.AddRange(new Control[]{search,kind,level,list,count,status,practice,play,preview,rootButton,importButton,backButton,titleCaption});
             search.TextChanged+=delegate{Filter();};kind.SelectedIndexChanged+=delegate{Filter();};level.SelectedIndexChanged+=delegate{Filter();};
-            list.SelectedIndexChanged+=delegate{if(!filtering)ShowSong();};list.DoubleClick+=delegate{SelectChart(false);};
+            list.SelectedIndexChanged+=delegate{if(!filtering)ShowSong();};list.Activated+=delegate{SelectChart(false);};
             delay.Tick+=delegate{delay.Stop();StartSample();};finish.Tick+=delegate{StopSample();};
             retry.Tick+=delegate{if(!active || loading)return;var found=Library.DefaultRoot();if(found!=null)Scan(found);};
         }
-        static TableLayoutPanel Table(int columns){
-            return new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=columns,Margin=Padding.Empty,RowCount=1};
+        static void Combo(ComboBox box,string name){
+            box.DropDownStyle=ComboBoxStyle.DropDownList;box.AccessibleName=name;
+            box.BackColor=Color.FromArgb(18,30,36);box.ForeColor=Color.White;box.DrawMode=DrawMode.OwnerDrawFixed;
+            box.DrawItem+=(s,e)=>{
+                if(e.Index<0)return;
+                bool hot=(e.State&DrawItemState.Selected)!=0 && (e.State&DrawItemState.ComboBoxEdit)==0;
+                using(var b=new SolidBrush(hot?Color.FromArgb(30,70,82):Color.FromArgb(18,30,36)))e.Graphics.FillRectangle(b,e.Bounds);
+                TextRenderer.DrawText(e.Graphics,box.Items[e.Index].ToString(),box.Font,e.Bounds,Color.White,
+                    TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
+            };
         }
-        static void Rows(TableLayoutPanel t,params int[] sizes){
-            t.RowCount=sizes.Length;
-            foreach(int v in sizes)t.RowStyles.Add(new RowStyle(v<0?SizeType.Percent:SizeType.Absolute,v<0?100:v));
+        // Two design canvases: 1920x1080 when the window is at least as wide as tall, 1080x1920 for portrait screens.
+        bool portrait;
+        float DesignWidth {get{return portrait?1080:1920;}}
+        float DesignHeight {get{return portrait?1920:1080;}}
+        float HeaderHeight {get{return portrait?176:96;}}
+        internal int HeaderBottom {get{return (int)(oy+HeaderHeight*k);}}
+        RectangleF D(float x,float y,float w,float h){return new RectangleF(ox+x*k,oy+y*k,w*k,h*k);}
+        void Place(Control c,float x,float y,float w,float h){var r=D(x,y,w,h);c.SetBounds((int)r.X,(int)r.Y,(int)r.Width,(int)r.Height);}
+        readonly Dictionary<Control,Font> ownFonts=new Dictionary<Control,Font>();
+        // Only fonts created here are disposed; a control without its own font reports the shared parent font.
+        // Control.Font keeps its current object when the new font is equal by value, so an unchanged size is skipped.
+        void SetFontSize(Control c,float px){
+            px=(float)Math.Round(Math.Max(8,px),1);
+            Font old;ownFonts.TryGetValue(c,out old);
+            if(old!=null && Math.Abs(old.Size-px)<.05f)return;
+            var font=new Font(UiSkin.Cjk,px,GraphicsUnit.Pixel);
+            c.Font=font;ownFonts[c]=font;
+            if(old!=null && !ReferenceEquals(c.Font,old))old.Dispose();
         }
-        static Label TextLabel(string value,int size,Color color){return new Label{Text=value,Dock=DockStyle.Fill,AutoEllipsis=true,
-            Margin=Padding.Empty,TextAlign=ContentAlignment.MiddleLeft,Font=new Font("Microsoft YaHei UI",size),ForeColor=color};}
-        static Button Button(string name,Action action){
-            var b=new Button{Text=name,Dock=DockStyle.Fill,FlatStyle=FlatStyle.Flat,BackColor=Palette.Panel,ForeColor=Palette.Text,
-                Margin=new Padding(3,5,3,5),Cursor=Cursors.Hand};b.FlatAppearance.BorderColor=Palette.Edge;b.Click+=delegate{action();};return b;
+        protected override void WndProc(ref Message m){
+            // the header strip works as the window caption of the form
+            if(m.Msg==Chrome.WM_NCHITTEST && PointToClient(Chrome.Screen(m)).Y<HeaderBottom){m.Result=(IntPtr)Chrome.HitTransparent;return;}
+            base.WndProc(ref m);
         }
-        static void Combo(ComboBox box,string name){box.DropDownStyle=ComboBoxStyle.DropDownList;box.AccessibleName=name;box.Dock=DockStyle.Fill;}
+        protected override void OnLayout(LayoutEventArgs e){
+            base.OnLayout(e);
+            if(ClientSize.Width<10 || ClientSize.Height<10)return;
+            portrait=ClientSize.Height>ClientSize.Width;
+            k=Math.Min(ClientSize.Width/DesignWidth,ClientSize.Height/DesignHeight);
+            ox=(ClientSize.Width-DesignWidth*k)/2;oy=(ClientSize.Height-DesignHeight*k)/2;
+            if(portrait){
+                Place(rootButton,60,110,190,46);Place(importButton,264,110,190,46);Place(backButton,468,110,190,46);
+                Place(preview,450,476,236,52);Place(practice,60,760,470,92);Place(play,550,760,470,92);
+                Place(search,94,922,500,30);
+                Place(kind,640,914,190,40);Place(level,840,914,190,40);
+                Place(count,620,966,400,28);Place(status,60,868,960,28);
+                Place(list,40,1000,1000,850);Place(titleCaption,450,222,570,56);
+            }else{
+                Place(rootButton,1140,26,180,46);Place(importButton,1334,26,180,46);Place(backButton,1528,26,180,46);
+                Place(preview,572,316,236,52);Place(practice,56,926,360,92);Place(play,430,926,360,92);
+                Place(search,914,136,500,30);
+                Place(kind,1462,132,190,40);Place(level,1666,132,190,40);
+                Place(count,1460,192,400,28);Place(status,60,890,740,28);
+                Place(list,866,230,1004,790);Place(titleCaption,72,618,740,56);
+            }
+            SetFontSize(search,22*k);
+            foreach(var box in new[]{kind,level}){SetFontSize(box,20*k);box.ItemHeight=Math.Max(16,(int)(30*k));}
+            SetFontSize(count,18*k);SetFontSize(status,18*k);
+            list.RowHeight=Math.Max(40,(int)(110*k));
+            LayoutPlates();Invalidate();
+        }
+        void LayoutPlates(){
+            int n=Math.Max(1,plates.Count);
+            float left=portrait?450:60,top=portrait?560:744,room=portrait?570:740,max=portrait?130:156;
+            float size=Math.Min(max,(room-(n-1)*20)/n);
+            for(int i=0;i<plates.Count;i++)Place(plates[i],left+i*(size+20),top+(max-size)/2,size,size);
+        }
+        protected override void OnPaintBackground(PaintEventArgs e){
+            var g=e.Graphics;g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
+            using(var bg=new LinearGradientBrush(ClientRectangle,Color.FromArgb(12,20,26),Color.FromArgb(4,6,10),90f))g.FillRectangle(bg,ClientRectangle);
+            UiSkin.Draw(g,"ver07/game_hud:hud_top_base_hex",new RectangleF(0,0,ClientSize.Width,(HeaderHeight+164)*k+oy),.18f);
+            using(var b=new LinearGradientBrush(new RectangleF(0,0,ClientSize.Width,HeaderBottom+1),Color.FromArgb(70,120,170,40),Color.FromArgb(0,0,0,0),90f))
+                g.FillRectangle(b,0,0,ClientSize.Width,HeaderBottom);
+            using(var line=new SolidBrush(UiSkin.Lime))g.FillRectangle(line,0,HeaderBottom-2*k,ClientSize.Width,Math.Max(2,3*k));
+        }
+        protected override void OnPaint(PaintEventArgs e){
+            var g=e.Graphics;g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
+            UiSkin.Text(g,"MUSIC SELECT",UiSkin.Latin,40*k,UiSkin.Lime,ox+60*k,oy+48*k,0,true);
+            UiSkin.Text(g,"本地曲库",UiSkin.Cjk,24*k,UiSkin.Muted,ox+380*k,oy+50*k);
+            var s=Current;
+            // jacket, numbers, title block: landscape stacks them in the left column, portrait puts the text beside the jacket
+            RectangleF frame=portrait?D(46,196,388,388):D(66,122,468,468),art=portrait?D(60,210,360,360):D(84,140,432,432);
+            UiSkin.Draw(g,"ver07/ms_sel:box_jk",frame);
+            UiSkin.Jacket(g,cover,art);
+            if(s!=null){
+                float infoX=portrait?450:580,bpmY=portrait?352:170,titleX=portrait?450:72,titleY=portrait?250:646,width=portrait?570:740;
+                if(!string.IsNullOrEmpty(s.Bpm)){
+                    UiSkin.Text(g,"BPM",UiSkin.Latin,22*k,UiSkin.Muted,ox+infoX*k,oy+bpmY*k);
+                    UiSkin.Text(g,s.Bpm,UiSkin.Digits,44*k,Color.White,ox+infoX*k,oy+(bpmY+44)*k,0,true,FontStyle.Regular,228*k);
+                }
+                UiSkin.Text(g,"#"+s.Id.ToString("D4"),UiSkin.Digits,20*k,UiSkin.Muted,ox+(infoX+(portrait?240:0))*k,oy+(bpmY+(portrait?44:106))*k);
+                UiSkin.Text(g,s.Title,UiSkin.Title,(portrait?38:42)*k,Color.White,ox+titleX*k,oy+titleY*k,0,true,FontStyle.Regular,width*k);
+                UiSkin.Text(g,s.Artist,UiSkin.Subtitle,26*k,UiSkin.Muted,ox+(titleX+2)*k,oy+(titleY+50)*k,0,false,FontStyle.Regular,width*k);
+            }
+            UiSkin.Slant(g,portrait?D(60,910,560,54):D(880,124,560,54),18*k,UiSkin.Field,UiSkin.Cyan,Math.Max(1,1.5f*k));
+            float foot=DesignHeight-40;
+            using(var line=new SolidBrush(Color.FromArgb(120,UiSkin.Lime)))g.FillRectangle(line,0,oy+foot*k,ClientSize.Width,1);
+            UiSkin.Text(g,"双击曲目可演示谱面。游戏内练习写入后，在游戏选曲页按 FX-L 进入 LEVEL 1 选择练习曲。",UiSkin.Cjk,18*k,UiSkin.Muted,
+                ox+60*k,oy+(foot+20)*k,0,false,FontStyle.Regular,(DesignWidth-120)*k);
+        }
         public void EnterLibrary(){
             active=true;Visible=true;BringToFront();search.Focus();
             if(songs.Count==0 && !loading)Scan(null);else if(!loading)ShowChart();
@@ -123,7 +188,7 @@ namespace VoltexScope {
                 int skipped=0;
                 var result=await Task.Run(()=>{
                     dir=dir??Library.DiscoverRoot(token);
-                    if(dir==null)throw new DirectoryNotFoundException("未找到 SDVX。启动游戏后会自动识别，也可以点击「曲库位置」。");
+                    if(dir==null)throw new DirectoryNotFoundException("未找到 SDVX。游戏启动后将自动识别，也可点击「曲库位置」指定。");
                     return Library.Read(dir,token,path=>skipped++);
                 },token);
                 if(IsDisposed || ticket!=generation)return;
@@ -134,7 +199,7 @@ namespace VoltexScope {
                     if(available.Contains(name))kind.Items.Add(name);
                 kind.SelectedIndex=Math.Max(0,kind.Items.IndexOf(previous??"全部难度"));filtering=false;
                 Filter();
-                if(skipped>0)count.Text+="   ·   "+skipped+" 个目录或曲目表未能读取";
+                if(skipped>0)count.Text+="，另有 "+skipped+" 个目录或曲目表未能读取";
             }catch(Exception e){if(!IsDisposed && ticket==generation){loading=false;count.Text=e.Message;if(dir==null)retry.Start();}}
             finally{if(scanStop==stop)scanStop=null;stop.Dispose();}
         }
@@ -143,43 +208,36 @@ namespace VoltexScope {
             var previous=Current;string category=Category;int grade=Grade;
             string[] tokens=Library.SearchText(search.Text).Split((char[])null,StringSplitOptions.RemoveEmptyEntries);
             var result=songs.Where(s=>tokens.All(t=>s.SearchKey.Contains(t)) && s.Charts.Any(c=>c.Matches(category,grade))).ToArray();
-            filtering=true;list.BeginUpdate();
-            try{list.Items.Clear();list.Items.AddRange(result);if(result.Length>0)list.SelectedIndex=Math.Max(0,Array.IndexOf(result,previous));}
-            finally{list.EndUpdate();filtering=false;}
+            filtering=true;
+            try{list.SetSongs(result,previous);}
+            finally{filtering=false;}
             count.Text=result.Length==0 && songs.Count>0?"没有匹配的曲目，试试其他关键词或难度。":result.Length+" / "+songs.Count+" 首";
             ShowSong();
         }
         void ShowSong(){
-            difficulty.SuspendLayout();
-            while(difficulty.Controls.Count>0)difficulty.Controls[0].Dispose();
+            SuspendLayout();
+            foreach(var p in plates){Controls.Remove(p);p.Dispose();}
+            plates.Clear();
             var charts=Current==null?new SongChart[0]:Current.Charts.Where(c=>c.Matches(Category,Grade)).ToArray();
             Chart=charts.FirstOrDefault(c=>c.Kind==preferred)??charts.FirstOrDefault();
-            int rows=Math.Max(1,(charts.Length+2)/3);
-            ((TableLayoutPanel)difficulty.Parent).RowStyles[5].Height=rows*35;
-            difficulty.RowStyles.Clear();difficulty.RowCount=rows;
-            for(int row=0;row<rows;row++)difficulty.RowStyles.Add(new RowStyle(SizeType.Absolute,35));
-            for(int i=0;i<charts.Length;i++){
-                var c=charts[i];var b=Button(c.ToString(),delegate{Chart=c;preferred=c.Kind;ShowChart();});
-                b.Tag=c;b.Margin=new Padding(1,2,3,2);difficulty.Controls.Add(b,i%3,i/3);
+            foreach(var c in charts){
+                var chart=c;
+                var plate=new LevelPlate{Text=c.ToString(),Kind=c.Kind,Tag=c,
+                    Level=c.Level>0?c.Level.ToString("0.#",System.Globalization.CultureInfo.InvariantCulture):""};
+                plate.Click+=delegate{Chart=chart;preferred=chart.Kind;ShowChart();};
+                plates.Add(plate);Controls.Add(plate);
             }
-            difficulty.ResumeLayout();ShowChart();
+            titleCaption.Text=Current==null?"":Current.Title;
+            LayoutPlates();ResumeLayout();ShowChart();
         }
         void ShowChart(){
-            StopSample();var s=Current;var c=Chart;
-            foreach(Button b in difficulty.Controls){
-                bool selected=b.Tag==c;
-                b.BackColor=selected?Color.FromArgb(43,79,79):Palette.Panel;
-                b.FlatAppearance.BorderColor=selected?Palette.Mint:Palette.Edge;
-            }
-            var old=cover.Image;cover.Image=null;if(old!=null)old.Dispose();
-            track.Text=s==null?"":s.Title;artist.Text=s==null?"":s.Artist;
-            info.Text=s==null?"":"#"+s.Id.ToString("D4")+(string.IsNullOrEmpty(s.Bpm)?"":"    BPM "+s.Bpm);
+            StopSample();var c=Chart;
+            foreach(var p in plates){p.Selected=p.Tag==c;p.Invalidate();}
+            if(cover!=null){cover.Dispose();cover=null;}
             play.Enabled=practice.Enabled=c!=null;preview.Enabled=c!=null && (c.Audio!=null || c.Preview!=null);
-            status.Text=c==null?"":c.Audio==null?"此谱面缺少完整音轨":"";
-            noCover.Visible=false;
-            if(c==null)return;
-            cover.Image=LoadImage(c.Jacket,0);
-            noCover.Visible=cover.Image==null;list.Invalidate();
+            status.Text=c==null?"":c.Audio==null?"此谱面缺少完整音轨。":"";
+            if(c!=null)cover=LoadImage(c.Jacket,0);
+            list.Invalidate();Invalidate();
             if(active && preview.Enabled)delay.Start();
         }
         static Image LoadImage(string file,int size){
@@ -187,27 +245,33 @@ namespace VoltexScope {
             try{using(var image=Image.FromFile(file))return size==0?new Bitmap(image):new Bitmap(image,size,size);}
             catch(ArgumentException){return null;}catch(IOException){return null;}catch(OutOfMemoryException){return null;}
         }
-        void DrawSong(object sender,DrawItemEventArgs e){
-            if(e.Index<0 || e.Index>=list.Items.Count)return;
-            var s=(Song)list.Items[e.Index];var area=e.Bounds;
-            bool selected=(e.State&DrawItemState.Selected)!=0;
-            using(var fill=new SolidBrush(selected?Color.FromArgb(40,66,70):Palette.Panel))e.Graphics.FillRectangle(fill,area);
-            if(selected)using(var accent=new SolidBrush(Palette.Mint))e.Graphics.FillRectangle(accent,area.X,area.Y,3,area.Height);
+        // One row of the song list; the hovered row lifts its fill and edge inside the same slanted outline.
+        void DrawSong(Graphics g,Song s,Rectangle area,bool selected,bool hover){
+            g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
+            using(var bg=new SolidBrush(list.BackColor))g.FillRectangle(bg,area);
+            float u=area.Height/110f;
+            var row=new RectangleF(area.X+14*u,area.Y+6*u,area.Width-28*u,area.Height-12*u);
+            UiSkin.Slant(g,row,24*u,selected?Color.FromArgb(235,18,46,56):hover?Color.FromArgb(225,20,32,40):Color.FromArgb(200,UiSkin.Row),
+                selected?UiSkin.Cyan:hover?Color.FromArgb(200,UiSkin.Cyan):UiSkin.RowEdge,selected?2.5f*u:hover?1.6f*u:1.2f*u,selected);
             var first=s==Current && Chart!=null?Chart:s.Charts.FirstOrDefault(c=>c.Kind==preferred && c.Matches(Category,Grade))??
                 s.Charts.FirstOrDefault(c=>c.Matches(Category,Grade))??s.Charts[0];
-            string path=first.Jacket;
-            if(path!=null){
-                Image img;if(!thumbs.TryGetValue(path,out img)){
-                    img=LoadImage(path,46);thumbs[path]=img;thumbOrder.Enqueue(path);
-                    if(thumbOrder.Count>96){var stale=thumbOrder.Dequeue();if(thumbs[stale]!=null)thumbs[stale].Dispose();thumbs.Remove(stale);}
-                }
-                if(img!=null)e.Graphics.DrawImageUnscaled(img,area.X+9,area.Y+7);
+            int thumb=(int)(80*u);Image img=null;
+            if(first.Jacket!=null && !thumbs.TryGetValue(first.Jacket+"|"+thumb,out img)){
+                img=LoadImage(first.Jacket,thumb);string key=first.Jacket+"|"+thumb;thumbs[key]=img;thumbOrder.Enqueue(key);
+                if(thumbOrder.Count>96){var stale=thumbOrder.Dequeue();if(thumbs[stale]!=null)thumbs[stale].Dispose();thumbs.Remove(stale);}
             }
-            var flags=TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter;
-            TextRenderer.DrawText(e.Graphics,s.Title,Font,new Rectangle(area.X+63,area.Y+6,Math.Max(0,area.Width-68),24),Palette.Text,flags);
-            TextRenderer.DrawText(e.Graphics,s.Artist,Font,new Rectangle(area.X+63,area.Y+29,Math.Max(0,area.Width-68),23),Palette.Muted,flags);
+            UiSkin.Jacket(g,img,new RectangleF(row.X+34*u,row.Y+9*u,80*u,80*u));
+            var plate=new RectangleF(row.X+130*u,row.Y+12*u,150*u,38*u);
+            if(!UiSkin.Draw(g,"ver07/psd_level:level_small_"+first.Kind.ToLowerInvariant(),plate))
+                UiSkin.Text(g,first.Kind,UiSkin.Latin,16*u,Color.White,plate.X+10*u,plate.Y+plate.Height/2);
+            // the plate's caption sits on rows 21-29 of its 52 px texture; the level shares that centre line
+            if(first.Level>0)UiSkin.Text(g,first.Level.ToString("0.#",System.Globalization.CultureInfo.InvariantCulture),UiSkin.Digits,13*u,Color.White,
+                plate.X+(164f-14)/178*plate.Width,plate.Y+25f/52*plate.Height,2);
+            float textLeft=row.X+300*u,textWidth=row.Right-textLeft-40*u;
+            UiSkin.Text(g,s.Title,UiSkin.Title,28*u,Color.White,textLeft,row.Y+34*u,0,false,FontStyle.Regular,textWidth);
+            UiSkin.Text(g,s.Artist,UiSkin.Subtitle,19*u,UiSkin.Muted,textLeft+2*u,row.Y+72*u,0,false,FontStyle.Regular,textWidth);
         }
-        void StopSample(){delay.Stop();finish.Stop();sample.Dispose();preview.Text="试听";}
+        void StopSample(){delay.Stop();finish.Stop();sample.Dispose();preview.Text="试听";preview.On=false;preview.Invalidate();}
         void TogglePreview(){if(sample.IsOpen || delay.Enabled){StopSample();}else StartSample();}
         void StartSample(){
             if(!active || Chart==null)return;
@@ -217,13 +281,14 @@ namespace VoltexScope {
                 double start=clip!=null?0:Math.Min(25,sample.Length*.3);
                 double duration=Math.Min(clip!=null?sample.Length:12,sample.Length-start);
                 sample.Play(start,start+duration);
-                finish.Interval=Math.Max(1,(int)(duration*1000)+150);finish.Start();preview.Text="停止试听";
+                finish.Interval=Math.Max(1,(int)(duration*1000)+150);finish.Start();preview.Text="停止试听";preview.On=true;preview.Invalidate();
             }catch(Exception e){StopSample();status.Text=e.Message;}
         }
         void SelectChart(bool controller){if(Current!=null && Chart!=null){StopSample();choose(Current,Chart,controller);}}
         protected override void Dispose(bool disposing){
             if(disposing){active=false;generation++;if(scanStop!=null)scanStop.Cancel();retry.Dispose();StopSample();delay.Dispose();finish.Dispose();
-                if(cover.Image!=null)cover.Image.Dispose();foreach(var image in thumbs.Values)if(image!=null)image.Dispose();}
+                if(cover!=null)cover.Dispose();foreach(var image in thumbs.Values)if(image!=null)image.Dispose();
+                foreach(var font in ownFonts.Values)font.Dispose();ownFonts.Clear();}
             base.Dispose(disposing);
         }
     }

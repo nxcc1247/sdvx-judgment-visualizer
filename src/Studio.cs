@@ -17,6 +17,7 @@ namespace VoltexScope {
         readonly Panel scroll=new Panel{Dock=DockStyle.Fill,AutoScroll=true,BackColor=Palette.Panel,Margin=Padding.Empty};
         readonly Button settings=new Button();
         readonly SongBrowser browser;
+        GameSkin gameSkin;
         bool gameDesk,showingGame;
         readonly FlowLayoutPanel gameTools=new FlowLayoutPanel{AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,
             WrapContents=false,Padding=new Padding(4),BackColor=Palette.Panel};
@@ -230,6 +231,11 @@ namespace VoltexScope {
             seek.ValueChanged+=delegate{if(!adjusting)Seek(Earliest+(Duration-Earliest)*seek.Value/10000.0);};
             transport.Controls.Add(play,0,0);transport.Controls.Add(seek,1,0);root.Controls.Add(timeline,0,2);root.Controls.Add(transport,0,3);
             LabelStyle(detail,9,Palette.Muted);root.Controls.Add(detail,0,4);
+            // The song select page paints with the local game's own textures; without them it falls back to flat shapes.
+            try{gameSkin=GameSkin.Open(Library.DefaultRoot());}
+            catch(IOException e){message="未能读取游戏素材："+e.Message;}
+            catch(UnauthorizedAccessException e){message="未能读取游戏素材："+e.Message;}
+            UiSkin.Skin=gameSkin;if(gameSkin!=null)FormClosed+=delegate{gameSkin.Dispose();};
             browser=new SongBrowser(PickSong,delegate{CloseLibrary();UpdateView();},OpenFile){Visible=false};Controls.Add(browser);
             AddGameTool("本地选曲",OpenLibrary);
             AddGameTool("我的回放",delegate{ClosePicture();BrowseTakes();});
