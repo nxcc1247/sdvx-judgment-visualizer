@@ -135,12 +135,8 @@ namespace VoltexScope {
         protected override void OnPaintBackground(PaintEventArgs e){layer.Paint(e,ClientSize,PaintPage);}
         protected override void OnPaint(PaintEventArgs e){} // drawn into the layer
         void PaintPage(Graphics g){
+            Backdrop.Paint(g,ClientRectangle,k,HeaderBottom,portrait?new PointF(ox+240*k,oy+390*k):new PointF(ox+300*k,oy+356*k));
             g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
-            using(var bg=new LinearGradientBrush(ClientRectangle,Color.FromArgb(12,20,26),Color.FromArgb(4,6,10),90f))g.FillRectangle(bg,ClientRectangle);
-            UiSkin.Draw(g,"ver07/game_hud:hud_top_base_hex",new RectangleF(0,0,ClientSize.Width,(HeaderHeight+164)*k+oy),.18f);
-            using(var b=new LinearGradientBrush(new RectangleF(0,0,ClientSize.Width,HeaderBottom+1),Color.FromArgb(70,120,170,40),Color.FromArgb(0,0,0,0),90f))
-                g.FillRectangle(b,0,0,ClientSize.Width,HeaderBottom);
-            using(var line=new SolidBrush(UiSkin.Lime))g.FillRectangle(line,0,HeaderBottom-2*k,ClientSize.Width,Math.Max(2,3*k));
             UiSkin.Text(g,"MUSIC SELECT",UiSkin.Latin,40*k,UiSkin.Lime,ox+60*k,oy+48*k,0,true);
             UiSkin.Text(g,"本地曲库",UiSkin.Cjk,24*k,UiSkin.Muted,ox+380*k,oy+50*k);
             var s=Current;
@@ -275,7 +271,7 @@ namespace VoltexScope {
             g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
             float u=area.Height/110f;
             var row=new RectangleF(area.X+14*u,area.Y+6*u,area.Width-28*u,area.Height-12*u);
-            UiSkin.Slant(g,row,24*u,selected?Color.FromArgb(235,18,46,56):hover?Color.FromArgb(225,20,32,40):Color.FromArgb(200,UiSkin.Row),
+            UiSkin.Slant(g,row,24*u,selected?Color.FromArgb(215,16,48,60):hover?Color.FromArgb(195,20,44,56):Color.FromArgb(150,8,20,28),
                 selected?UiSkin.Cyan:hover?Color.FromArgb(200,UiSkin.Cyan):UiSkin.RowEdge,selected?2.5f*u:hover?1.6f*u:1.2f*u,selected);
             var first=s==Current && Chart!=null?Chart:s.Charts.FirstOrDefault(c=>c.Kind==preferred && c.Matches(Category,Grade))??
                 s.Charts.FirstOrDefault(c=>c.Matches(Category,Grade))??s.Charts[0];

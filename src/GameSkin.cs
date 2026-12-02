@@ -129,24 +129,62 @@ namespace VoltexScope {
         internal Bitmap Texture(string name){
             if(textures==null)IndexTextures();
             KeyValuePair<string,int[]> info;
-            if(!textures.TryGetValue(name,out info) || info.Key!="argb8888rev")return null; // compressed GPU formats are not decoded
+            if(!textures.TryGetValue(name,out info) || info.Key!="argb8888rev" && info.Key!="dxt5")return null; // other GPU formats are not decoded
             int w=(info.Value[1]-info.Value[0])/2,h=(info.Value[3]-info.Value[2])/2;
             if(w<=0 || h<=0 || w>MaxSide || h>MaxSide)return null;
             var raw=Read("tex/"+Md5(name))??Read("tex/"+name);
             if(raw==null)return null;
+            bool dxt=info.Key=="dxt5";
+            int need=dxt?(w+3)/4*((h+3)/4)*16:w*h*4;
             byte[] pixels=raw;
             if(compression=="avslz"){
                 if(raw.Length<8)return null;
                 int full=BE(raw,0),packed=BE(raw,4);
-                pixels=raw.Length==packed+8?AvsLz77.Decompress(raw,8,Math.Min(full,w*h*4+4096)):raw.Skip(8).ToArray();
+                pixels=raw.Length==packed+8?AvsLz77.Decompress(raw,8,Math.Min(full,need+4096)):raw.Skip(8).ToArray();
             }
-            int need=w*h*4;
             if(pixels.Length<need)return null;
+            if(dxt)return Dxt5.Decode(pixels,pixels.Length-need,w,h);
             var bmp=new Bitmap(w,h,PixelFormat.Format32bppArgb);
             var d=bmp.LockBits(new Rectangle(0,0,w,h),ImageLockMode.WriteOnly,PixelFormat.Format32bppArgb);
             try{for(int y=0;y<h;y++)Marshal.Copy(pixels,pixels.Length-need+y*w*4,d.Scan0+y*d.Stride,w*4);}
             finally{bmp.UnlockBits(d);}
             return bmp;
+        }
+    }
+
+    // BC3 (DXT5) blocks of 4x4 pixels: two alpha endpoints with 3-bit indices, then a 565 colour block with 2-bit
+    // indices. The game's archives store every 16-bit word byte-swapped, so each pair is read high byte first.
+    internal static class Dxt5 {
+        internal static Bitmap Decode(byte[] data,int start,int w,int h){
+            int bw=(w+3)/4,bh=(h+3)/4;
+            var px=new int[w*h];var alpha=new int[8];var r=new int[4];var g=new int[4];var b=new int[4];
+            for(int by=0;by<bh;by++)for(int bx=0;bx<bw;bx++){
+                int o=start+(by*bw+bx)*16;
+                int a0=At(data,o,0),a1=At(data,o,1);alpha[0]=a0;alpha[1]=a1;
+                if(a0>a1)for(int i=1;i<7;i++)alpha[i+1]=((7-i)*a0+i*a1)/7;
+                else{for(int i=1;i<5;i++)alpha[i+1]=((5-i)*a0+i*a1)/5;alpha[6]=0;alpha[7]=255;}
+                ulong abits=0;for(int i=0;i<6;i++)abits|=(ulong)At(data,o,2+i)<<(8*i);
+                int c0=At(data,o,8)|At(data,o,9)<<8,c1=At(data,o,10)|At(data,o,11)<<8;
+                Rgb565(c0,out r[0],out g[0],out b[0]);Rgb565(c1,out r[1],out g[1],out b[1]);
+                r[2]=(2*r[0]+r[1])/3;g[2]=(2*g[0]+g[1])/3;b[2]=(2*b[0]+b[1])/3;
+                r[3]=(r[0]+2*r[1])/3;g[3]=(g[0]+2*g[1])/3;b[3]=(b[0]+2*b[1])/3;
+                uint cbits=(uint)(At(data,o,12)|At(data,o,13)<<8|At(data,o,14)<<16|At(data,o,15)<<24);
+                for(int i=0;i<16;i++){
+                    int x=bx*4+(i&3),y=by*4+(i>>2);if(x>=w || y>=h)continue;
+                    int c=(int)(cbits>>(2*i)&3);
+                    px[y*w+x]=alpha[(int)(abits>>(3*i)&7)]<<24|r[c]<<16|g[c]<<8|b[c];
+                }
+            }
+            var bmp=new Bitmap(w,h,PixelFormat.Format32bppArgb);
+            var d=bmp.LockBits(new Rectangle(0,0,w,h),ImageLockMode.WriteOnly,PixelFormat.Format32bppArgb);
+            try{for(int y=0;y<h;y++)Marshal.Copy(px,y*w,d.Scan0+y*d.Stride,w);}
+            finally{bmp.UnlockBits(d);}
+            return bmp;
+        }
+        // byte i of the block at o, after undoing the word swap
+        static int At(byte[] data,int o,int i){return data[o+(i^1)];}
+        static void Rgb565(int v,out int r,out int g,out int b){
+            r=v>>11&31;g=v>>5&63;b=v&31;r=r<<3|r>>2;g=g<<2|g>>4;b=b<<3|b>>2;
         }
     }
 

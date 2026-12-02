@@ -11,7 +11,7 @@ namespace VoltexScope {
     internal static class UiSkin {
         internal static GameSkin Skin;
         internal static readonly Color Lime=Color.FromArgb(196,244,90),Cyan=Color.FromArgb(80,215,255),Muted=Color.FromArgb(150,168,176),
-            Ink=Color.FromArgb(70,45,0),Field=Color.FromArgb(8,14,18),Row=Color.FromArgb(14,20,26),RowEdge=Color.FromArgb(60,90,100);
+            Ink=Color.FromArgb(70,45,0),Field=Color.FromArgb(10,26,34),Row=Color.FromArgb(14,20,26),RowEdge=Color.FromArgb(60,90,100);
         internal const string Cjk="Microsoft YaHei UI",Title="DFPMaruGothic-SB",Subtitle="DFPMaruGothic-Md",Digits="Atilla Wide",Latin="Continuum Medium";
         internal static Bitmap Image(string id){return Skin==null?null:Skin.Image(id);}
         internal static FontFamily Family(string name){
@@ -102,6 +102,16 @@ namespace VoltexScope {
             if(image!=null){g.DrawImage(image,r);return;}
             using(var b=new LinearGradientBrush(r,Color.FromArgb(40,52,66),Color.FromArgb(22,28,38),45f))g.FillRectangle(b,r);
         }
+        // Draws part of a texture (source rectangle in texture pixels) with an overall opacity.
+        internal static bool DrawPart(Graphics g,string id,RectangleF r,RectangleF source,float alpha){
+            var img=Image(id);
+            if(img==null)return false;
+            using(var ia=new ImageAttributes()){
+                ia.SetColorMatrix(new ColorMatrix{Matrix33=alpha});
+                g.DrawImage(img,new[]{r.Location,new PointF(r.Right,r.Top),new PointF(r.Left,r.Bottom)},source,GraphicsUnit.Pixel,ia);
+            }
+            return true;
+        }
     }
 
     // A page's background and fixed artwork rendered once into a bitmap. Transparent child controls repaint by copying
@@ -125,6 +135,55 @@ namespace VoltexScope {
             gr.CompositingMode=mode;gr.InterpolationMode=interpolation;gr.PixelOffsetMode=offset;
         }
         public void Dispose(){if(image!=null){image.Dispose();image=null;}}
+    }
+
+    // The ∇ menu backdrop from ver07/cmn_bg: a teal-to-magenta gradient, a hexagon band across the top, a perspective
+    // grid floor and a faint hologram ring, with a vertical shade that keeps text readable. Without the game's textures
+    // the same gradient is drawn in flat colours.
+    internal static class Backdrop {
+        const string Pack="ver07/cmn_bg:";
+        internal static readonly Color Top=Color.FromArgb(0,33,49),Bottom=Color.FromArgb(104,86,137);
+        // Atlas textures carry a few pixels of padding whose colours bleed from their neighbours; stretched across a
+        // page those would show as hard lines, so every source rectangle stays inside it.
+        static RectangleF Inner(Image image,int inset){return new RectangleF(inset,inset,image.Width-2*inset,image.Height-2*inset);}
+        // area: the page; k: pixels per design unit; header: bottom of the header band in pixels; ring: centre of the hologram ring.
+        internal static void Paint(Graphics g,Rectangle area,float k,float header,PointF ring){
+            var state=g.Save();
+            g.InterpolationMode=InterpolationMode.HighQualityBilinear;g.PixelOffsetMode=PixelOffsetMode.HighQuality;g.SmoothingMode=SmoothingMode.AntiAlias;
+            var gradient=UiSkin.Image(Pack+"bg_blue");
+            if(gradient==null || !UiSkin.DrawPart(g,Pack+"bg_blue",area,Inner(gradient,6),1))
+                using(var b=new LinearGradientBrush(area,Top,Bottom,90f))g.FillRectangle(b,area);
+            var hex=UiSkin.Image(Pack+"bg_hexa_top_blue_b");
+            if(hex!=null){
+                // mirrored tiling, so neighbouring tiles meet without a seam
+                var source=Rectangle.Round(Inner(hex,3));float s=.9f*k;
+                using(var ia=new ImageAttributes()){
+                    ia.SetColorMatrix(new ColorMatrix{Matrix33=.7f});
+                    using(var brush=new TextureBrush(hex,source,ia){WrapMode=WrapMode.TileFlipX}){
+                        brush.TranslateTransform(area.Left,area.Top);brush.ScaleTransform(s,s);
+                        g.FillRectangle(brush,area.Left,area.Top,area.Width,source.Height*s);
+                    }
+                }
+            }
+            var grid=UiSkin.Image(Pack+"grid_ps");
+            if(grid!=null){
+                float gh=area.Height*.42f;
+                UiSkin.DrawPart(g,Pack+"grid_ps",new RectangleF(area.Left-area.Width*.1f,area.Bottom-gh,area.Width*1.2f,gh),Inner(grid,3),.55f);
+            }
+            var circle=UiSkin.Image(Pack+"hologram_circle");
+            if(circle!=null){float d=760*k;UiSkin.DrawPart(g,Pack+"hologram_circle",new RectangleF(ring.X-d/2,ring.Y-d/2,d,d),Inner(circle,3),.22f);}
+            // shade: light at the top, deeper toward the bright magenta bottom
+            using(var b=new LinearGradientBrush(area,Color.FromArgb(40,0,4,8),Color.FromArgb(120,0,4,10),90f))g.FillRectangle(b,area);
+            // header band: darker glass, a green wash from the top and the lime rule
+            float hb=area.Top+header;
+            using(var b=new SolidBrush(Color.FromArgb(150,4,10,14)))g.FillRectangle(b,area.Left,area.Top,area.Width,hb-area.Top);
+            UiSkin.Draw(g,"ver07/game_hud:hud_top_base_hex",new RectangleF(area.Left,area.Top,area.Width,(hb-area.Top)*2.2f),.12f);
+            using(var b=new LinearGradientBrush(new RectangleF(area.Left,area.Top,area.Width,hb-area.Top+1),Color.FromArgb(70,120,170,40),Color.FromArgb(0,0,0,0),90f))
+                g.FillRectangle(b,area.Left,area.Top,area.Width,hb-area.Top);
+            float rule=Math.Max(2,3*k);
+            using(var b=new SolidBrush(UiSkin.Lime))g.FillRectangle(b,area.Left,hb-rule,area.Width,rule);
+            g.Restore(state);
+        }
     }
 
     internal static class Chrome {
