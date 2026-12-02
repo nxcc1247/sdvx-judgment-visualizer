@@ -1,0 +1,195 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Linq;
+using System.Text.RegularExpressions;
+using System.Windows.Forms;
+
+namespace VoltexScope {
+    // Replay page assembly and layout. Landscape windows use a 1920x1080 design (review column, play screen, settings
+    // column); portrait windows use 1080x1920 (play screen with the review and settings columns as drawers over it).
+    // The design always fills the window: the shorter axis sets the scale and the longer one gains room.
+    internal partial class Studio {
+        readonly ColumnPanel leftPanel=new ColumnPanel("本局复盘"),settingsPanel=new ColumnPanel("游玩与联动设置");
+        readonly SummaryPanel summary=new SummaryPanel();
+        readonly SummaryStrip strip=new SummaryStrip();
+        ProblemList problems;
+        readonly SectionTitle checkTitle=new SectionTitle("CHECK","问题操作"),playTitle=new SectionTitle("PLAY SETTINGS","游玩设置"),
+            linkTitle=new SectionTitle("GAME LINK","游戏联动"),localTitle=new SectionTitle("LOCAL","本机回放与悬浮窗");
+        readonly FieldLabel judgeLabel=new FieldLabel("判定显示"),sideLabel=new FieldLabel("副轨位置"),replayLabel=new FieldLabel("回放视角"),
+            previewLabel=new FieldLabel("演示视角"),cornerLabel=new FieldLabel("悬浮窗位置"),linkNote=new FieldLabel("两项均在进入工作台时生效。");
+        readonly InfoRows linkStatus=new InfoRows("当前状态","自动录制","游戏中呼出");
+        readonly TimeReadout clockText=new TimeReadout();
+        readonly FieldLabel statusLine=new FieldLabel(""){TextSize=16};
+        readonly GameButton problemsToggle=new GameButton("问题操作");
+        Button libraryButton,takesButton,demoButton;
+        int drawer; // portrait drawers: 0 closed, 1 settings, 2 review
+        bool layoutGame;
+        Font monitorFont;
+        ReviewDigest digest=ReviewDigest.Empty;Chart digestChart;bool digestStrict;
+        static readonly string[] SpeedCaptions={"HI-SPEED","曲首 LANE-SPEED","练习固定 LANE","游戏 LANE-SPEED"};
+
+        void BuildReplayPage(){
+            problems=new ProblemList(PauseAt);
+            root.Dock=DockStyle.Fill;Controls.Add(root);
+            root.Controls.AddRange(new Control[]{libraryButton,takesButton,demoButton,pictureButton,settings,trackHost,strip,problemsToggle,play,clockText,seek,statusLine,leftPanel,settingsPanel});
+            leftPanel.Controls.AddRange(new Control[]{summary,checkTitle,eventsButton,problems});
+            settingsPanel.Controls.AddRange(new Control[]{playTitle,speed,speedMode,judgeLabel,judgment,sideLabel,inputSide,replayLabel,replayView,previewLabel,previewView,
+                linkTitle,lockInput,muteGame,linkNote,linkStatus,localTitle,save,overlay,cornerLabel,corner,monitor});
+            settingsPanel.AutoScroll=true;Chrome.Dark(settingsPanel,"DarkMode_Explorer");
+            save.Look=GameButtonLook.Primary;overlay.Look=GameButtonLook.Secondary;
+            problemsToggle.Click+=delegate{ShowReview(drawer!=2);};
+            root.Resize+=delegate{LayoutReplay();};
+            // the header doubles as the window caption
+            captionAreas.Add(new CaptionPassThrough(root,p=>p.Y<root.HeaderBottom));
+        }
+
+        // Portrait only: the settings drawer. Landscape windows always show the settings column.
+        void ShowSettings(bool open){
+            drawer=open?1:drawer==1?0:drawer;LayoutReplay();
+        }
+        void ShowReview(bool open){
+            drawer=open?2:drawer==2?0:drawer;LayoutReplay();
+        }
+
+        void LayoutReplay(){
+            var size=root.ClientSize;if(size.Width<50 || size.Height<50)return;
+            bool portrait=size.Height>size.Width;
+            float k=portrait?Math.Min(size.Width/1080f,size.Height/1920f):Math.Min(size.Width/1920f,size.Height/1080f);
+            float W=size.Width/k,H=size.Height/k;
+            Func<float,float,float,float,Rectangle> R=(x,y,w,h)=>Rectangle.FromLTRB((int)Math.Round(x*k),(int)Math.Round(y*k),(int)Math.Round((x+w)*k),(int)Math.Round((y+h)*k));
+            root.SuspendLayout();
+            foreach(var c in new SkinControl[]{summary,strip,problems,checkTitle,playTitle,linkTitle,localTitle,judgeLabel,sideLabel,replayLabel,previewLabel,
+                cornerLabel,linkNote,linkStatus,clockText,statusLine,speed,speedMode,judgment,inputSide,replayView,previewView,corner})c.SetScale(k);
+            seek.SetScale(k);
+
+            // header: title on the left, page buttons on the right; a second row when the window is too narrow
+            float buttonRoom=FormBorderStyle==FormBorderStyle.None?0:138*Scale96/k+16;
+            var buttons=new List<Control>{libraryButton,takesButton,demoButton};
+            if(pictureButton.Visible)buttons.Add(pictureButton);
+            settings.Visible=portrait;if(portrait)buttons.Add(settings);
+            float bw=portrait?158:180,gap=portrait?8:14,bh=46,need=buttons.Count*bw+(buttons.Count-1)*gap;
+            float right=W-buttonRoom-24;bool twoRows=right-need<(portrait?250:420);
+            float header=twoRows?152:portrait?88:92,by=twoRows?94:(header-bh)/2,bx=(twoRows?W-24:right)-need;
+            if(bx<24){bw=(W-48-(buttons.Count-1)*gap)/buttons.Count;bx=24;}
+            foreach(var b in buttons){b.Bounds=R(bx,by,bw,bh);bx+=bw+gap;}
+            root.K=k;root.Portrait=portrait;root.HeaderDesign=header;root.TitleDesign=twoRows?46:header/2;
+
+            float aspect=layoutGame?1080f/1920:696f/655;
+            if(portrait){
+                float M=24,transportH=96,transportTop=H-16-transportH,stripH=84,stripTop=transportTop-14-stripH,top=header+8,bottom=stripTop-12,contentH=bottom-top;
+                float cw=Math.Min(W-2*M,contentH*aspect),ch=cw/aspect;
+                trackHost.Bounds=R((W-cw)/2,top+(contentH-ch)/2,cw,ch);
+                strip.Bounds=R(M,stripTop,W-2*M,stripH);strip.Visible=true;
+                problemsToggle.Bounds=R(W-M-SummaryStrip.ButtonRoom+18,stripTop+(stripH-46)/2,SummaryStrip.ButtonRoom-36,46);problemsToggle.Visible=true;
+                problemsToggle.On=drawer==2;problemsToggle.Invalidate();
+                settings.Text=drawer==1?"收起设置":"设置";settings.On=drawer==1;settings.Invalidate();
+                float dw=Math.Min(664,W),dh=bottom-header;
+                settingsPanel.SetDrawer(-1);leftPanel.SetDrawer(1);
+                LayoutReview(36,28,dw-72,dh-28,k);LayoutSettings(36,28,dw-72,k);
+                LayoutTransport(M,transportTop,W-2*M,transportH,R);
+                strip.BringToFront();problemsToggle.BringToFront();
+                PlaceDrawer(settingsPanel,R(W-dw,header,dw,dh),drawer==1,1);
+                PlaceDrawer(leftPanel,R(0,header,dw,dh),drawer==2,-1);
+            }else{
+                float M=48,gutter=40,transportH=96,transportTop=H-16-transportH,top=header+16,bottom=transportTop-20,contentH=bottom-top,minSide=560;
+                float centerMax=Math.Max(200,W-2*M-2*gutter-2*minSide),cw=Math.Min(contentH*aspect,centerMax),ch=cw/aspect,side=(W-2*M-2*gutter-cw)/2;
+                trackHost.Bounds=R(M+side+gutter,top+(contentH-ch)/2,cw,ch);
+                strip.Visible=false;problemsToggle.Visible=false;
+                foreach(var panel in new Control[]{leftPanel,settingsPanel})Motion.Stop(panel,false);
+                openDrawers.Clear();
+                leftPanel.Bounds=R(M,top,side,contentH);leftPanel.SetDrawer(0);leftPanel.Visible=true;
+                settingsPanel.Bounds=R(W-M-side,top,side,contentH);settingsPanel.SetDrawer(0);settingsPanel.Visible=true;
+                LayoutReview(0,0,side,contentH,k);LayoutSettings(0,0,side,k);
+                LayoutTransport(M,transportTop,W-2*M,transportH,R);
+            }
+            root.ResumeLayout(true);
+            root.Invalidate();
+            if(windowButtons!=null)windowButtons.BringToFront();
+        }
+
+        readonly HashSet<Control> openDrawers=new HashSet<Control>();
+        // Portrait drawers slide in from their own edge and slide back out when closed. side: -1 left, 1 right.
+        void PlaceDrawer(Control panel,Rectangle target,bool open,int side){
+            int outside=side>0?target.X+target.Width:target.X-target.Width;
+            if(open==openDrawers.Contains(panel)){
+                if(Motion.IsRunning(panel))panel.SetBounds(panel.Left,target.Y,target.Width,target.Height);
+                else{panel.Bounds=target;panel.Visible=open;}
+                if(open)panel.BringToFront();
+                return;
+            }
+            int current=panel.Left;bool shown=panel.Visible;
+            Motion.Stop(panel,false);
+            if(open)openDrawers.Add(panel);else openDrawers.Remove(panel);
+            int from=open?(shown?current:outside):current,to=open?target.X:outside;
+            panel.SetBounds(from,target.Y,target.Width,target.Height);
+            if(open){panel.Visible=true;panel.BringToFront();}
+            Motion.Play(panel,open?220:160,!open,f=>panel.Left=(int)Math.Round(from+(to-from)*f),open?(Action)null:delegate{panel.Visible=false;});
+        }
+
+        // Song card and judgement block, then the problem list filling the rest of the column.
+        void LayoutReview(float x,float y,float w,float h,float k){
+            Func<float,float,float,float,Rectangle> R=(px,py,pw,ph)=>Rectangle.FromLTRB((int)Math.Round((x+px)*k),(int)Math.Round((y+py)*k),(int)Math.Round((x+px+pw)*k),(int)Math.Round((y+py+ph)*k));
+            summary.Bounds=R(0,0,w,SummaryPanel.DesignHeight);
+            float listTop=SummaryPanel.DesignHeight+20;
+            checkTitle.Bounds=R(0,listTop,Math.Max(100,w-210),36);
+            eventsButton.Bounds=R(w-190,listTop-4,190,40);
+            problems.Bounds=R(0,listTop+48,w,Math.Max(60,h-listTop-48));
+        }
+        void LayoutSettings(float x,float y,float w,float k){
+            var scroll=settingsPanel.AutoScrollPosition;
+            Func<float,float,float,float,Rectangle> R=(px,py,pw,ph)=>Rectangle.FromLTRB((int)Math.Round((x+px)*k)+scroll.X,(int)Math.Round((y+py)*k)+scroll.Y,
+                (int)Math.Round((x+px+pw)*k)+scroll.X,(int)Math.Round((y+py+ph)*k)+scroll.Y);
+            float row=0;
+            playTitle.Bounds=R(0,row,w,36);row+=48;
+            speed.Bounds=R(0,row,w,104);row+=112;
+            speedMode.Bounds=R(0,row,w,80);row+=90;
+            foreach(var pair in new[]{new Control[]{judgeLabel,judgment},new Control[]{sideLabel,inputSide},new Control[]{replayLabel,replayView},new Control[]{previewLabel,previewView}}){
+                pair[0].Bounds=R(0,row,118,40);pair[1].Bounds=R(118,row,w-118,40);row+=50;
+            }
+            row+=8;linkTitle.Bounds=R(0,row,w,36);row+=48;
+            lockInput.Bounds=R(0,row,w/2-14,36);muteGame.Bounds=R(w/2+14,row,w/2-14,36);row+=44;
+            linkNote.Bounds=R(0,row,w,26);row+=30;
+            linkStatus.Bounds=R(0,row,w,InfoRows.RowHeight*3);row+=InfoRows.RowHeight*3+6;
+            row+=8;localTitle.Bounds=R(0,row,w,36);row+=48;
+            save.Bounds=R(0,row,(w-14)/2,58);overlay.Bounds=R((w+14)/2,row,(w-14)/2,58);row+=70;
+            cornerLabel.Bounds=R(0,row,118,40);
+            float mw=Math.Min(200,w*.36f);
+            corner.Bounds=R(118,row,w-118-mw-12,40);
+            float fontPx=Math.Max(9,40*k*.42f);
+            if(monitorFont==null || Math.Abs(monitorFont.Size-fontPx)>.5f){var old=monitorFont;monitorFont=new Font(UiSkin.Cjk,fontPx,GraphicsUnit.Pixel);monitor.Font=monitorFont;if(old!=null)old.Dispose();}
+            var m=R(w-mw,row,mw,40);monitor.SetBounds(m.X,m.Y+(m.Height-monitor.Height)/2,m.Width,monitor.Height);
+        }
+        void LayoutTransport(float x,float y,float w,float h,Func<float,float,float,float,Rectangle> R){
+            play.Bounds=R(x,y,96,h);
+            clockText.Bounds=R(x+116,y+4,206,h-8);
+            seek.Bounds=R(x+336,y,Math.Max(100,w-336),h-30);
+            statusLine.Bounds=R(x+332,y+h-28,Math.Max(100,w-332),28);
+        }
+
+        // Switches pages under the game-style shutter when the window can be captured; otherwise switches at once.
+        void Transition(ShutterCard card,Action change){
+            var shot=ShutterTransition.Allowed && !showingGame && root.IsHandleCreated?ShutterTransition.Snapshot(this):null;
+            ShutterTransition.Play(this,shot,card,change);
+        }
+
+        void RefreshReview(bool review,bool strict){
+            if(chart==digestChart && strict==digestStrict)return;
+            digestChart=chart;digestStrict=strict;
+            digest=ReviewDigest.Build(chart,strict,review);
+            summary.SetDigest(digest,review);strip.SetDigest(digest,review);problems.SetDigest(digest,review);
+            problemsToggle.Text="问题操作  "+digest.Problems.Count;
+        }
+        string[] ModeTags(){
+            var tags=mode.Split(new[]{'（','）'},StringSplitOptions.RemoveEmptyEntries).Select(t=>t.Trim()).Where(t=>t.Length>0).ToList();
+            if(stored && (chart.Replay || chart.Estimated))tags.Add("已保存到本机");
+            return tags.ToArray();
+        }
+        // Status text from other parts of the tool, shown without its own leading label and with plain separators.
+        static string StatusValue(string text,string label){
+            text=(text??"").Trim();
+            if(label.Length>0 && text.StartsWith(label,StringComparison.Ordinal))text=text.Substring(label.Length).TrimStart(' ','·','：',':');
+            return Regex.Replace(text,@"\s*·\s*|\s{2,}","，");
+        }
+    }
+}

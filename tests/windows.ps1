@@ -39,6 +39,7 @@ public static class VoltexWindowTest {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out Rect r);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int cx,int cy,uint flags);
 }
 '@
 $null=[VoltexWindowTest]::SetThreadDpiAwarenessContext([intptr](-2))
@@ -53,8 +54,12 @@ if($StudioId){$studio=Get-Process -Id $StudioId}else{
     finally{$env:VOLTEX_REPLAY_DIR=$oldProfile}
 }
 $null=$studio.WaitForInputIdle(4000)
+$appear=[DateTime]::Now.AddSeconds(10)
+while($studio.Refresh() -or $studio.MainWindowHandle -eq [IntPtr]::Zero){if([DateTime]::Now -gt $appear){throw 'Studio window did not appear'};Start-Sleep -Milliseconds 50}
 Start-Sleep -Milliseconds 250
 $form=[Windows.Automation.AutomationElement]::FromHandle($studio.MainWindowHandle)
+# Painted WinForms buttons ignore simulated clicks while another window covers them, so the studio stays in front during the test.
+$null=[VoltexWindowTest]::SetWindowPos($studio.MainWindowHandle,[intptr](-1),0,0,0,0,0x13)
 if($Maximized){$null=[VoltexWindowTest]::ShowWindow($studio.MainWindowHandle,3);if(![VoltexWindowTest]::IsZoomed($studio.MainWindowHandle)){throw "Window did not maximize"}}
 function FindControl([string]$name) {
     $form.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$name))
@@ -120,8 +125,9 @@ try {
     Press '演示';Start-Sleep -Milliseconds 1680;Press '暂停';Start-Sleep -Milliseconds 130
     if(!(FindControl '播放')){throw 'Pause did not activate'}
     $range=[VoltexWindowTest]::Trackbar($studio.MainWindowHandle)
-    $surface=[VoltexWindowTest]::TrackSurface($studio.MainWindowHandle)
-    if($surface -eq [intptr]::Zero){throw 'Missing track surface'}
+    $track=FindControl '谱面轨道'
+    if(!$track){throw 'Missing track surface'}
+    $surface=[intptr]$track.Current.NativeWindowHandle
     $box=[VoltexWindowTest+Rect]::new();$null=[VoltexWindowTest]::GetWindowRect($surface,[ref]$box)
     function Playhead { [VoltexWindowTest]::SendMessage($range,0x400,[intptr]::Zero,[intptr]::Zero).ToInt32() }
     function Wheel([int]$delta,[int]$keys=0,[double]$part=.5) {
@@ -133,8 +139,10 @@ try {
     if($before -ge $at -or [Math]::Abs($at-$after) -gt 1 -or $fine -ge $after -or $fine -le $before){throw "Wheel seek failed $at/$before/$after/$fine"}
     Press '播放';Start-Sleep -Milliseconds 150;Wheel 120
     if(!(FindControl '播放')){throw 'Wheel did not pause playback'}
-    if(FindControl '游戏 LANE-SPEED'){throw 'Settings should be hidden during playback'}
-    Press '设置'
+    # Landscape windows keep the settings column open; portrait windows fold it into a drawer behind 设置.
+    $drawer=FindControl '设置'
+    if($drawer -and (FindControl '游戏 LANE-SPEED')){throw 'Settings should be hidden during playback'}
+    if($drawer){Press '设置';Start-Sleep -Milliseconds 300}
     $judge=FindControl '普通判定'
     if(!$judge){throw 'Missing judgment mode'}
     $null=[VoltexWindowTest]::SendMessage([intptr]$judge.Current.NativeWindowHandle,0x100,[intptr]40,[intptr]1)
@@ -157,9 +165,11 @@ try {
     if(!(FindControl '播放')){throw 'Paused scroll adjustment failed'}
     $null=[VoltexWindowTest]::SendMessage([intptr]$caption.Current.NativeWindowHandle,0x100,[intptr]40,[intptr]1)
     $null=[VoltexWindowTest]::SendMessage([intptr]$caption.Current.NativeWindowHandle,0x101,[intptr]40,[intptr]1)
-    Press '收起设置'
-    if(FindControl '游戏 LANE-SPEED'){throw 'Settings failed to close'}
-    Press '设置'
+    if($drawer){
+        Press '收起设置';Start-Sleep -Milliseconds 300
+        if(FindControl '游戏 LANE-SPEED'){throw 'Settings failed to close'}
+        Press '设置';Start-Sleep -Milliseconds 300
+    }
     Start-Sleep -Milliseconds 100
     if($PreviewPng){Snapshot $studio.MainWindowHandle $PreviewPng}
     $prevFocus=[VoltexWindowTest]::GetForegroundWindow()

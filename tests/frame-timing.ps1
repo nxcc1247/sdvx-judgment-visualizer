@@ -66,8 +66,10 @@ static class FrameProbe {
         $button=$null
         for($attempt=0;$attempt -lt 50 -and !$button;$attempt++){
             $button=$form.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$name))
+            if(!$button -and $name -eq '设置' -and $attempt -ge 6){break}
             if(!$button){Start-Sleep -Milliseconds 150}
         }
+        if(!$button -and $name -eq '设置'){continue} # landscape windows show the settings column without a toggle
         if(!$button){throw "Missing $name"}
         $null=[TimingClick]::SendMessage([intptr]$button.Current.NativeWindowHandle,0xf5,0,0)
         Start-Sleep -Milliseconds 150
