@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+<title>VOLTEX STUDIO</title>
+<defs>
+  <linearGradient id="chrome" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#FFFFFF"/><stop offset="0.16" stop-color="#C7D0D8"/>
+    <stop offset="0.34" stop-color="#56616C"/><stop offset="0.5" stop-color="#F3F7FA"/>
+    <stop offset="0.64" stop-color="#8C97A2"/><stop offset="0.82" stop-color="#363E47"/>
+    <stop offset="1" stop-color="#D9E1E8"/>
+  </linearGradient>
+  <linearGradient id="panel" x1="0" y1="0" x2="0.4" y2="1">
+    <stop offset="0" stop-color="#132131"/><stop offset="0.55" stop-color="#080C12"/><stop offset="1" stop-color="#1E0E2C"/>
+  </linearGradient>
+  <linearGradient id="gloss" x1="0" y1="0" x2="0.55" y2="0.7">
+    <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.10"/><stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0.02"/><stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0"/>
+  </linearGradient>
+  <linearGradient id="early" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#FF8AD8"/><stop offset="1" stop-color="#FF4FB8"/></linearGradient>
+  <linearGradient id="late" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#50D7FF"/><stop offset="1" stop-color="#9AEBFF"/></linearGradient>
+  <radialGradient id="streak" cx="0.5" cy="0.5" r="0.5">
+    <stop offset="0" stop-color="#F2FFD2"/><stop offset="0.35" stop-color="#C4F45A" stop-opacity="0.85"/><stop offset="1" stop-color="#C4F45A" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="flare" cx="0.5" cy="0.5" r="0.5">
+    <stop offset="0" stop-color="#FFFFFF"/><stop offset="0.4" stop-color="#C4F45A" stop-opacity="0.6"/><stop offset="1" stop-color="#C4F45A" stop-opacity="0"/>
+  </radialGradient>
+  <pattern id="hex" patternUnits="userSpaceOnUse" width="15" height="8.66"><path d="M0,4.33 L2.5,0 L7.5,0 L10,4.33 L7.5,8.66 L2.5,8.66 Z M10,4.33 L15,4.33" fill="none" stroke="#C4F45A" stroke-width="0.7"/></pattern>
+  <clipPath id="inner"><polygon points="69.89,41 218.11,41 223,45.89 223,178.11 186.11,215 37.89,215 33,210.11 33,77.89"/></clipPath>
+  <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="4"/></filter>
+  <filter id="glowS" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="1.6"/></filter>
+  <filter id="glowL" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="10"/></filter>
+</defs>
+  <polygon points="68,30 220,30 234,44 234,180 188,226 36,226 22,212 22,76" fill="#05070A" opacity="0.6" transform="translate(0 3)" filter="url(#glowS)"/>
+  <polygon points="68,30 220,30 234,44 234,180 188,226 36,226 22,212 22,76" fill="url(#chrome)"/>
+  <polygon points="68,30 220,30 234,44 234,180 188,226 36,226 22,212 22,76" fill="none" stroke="#FFFFFF" stroke-opacity="0.65" stroke-width="1.2"/>
+  <polygon points="69.89,41 218.11,41 223,45.89 223,178.11 186.11,215 37.89,215 33,210.11 33,77.89" fill="#05070A" stroke="#05070A" stroke-width="5"/>
+  <polygon points="69.89,41 218.11,41 223,45.89 223,178.11 186.11,215 37.89,215 33,210.11 33,77.89" fill="url(#panel)"/>
+  <g clip-path="url(#inner)">
+    <rect width="256" height="256" fill="url(#hex)" opacity="0.13"/>
+    <ellipse cx="128" cy="236" rx="120" ry="60" fill="#8A6CFF" opacity="0.25" filter="url(#glowL)"/>
+    <polygon points="69.89,41 218.11,41 223,45.89 223,178.11 186.11,215 37.89,215 33,210.11 33,77.89" fill="url(#gloss)"/>
+    <polygon points="70,113 126,113 134.64,89 78.64,89" fill="url(#early)" opacity="0.8" filter="url(#glow)"/>
+    <polygon points="186,143 130,143 121.36,167 177.36,167" fill="url(#late)" opacity="0.8" filter="url(#glow)"/>
+    <polygon points="70,113 126,113 134.64,89 78.64,89" fill="url(#early)" stroke="#FFFFFF" stroke-opacity="0.6" stroke-width="1.2"/>
+    <polygon points="186,143 130,143 121.36,167 177.36,167" fill="url(#late)" stroke="#FFFFFF" stroke-opacity="0.6" stroke-width="1.2"/>
+  </g>
+  <path d="M86.81 81H81.7V71.9H86.61V73.19H83.21V75.75H86.36V77.04H83.21V79.71H86.81Z M89.94 81 93.33 71.9H95.03L98.4 81H96.77L95.99 78.84H92.32L91.56 81ZM92.72 77.56H95.57L94.33 73.95Q94.28 73.81 94.24 73.7Q94.21 73.59 94.17 73.42H94.13Q94.08 73.57 94.05 73.69Q94.02 73.8 93.97 73.95Z M109.03 81H107.3L105.84 78.47Q105.44 77.8 105.16 77.62Q104.89 77.43 104.5 77.43H103.67V81H102.16V71.9H105.09Q106.51 71.9 107.32 72.56Q108.13 73.22 108.13 74.42Q108.13 75.3 107.64 75.98Q107.14 76.66 106.29 76.94V76.97Q106.58 77.13 106.82 77.4Q107.05 77.67 107.34 78.15ZM103.67 73.13V76.19H104.86Q105.62 76.19 106.08 75.74Q106.55 75.29 106.55 74.56Q106.55 73.9 106.13 73.51Q105.72 73.13 104.92 73.13Z M117.84 81H112.8V71.9H114.31V79.69H117.84Z M128.07 71.9 125.08 77.73V81H123.57V77.76L120.66 71.9H122.38L124.17 75.67Q124.23 75.81 124.27 75.9Q124.31 75.99 124.38 76.16H124.4Q124.48 75.99 124.52 75.91Q124.56 75.83 124.63 75.69L126.49 71.9Z" fill="#FF9ADB"/><path d="M145.13 185H140.09V175.9H141.6V183.69H145.13Z M147.96 185 151.35 175.9H153.05L156.41 185H154.79L154 182.84H150.33L149.57 185ZM150.74 181.56H153.59L152.34 177.95Q152.29 177.81 152.26 177.7Q152.22 177.59 152.18 177.42H152.15Q152.09 177.57 152.06 177.69Q152.03 177.8 151.98 177.95Z M165.87 177.18H163.33V185H161.82V177.18H159.28V175.9H165.87Z M174.93 185H169.82V175.9H174.73V177.19H171.33V179.75H174.48V181.04H171.33V183.71H174.93Z" fill="#9AEBFF"/>
+  <polygon points="69.89,41 218.11,41 223,45.89 223,178.11 186.11,215 37.89,215 33,210.11 33,77.89" fill="none" stroke="#C4F45A" stroke-width="3" filter="url(#glowS)"/>
+  <polygon points="69.89,41 218.11,41 223,45.89 223,178.11 186.11,215 37.89,215 33,210.11 33,77.89" fill="none" stroke="#C4F45A" stroke-width="1.6"/>
+  <polygon points="4,123 252,123 252,133 4,133" fill="#C4F45A" filter="url(#glow)"/>
+  <polygon points="4,123 252,123 252,133 4,133" fill="#C4F45A"/>
+  <ellipse cx="128" cy="128" rx="127" ry="11" fill="url(#streak)" opacity="0.35"/>
+  <ellipse cx="128" cy="128" rx="127" ry="2.2" fill="url(#streak)"/>
+  <ellipse cx="128" cy="128" rx="18" ry="18" fill="url(#flare)" opacity="0.8"/>
+  <ellipse cx="128" cy="128" rx="1.6" ry="16" fill="url(#flare)"/>
+</svg>

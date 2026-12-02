@@ -39,6 +39,24 @@ public static class VoltexWindowTest {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out Rect r);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int cx,int cy,uint flags);
+    public struct Point { public int X, Y; }
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+    // True when no sibling page covers the centre of the window h.
+    public static bool Uncovered(IntPtr h){
+        Rect r;if(!IsWindowVisible(h) || !GetWindowRect(h,out r))return false;
+        return WindowFromPoint(new Point{X=(r.Left+r.Right)/2,Y=(r.Top+r.Bottom)/2})==h;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct MonitorInfo { public int Size; public Rect Monitor, Work; public int Flags; }
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h,int flags);
+    [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr monitor,ref MonitorInfo info);
+    // True when the window h lies wholly on its monitor (a maximized window's frame hangs off the edges; its content must not).
+    public static bool OnMonitor(IntPtr h){
+        Rect r;if(!GetWindowRect(h,out r))return false;
+        var info=new MonitorInfo{Size=Marshal.SizeOf(typeof(MonitorInfo))};
+        if(!GetMonitorInfo(MonitorFromWindow(h,2),ref info))return false;
+        return r.Left>=info.Monitor.Left && r.Top>=info.Monitor.Top && r.Right<=info.Monitor.Right && r.Bottom<=info.Monitor.Bottom;
+    }
 }
 '@
 $null=[VoltexWindowTest]::SetThreadDpiAwarenessContext([intptr](-2))
@@ -53,8 +71,12 @@ if($StudioId){$studio=Get-Process -Id $StudioId}else{
     finally{$env:VOLTEX_REPLAY_DIR=$oldProfile}
 }
 $null=$studio.WaitForInputIdle(4000)
+$appear=[DateTime]::Now.AddSeconds(10)
+while($studio.Refresh() -or $studio.MainWindowHandle -eq [IntPtr]::Zero){if([DateTime]::Now -gt $appear){throw 'Studio window did not appear'};Start-Sleep -Milliseconds 50}
 Start-Sleep -Milliseconds 250
 $form=[Windows.Automation.AutomationElement]::FromHandle($studio.MainWindowHandle)
+# Painted WinForms buttons ignore simulated clicks while another window covers them, so the studio stays in front during the test.
+$null=[VoltexWindowTest]::SetWindowPos($studio.MainWindowHandle,[intptr](-1),0,0,0,0,0x13)
 if($Maximized){$null=[VoltexWindowTest]::ShowWindow($studio.MainWindowHandle,3);if(![VoltexWindowTest]::IsZoomed($studio.MainWindowHandle)){throw "Window did not maximize"}}
 function FindControl([string]$name) {
     $form.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$name))
@@ -71,10 +93,17 @@ function Snapshot([intptr]$handle,[string]$path) {
     try {if(![VoltexWindowTest]::PrintWindow($handle,$dc,2)){throw 'PrintWindow failed'}} finally {$g.ReleaseHdc($dc);$g.Dispose()}
     try {$bmp.Save($path,[Drawing.Imaging.ImageFormat]::Png)}finally{$bmp.Dispose()}
 }
+# The minimize, maximize and close buttons are drawn inside the client area and must stay above every page.
+function AssertWindowButtons([string]$page) {
+    $buttons=FindControl '窗口按钮'
+    if(!$buttons -or ![VoltexWindowTest]::Uncovered([intptr]$buttons.Current.NativeWindowHandle)){throw "Window buttons hidden on $page"}
+    if(![VoltexWindowTest]::OnMonitor([intptr]$buttons.Current.NativeWindowHandle)){throw "Window buttons off screen on $page"}
+}
 try {
     if($TestLibrary){
         for($i=0;$i -lt 60 -and !(FindControl 'ALBIDA Powerless Mix');$i++){Start-Sleep -Milliseconds 100}
         if(!(FindControl 'ALBIDA Powerless Mix')){throw 'Expected installed ALBIDA chart in the song library'}
+        AssertWindowButtons 'song select'
         $controls=$form.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
         $edit=$controls | Where-Object {$_.Current.ClassName -like '*WindowsForms10.EDIT*'} | Select-Object -First 1
         $null=[VoltexWindowTest]::SetText([intptr]$edit.Current.NativeWindowHandle,12,[intptr]::Zero,'Powerless 0001')
@@ -96,9 +125,11 @@ try {
         if(!(FindControl 'NOV  5')){throw 'Matched level and difficulty expected'}
         Press '演示谱面';Start-Sleep -Milliseconds 700
         if(!(FindControl '暂停') -or (FindControl '本地曲库')){throw 'Song did not open in workbench'}
+        AssertWindowButtons 'replay'
         Press '暂停';Start-Sleep -Milliseconds 120
         if(!(FindControl '播放')){throw 'Song pause failed'}
-        Press '本地选曲';Start-Sleep -Milliseconds 400
+        Press '本地选曲';Start-Sleep -Milliseconds 1100
+        AssertWindowButtons 'song select after replay'
         if($TestPreview){
             $pick=FindControl '游戏内练习'
             if(!$pick -or (FindControl '手台试打')){throw 'Unexpected gameplay entry in library'}
@@ -120,8 +151,9 @@ try {
     Press '演示';Start-Sleep -Milliseconds 1680;Press '暂停';Start-Sleep -Milliseconds 130
     if(!(FindControl '播放')){throw 'Pause did not activate'}
     $range=[VoltexWindowTest]::Trackbar($studio.MainWindowHandle)
-    $surface=[VoltexWindowTest]::TrackSurface($studio.MainWindowHandle)
-    if($surface -eq [intptr]::Zero){throw 'Missing track surface'}
+    $track=FindControl '谱面轨道'
+    if(!$track){throw 'Missing track surface'}
+    $surface=[intptr]$track.Current.NativeWindowHandle
     $box=[VoltexWindowTest+Rect]::new();$null=[VoltexWindowTest]::GetWindowRect($surface,[ref]$box)
     function Playhead { [VoltexWindowTest]::SendMessage($range,0x400,[intptr]::Zero,[intptr]::Zero).ToInt32() }
     function Wheel([int]$delta,[int]$keys=0,[double]$part=.5) {
@@ -133,8 +165,10 @@ try {
     if($before -ge $at -or [Math]::Abs($at-$after) -gt 1 -or $fine -ge $after -or $fine -le $before){throw "Wheel seek failed $at/$before/$after/$fine"}
     Press '播放';Start-Sleep -Milliseconds 150;Wheel 120
     if(!(FindControl '播放')){throw 'Wheel did not pause playback'}
-    if(FindControl '游戏 LANE-SPEED'){throw 'Settings should be hidden during playback'}
-    Press '设置'
+    # Landscape windows keep the settings column open; portrait windows fold it into a drawer behind 设置.
+    $drawer=FindControl '设置'
+    if($drawer -and (FindControl '游戏 LANE-SPEED')){throw 'Settings should be hidden during playback'}
+    if($drawer){Press '设置';Start-Sleep -Milliseconds 300}
     $judge=FindControl '普通判定'
     if(!$judge){throw 'Missing judgment mode'}
     $null=[VoltexWindowTest]::SendMessage([intptr]$judge.Current.NativeWindowHandle,0x100,[intptr]40,[intptr]1)
@@ -157,9 +191,11 @@ try {
     if(!(FindControl '播放')){throw 'Paused scroll adjustment failed'}
     $null=[VoltexWindowTest]::SendMessage([intptr]$caption.Current.NativeWindowHandle,0x100,[intptr]40,[intptr]1)
     $null=[VoltexWindowTest]::SendMessage([intptr]$caption.Current.NativeWindowHandle,0x101,[intptr]40,[intptr]1)
-    Press '收起设置'
-    if(FindControl '游戏 LANE-SPEED'){throw 'Settings failed to close'}
-    Press '设置'
+    if($drawer){
+        Press '收起设置';Start-Sleep -Milliseconds 300
+        if(FindControl '游戏 LANE-SPEED'){throw 'Settings failed to close'}
+        Press '设置';Start-Sleep -Milliseconds 300
+    }
     Start-Sleep -Milliseconds 100
     if($PreviewPng){Snapshot $studio.MainWindowHandle $PreviewPng}
     $prevFocus=[VoltexWindowTest]::GetForegroundWindow()

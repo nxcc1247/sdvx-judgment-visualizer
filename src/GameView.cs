@@ -1,0 +1,64 @@
+using System;
+using System.Drawing;
+using System.Windows.Forms;
+
+namespace VoltexScope {
+    // Hosts the play-screen renderer. The portrait 1080x1920 scene is scaled to fit and centred in the control.
+    internal sealed class GameView : Control {
+        readonly GameSkin skin;
+        GameScene scene;
+        IntPtr dc,rc;
+        Frame current;
+        internal Chart Chart;
+        internal HudInfo Info=new HudInfo();
+        internal bool Failed {get;private set;}
+        readonly FramePacer pacer;
+        internal GameView(GameSkin skin){
+            this.skin=skin;
+            SetStyle(ControlStyles.Opaque|ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint,true);
+            DoubleBuffered=false;BackColor=Color.Black;TabStop=false;
+            pacer=new FramePacer(this);VisibleChanged+=delegate{Schedule();};
+        }
+        protected override void Dispose(bool disposing){if(disposing)pacer.Dispose();base.Dispose(disposing);}
+        // A moving frame repaints once per display refresh through the pacer; a still frame repaints when it changes.
+        void Schedule(){pacer.Update(IsHandleCreated && Visible && current!=null && current.Moving);}
+        protected override CreateParams CreateParams {
+            get{var p=base.CreateParams;p.ClassStyle|=0x20;return p;} // CS_OWNDC keeps one device context for the GL surface
+        }
+        internal Frame Current {get{return current;}set{current=value;Schedule();if(!pacer.Animating)Invalidate();}}
+        protected override void OnHandleCreated(EventArgs e){
+            base.OnHandleCreated(e);
+            dc=GL.GetDC(Handle);rc=GL.CreateContext(dc);
+            if(rc==IntPtr.Zero){Failed=true;return;}
+            scene=new GameScene(skin);Schedule();
+        }
+        protected override void OnHandleDestroyed(EventArgs e){
+            if(rc!=IntPtr.Zero){
+                GL.wglMakeCurrent(dc,rc);
+                if(scene!=null){scene.Dispose();scene=null;}
+                GL.wglMakeCurrent(IntPtr.Zero,IntPtr.Zero);GL.wglDeleteContext(rc);rc=IntPtr.Zero;
+            }
+            if(dc!=IntPtr.Zero){GL.ReleaseDC(Handle,dc);dc=IntPtr.Zero;}
+            base.OnHandleDestroyed(e);
+        }
+        protected override void OnPaintBackground(PaintEventArgs e){} // the GL frame covers every pixel
+        protected override void OnPaint(PaintEventArgs e){
+            if(rc==IntPtr.Zero || scene==null || ClientSize.Width<2 || ClientSize.Height<2){e.Graphics.Clear(Color.Black);return;}
+            GL.wglMakeCurrent(dc,rc);
+            int cw=ClientSize.Width,ch=ClientSize.Height;
+            GL.glViewport(0,0,cw,ch);GL.glClearColor(0,0,0,1);GL.glClear(GL.COLOR_BUFFER_BIT);
+            if(current!=null){
+                float scale=Math.Min(cw/GameScene.W,ch/GameScene.H);
+                int w=(int)Math.Round(GameScene.W*scale),h=(int)Math.Round(GameScene.H*scale);
+                GL.glViewport((cw-w)/2,(ch-h)/2,w,h);
+                GL.glMatrixMode(GL.PROJECTION);GL.glLoadIdentity();GL.glOrtho(0,GameScene.W,GameScene.H,0,-1,1);
+                GL.glMatrixMode(GL.MODELVIEW);GL.glLoadIdentity();
+                GL.glHint(GL.PERSPECTIVE_CORRECTION_HINT,GL.NICEST);GL.glEnable(GL.BLEND);
+                GL.glBlendFunc(GL.SRC_ALPHA,GL.ONE_MINUS_SRC_ALPHA);
+                scene.Draw(current,Chart,Info,scale);
+            }
+            GL.SwapBuffers(dc);
+            pacer.Painted();
+        }
+    }
+}

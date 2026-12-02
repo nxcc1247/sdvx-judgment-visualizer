@@ -1,2 +1,4 @@
 *.take
 *.csv
+tests/*.bom.ps1
+__pycache__/

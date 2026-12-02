@@ -1,0 +1,320 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Linq;
+
+namespace VoltexScope {
+    internal sealed class HudInfo {
+        public string Title="",Artist="",Kind="",Level="",Bpm="",Jacket;
+    }
+
+    // Draws the play screen in the game's 1080x1920 portrait coordinates from the locally installed game's textures.
+    // Track geometry was measured from a direct capture: lane width grows linearly with y, L(y)=0.2365*(y-598.4).
+    internal sealed class GameScene : IDisposable {
+        internal const float W=1080,H=1920;
+        const float Horizon=598.4f,CritY=1355,FarY=662,Margin=.69f;
+        static readonly float LaneAtCrit=.2365f*(CritY-Horizon),A=(CritY-Horizon)/(FarY-Horizon)-1;
+        const string Notes="ver06/game_notes:",Lane="ver06/game_lane:",Effect="ver06/game_effect:",Hud="ver07/game_hud:",
+            Line="ver07/game_nemsys:",Level="ver07/psd_level:",Stage="game_bg/gmbg_0103_space:";
+        readonly GameSkin skin;
+        readonly Dictionary<string,GlTexture> textures=new Dictionary<string,GlTexture>();
+        readonly Dictionary<string,GlTexture> labels=new Dictionary<string,GlTexture>();
+        float pixelScale=1;
+        internal string Controller="game_nemsys/nemsys_0047";
+        internal GameScene(GameSkin skin){this.skin=skin;}
+
+        struct P {public float X,Y,Wc;}
+        static P Floor(float u,float v){float w=1+A*v,r=1/w;return new P{X=W/2+u*LaneAtCrit*r,Y=Horizon+(CritY-Horizon)*r,Wc=w};}
+        static void V(P p,float s,float t){GL.glTexCoord2f(s,t);GL.glVertex4f(p.X*p.Wc,p.Y*p.Wc,0,p.Wc);}
+        static float LaneU(int lane){return lane<4?lane-1.5f:lane==4?-1:1;}
+        static float KnobU(float x){return (x-.5f)*2*(2+Margin/2);}
+        static void Alpha(){GL.glBlendFunc(GL.SRC_ALPHA,GL.ONE_MINUS_SRC_ALPHA);}
+        static void Add(){GL.glBlendFunc(GL.SRC_ALPHA,GL.ONE);}
+
+        GlTexture Tex(string id,bool repeat=false){
+            GlTexture t;
+            if(textures.TryGetValue(id,out t))return t;
+            var bmp=skin.Image(id);
+            t=bmp==null?null:new GlTexture{Id=GL.Upload(bmp,repeat),W=bmp.Width,H=bmp.Height};
+            textures[id]=t;return t;
+        }
+        GlTexture File(string path){
+            GlTexture t;
+            if(path==null)return null;
+            if(textures.TryGetValue(path,out t))return t;
+            try{using(var bmp=new Bitmap(path))t=new GlTexture{Id=GL.Upload(bmp,false),W=bmp.Width,H=bmp.Height};}
+            catch(ArgumentException){t=null;}catch(System.IO.IOException){t=null;}
+            textures[path]=t;return t;
+        }
+        static void Bind(GlTexture t){if(t==null){GL.glDisable(GL.TEXTURE_2D);return;}GL.glEnable(GL.TEXTURE_2D);GL.glBindTexture(GL.TEXTURE_2D,t.Id);}
+        static void FloorQuad(GlTexture t,float u0,float u1,float v0,float v1){
+            Bind(t);GL.glBegin(GL.QUADS);V(Floor(u0,v0),0,1);V(Floor(u1,v0),1,1);V(Floor(u1,v1),1,0);V(Floor(u0,v1),0,0);GL.glEnd();
+        }
+        static void Ribbon(GlTexture t,float x0,float x1,float v0,float v1,float half){
+            Bind(t);GL.glBegin(GL.QUADS);V(Floor(x0-half,v0),0,.5f);V(Floor(x0+half,v0),1,.5f);V(Floor(x1+half,v1),1,.5f);V(Floor(x1-half,v1),0,.5f);GL.glEnd();
+        }
+        static void Slam(GlTexture t,float l,float r,float v0,float v1){
+            Bind(t);GL.glBegin(GL.QUADS);V(Floor(l,v0),.5f,1);V(Floor(r,v0),.5f,1);V(Floor(r,v1),.5f,0);V(Floor(l,v1),.5f,0);GL.glEnd();
+        }
+        static void Rect(GlTexture t,float x,float y,float w,float h,float alpha=1){
+            if(t==null)return;
+            Bind(t);GL.glColor4f(1,1,1,alpha);
+            GL.glBegin(GL.QUADS);GL.glTexCoord2f(0,0);GL.glVertex2f(x,y);GL.glTexCoord2f(1,0);GL.glVertex2f(x+w,y);
+            GL.glTexCoord2f(1,1);GL.glVertex2f(x+w,y+h);GL.glTexCoord2f(0,1);GL.glVertex2f(x,y+h);GL.glEnd();GL.glColor4f(1,1,1,1);
+        }
+        static void Sprite(GlTexture t,float cx,float cy,float w,float h,float alpha=1){Rect(t,cx-w/2,cy-h/2,w,h,alpha);}
+        static void Fill(float x,float y,float w,float h,float r,float g,float b,float a){
+            GL.glDisable(GL.TEXTURE_2D);GL.glColor4f(r,g,b,a);
+            GL.glBegin(GL.QUADS);GL.glVertex2f(x,y);GL.glVertex2f(x+w,y);GL.glVertex2f(x+w,y+h);GL.glVertex2f(x,y+h);GL.glEnd();GL.glColor4f(1,1,1,1);
+        }
+
+        // Text is rasterised once per size with GDI+ at the current pixel density, then drawn as a texture.
+        GlTexture Label(string text,string family,float px,Color color,bool glow=false,Color? top=null){
+            string key=text+"|"+family+"|"+px+"|"+color.ToArgb()+"|"+glow+"|"+(top.HasValue?top.Value.ToArgb():0)+"|"+pixelScale;
+            GlTexture t;
+            if(labels.TryGetValue(key,out t))return t;
+            float s=pixelScale;var fam=skin.Family(family);
+            var style=new[]{FontStyle.Regular,FontStyle.Bold,FontStyle.Italic}.First(fam.IsStyleAvailable);
+            using(var path=new GraphicsPath()){
+                path.AddString(text,fam,(int)style,px*s,new PointF(6*s,4*s),StringFormat.GenericTypographic);
+                var b=path.GetBounds();
+                using(var bmp=new Bitmap(Math.Max(1,(int)Math.Ceiling(b.Right+6*s)),Math.Max(1,(int)Math.Ceiling(b.Bottom+6*s))))
+                using(var g=Graphics.FromImage(bmp)){
+                    g.SmoothingMode=SmoothingMode.AntiAlias;
+                    if(glow)for(int i=7;i>=2;i-=2)using(var pen=new Pen(Color.FromArgb(40,color),i*s){LineJoin=LineJoin.Round})g.DrawPath(pen,path);
+                    using(var brush=new LinearGradientBrush(new RectangleF(0,b.Top-1,1,Math.Max(2,b.Height+2)),top??color,color,90f))g.FillPath(brush,path);
+                    t=new GlTexture{Id=GL.Upload(bmp,false),W=bmp.Width/s,H=bmp.Height/s,GlyphTop=b.Top/s,GlyphBottom=b.Bottom/s};
+                }
+            }
+            labels[key]=t;return t;
+        }
+        // align: 0 left edge at x, 1 centred on x, 2 right edge at x; the glyphs' vertical centre sits on cy
+        float Text(string text,string family,float px,Color color,float x,float cy,int align=0,bool glow=false,Color? top=null){
+            var t=Label(text,family,px,color,glow,top);float inner=t.W-12;
+            float left=align==0?x:align==1?x-inner/2:x-inner;
+            Rect(t,left-6,cy-(t.GlyphTop+t.GlyphBottom)/2,t.W,t.H);
+            return inner;
+        }
+
+        sealed class Tally {public int Score,Chain,MaxChain;}
+        // Score from the judgements up to now: CRITICAL counts 2, NEAR 1, ERROR 0, over every chip and hold head.
+        static Tally Count(Chart chart,Frame f,double now){
+            var tally=new Tally();
+            if(chart==null)return tally;
+            var heads=chart.Notes.Where(n=>n.Lane<6 && !n.Segment && !n.Tick).ToList();
+            if(heads.Count==0)return tally;
+            long points=0;
+            foreach(var n in heads.OrderBy(n=>n.Time)){
+                if(n.Time>now)break;
+                int value;
+                if(!f.Review)value=2;
+                else if(f.MissedHeads.Contains(n) || n.Grade.StartsWith("ERROR") || n.Grade.Contains("MISS"))value=0;
+                else if(!n.Hit.HasValue)continue;
+                else value=n.Feedback(f.Strict)=="NEAR"?1:2;
+                points+=value;
+                tally.Chain=value==0?0:tally.Chain+1;tally.MaxChain=Math.Max(tally.MaxChain,tally.Chain);
+            }
+            tally.Score=(int)Math.Min(10000000,points*10000000L/(2L*heads.Count));
+            return tally;
+        }
+
+        internal void Draw(Frame f,Chart chart,HudInfo info,float scale){
+            if(Math.Abs(scale-pixelScale)>.01f){foreach(var l in labels.Values){int id=l.Id;GL.glDeleteTextures(1,ref id);}labels.Clear();pixelScale=scale;}
+            double now=f.ScreenTime;float origin=(float)f.Units(now);
+            Func<double,float> vOf=t=>(float)((f.Units(t)-origin)/8);
+            DrawStage(now);
+            DrawTrack();
+            var pressed=f.ReplayChart==null?f.Mask:f.ReplayChart.MaskAt(now);
+            Add();
+            for(int lane=0;lane<6;lane++)if((pressed&1<<lane)!=0){float u=LaneU(lane),half=lane<4?.5f:1f;
+                GL.glColor4f(1,1,1,.55f);FloorQuad(Tex(Lane+"beam_gre"),u-half,u+half,0,.35f);}
+            GL.glColor4f(1,1,1,1);Alpha();
+            DrawNotes(f,now,vOf);
+            DrawLasers(f,vOf);
+            if(f.Review && f.Side!=InputSide.Hidden)DrawReview(f,vOf);
+            DrawLine();
+            DrawCursors(f);
+            DrawJudgements(f,now);
+            var tally=Count(chart??f.ReplayChart,f,now);
+            DrawHud(f,info,now,tally);
+        }
+        void DrawStage(double now){
+            Fill(0,0,W,H,.01f,.015f,.04f,1);
+            var stars=Tex(Stage+"bg_star_02",true);
+            if(stars!=null){Add();Bind(stars);GL.glColor4f(.8f,.85f,1,1);
+                GL.glBegin(GL.QUADS);GL.glTexCoord2f(0,0);GL.glVertex2f(0,0);GL.glTexCoord2f(2.2f,0);GL.glVertex2f(W,0);
+                GL.glTexCoord2f(2.2f,4);GL.glVertex2f(W,H);GL.glTexCoord2f(0,4);GL.glVertex2f(0,H);GL.glEnd();GL.glColor4f(1,1,1,1);
+                var rnd=new Random(5);
+                for(int i=0;i<18;i++){
+                    float drift=(float)((now*6+i*37)%40)-20;
+                    Sprite(Tex(Stage+"particle_glow_0"+(1+rnd.Next(5))),(float)rnd.NextDouble()*W,260+(float)rnd.NextDouble()*1000+drift,50+rnd.Next(70),50+rnd.Next(70),.5f);
+                }
+                Alpha();}
+        }
+        void DrawTrack(){
+            float edge=2+Margin;
+            GL.glColor4f(0,0,0,.82f);FloorQuad(null,-edge,edge,-.06f,1);
+            GL.glColor4f(.02f,.09f,.16f,.55f);FloorQuad(null,-edge,-2,-.06f,1);
+            GL.glColor4f(.16f,.02f,.10f,.55f);FloorQuad(null,2,edge,-.06f,1);
+            for(int i=-1;i<=1;i++){float c=i==0?.42f:.36f;GL.glColor4f(c,c,c,.9f);FloorQuad(null,i-.011f,i+.011f,-.06f,1);}
+            GL.glColor4f(.15f,.55f,.85f,1);FloorQuad(null,-2.012f,-1.988f,-.06f,1);
+            GL.glColor4f(.85f,.25f,.6f,1);FloorQuad(null,1.988f,2.012f,-.06f,1);
+            Add();GL.glColor4f(.2f,.75f,1,1);FloorQuad(null,-edge-.03f,-edge+.035f,-.06f,1);
+            GL.glColor4f(1,.3f,.8f,1);FloorQuad(null,edge-.035f,edge+.03f,-.06f,1);GL.glColor4f(1,1,1,1);Alpha();
+            GL.glDisable(GL.TEXTURE_2D);
+            var a=Floor(-edge-.1f,.55f);var b=Floor(edge+.1f,.55f);var c2=Floor(edge+.1f,1.01f);var d=Floor(-edge-.1f,1.01f);
+            GL.glBegin(GL.QUADS);GL.glColor4f(.01f,.015f,.04f,0);GL.glVertex2f(a.X,a.Y);GL.glVertex2f(b.X,b.Y);
+            GL.glColor4f(.01f,.015f,.04f,.95f);GL.glVertex2f(c2.X,c2.Y);GL.glVertex2f(d.X,d.Y);GL.glEnd();GL.glColor4f(1,1,1,1);
+        }
+        void DrawNotes(Frame f,double now,Func<double,float> vOf){
+            foreach(var fx in new[]{true,false}){
+                foreach(var n in f.Notes.Where(n=>!n.Segment && !n.Tick && n.Lane<6 && (n.Lane>=4)==fx).OrderByDescending(n=>n.Time)){
+                    float u=LaneU(n.Lane),half=fx?1f:.5f,v0=Math.Max(-.06f,vOf(n.Time)),v1=Math.Min(1f,vOf(n.End));
+                    if(v1<-.06f || v0>1)continue;
+                    if(n.End>n.Time){
+                        bool holding=n.Time<now && n.End>now;
+                        var body=Tex(Notes+(fx?(holding?"notes_FX_long_onlp":"notes_FX_long_lp"):(holding?"notes_BT_long_onlp":"notes_BT_long_lp")));
+                        float bw=fx?.98f:.46f;GL.glColor4f(1,1,1,fx?.7f:.9f);FloorQuad(body,u-bw,u+bw,Math.Max(0,v0),v1);GL.glColor4f(1,1,1,1);
+                    }else if(n.Time>=now-.01 || f.Review){
+                        float cv=vOf(n.Time);
+                        FloorQuad(Tex(Notes+(fx?"notes_FX_chip":"notes_BT_chip")),u-half*.97f,u+half*.97f,cv-.0042f,cv+.0042f);
+                    }
+                }
+            }
+        }
+        void DrawLasers(Frame f,Func<double,float> vOf){
+            Add();
+            foreach(int lane in new[]{6,7}){
+                string c=lane==6?"00":"01";
+                var body=Tex(Notes+"notes_AD_"+c+"_h_lp");var slam=Tex(Notes+"notes_AD_"+c+"_w_lp");float half=Margin/2;
+                foreach(var s in f.Notes.Where(n=>n.Lane==lane && n.Segment).OrderBy(n=>n.Time)){
+                    float v0=vOf(s.Time),v1=vOf(s.End),x0=KnobU(s.X),x1=KnobU(s.EndX);
+                    if(v1<-.06f || v0>1)continue;
+                    if(v1-v0<.002f){if(v0>-.06f)Slam(slam,Math.Min(x0,x1)-half,Math.Max(x0,x1)+half,v0,v0+.012f);continue;}
+                    float cv0=Math.Max(-.06f,v0),cv1=Math.Min(1f,v1);
+                    Ribbon(body,x0+(x1-x0)*(cv0-v0)/(v1-v0),x0+(x1-x0)*(cv1-v0)/(v1-v0),cv0,cv1,half);
+                }
+            }
+            Alpha();
+        }
+        // Timing tag beside each judged note and the shadow of the actual press, from the recorded take.
+        void DrawReview(Frame f,Func<double,float> vOf){
+            Color early=Color.FromArgb(255,96,150),late=Color.FromArgb(80,205,255);
+            var used=new List<RectangleF>();
+            Func<float,float> scaleAt=v=>Math.Max(.8f,(float)Math.Pow(1/(1+A*Math.Max(0,v)),.45));
+            foreach(var a in f.InputEdges.Where(a=>a.Down && a.Lane<6)){
+                float u=LaneU(a.Lane),half=a.Lane<4?.5f:1f,gv=vOf(a.Time);
+                if(gv<-.06f || gv>1)continue;
+                var c=a.Problem?early:a.TimingOffset.HasValue && a.TimingOffset.Value<0?early:late;
+                GL.glColor4f(c.R/255f,c.G/255f,c.B/255f,.5f);FloorQuad(null,u-half*.92f,u+half*.92f,gv-.0028f,gv+.0028f);
+                if(a.TargetTime.HasValue){float tv=vOf(a.TargetTime.Value);
+                    GL.glColor4f(c.R/255f,c.G/255f,c.B/255f,.8f);FloorQuad(null,u+half*.92f-.03f,u+half*.92f,Math.Min(tv,gv),Math.Max(tv,gv));}
+                GL.glColor4f(1,1,1,1);
+                if(a.Problem){
+                    var p=Floor(u-half,gv);float sc=scaleAt(gv);string marker=a.Marker??"空按";
+                    var box=new RectangleF(p.X-200*sc,p.Y-20*sc,190*sc,36*sc);
+                    if(used.Any(box.IntersectsWith))continue;used.Add(box);
+                    var t=Label(marker,"Microsoft YaHei UI",(float)Math.Round(22*sc),early);
+                    Fill(p.X-(t.W+4)*1f,p.Y-19*sc,t.W-4,32*sc,0,0,0,.62f);
+                    Text(marker,"Microsoft YaHei UI",(float)Math.Round(22*sc),early,p.X-8,p.Y-4*sc,2);
+                }
+            }
+            foreach(var n in f.Notes.Where(n=>n.Lane<6 && !n.Segment && !n.Tick)){
+                bool error=f.MissedHeads.Contains(n);string grade=error?"MISS":n.Hit.HasValue?n.Feedback(f.Strict):"";
+                if(grade!="NEAR" && grade!="MISS")continue;
+                float u=LaneU(n.Lane),half=n.Lane<4?.5f:1f,v=vOf(n.Time);
+                if(v<-.04f || v>.95f)continue;
+                var p=Floor(u+half,v);float sc=scaleAt(v);
+                var box=new RectangleF(p.X,p.Y-22*sc,190*sc,40*sc);
+                if(used.Any(box.IntersectsWith))continue;used.Add(box);
+                if(grade=="MISS"){Fill(p.X+4*sc,p.Y-19*sc,136*sc,32*sc,0,0,0,.62f);Sprite(Tex(Effect+"ef_error"),p.X+70*sc,p.Y-4*sc,140*sc,29*sc);continue;}
+                double ms=n.Offset??0;var c=ms<0?early:late;
+                Fill(p.X+4*sc,p.Y-19*sc,182*sc,32*sc,0,0,0,.62f);
+                var word=Tex(Hud+(ms<0?"font_early":"font_late"));
+                // EARLY/LATE glyphs occupy rows 13-27 of the 42 px texture; the number shares that centre line
+                float wordCentre=p.Y-4*sc,wordHeight=38*sc;
+                Sprite(word,p.X+52*sc,wordCentre,92*sc,wordHeight);
+                float glyphMid=wordCentre-wordHeight/2+wordHeight*20f/42;
+                Text((ms>0?"+":"")+Math.Round(ms)+"ms","Continuum Medium",(float)Math.Round(20*sc),c,p.X+100*sc,glyphMid);
+            }
+            foreach(var m in f.LaserMisses){
+                float v=vOf(m.Time);if(v<-.04f || v>.95f)continue;
+                var p=Floor(KnobU(m.X)+Margin/2,v);float sc=scaleAt(v);
+                var box=new RectangleF(p.X,p.Y-22*sc,150*sc,40*sc);if(used.Any(box.IntersectsWith))continue;used.Add(box);
+                Fill(p.X+4*sc,p.Y-19*sc,136*sc,32*sc,0,0,0,.62f);Sprite(Tex(Effect+"ef_error"),p.X+70*sc,p.Y-4*sc,140*sc,29*sc);
+            }
+        }
+        void DrawLine(){
+            float edge=2+Margin,left=Floor(-edge-.25f,0).X,right=Floor(edge+.25f,0).X;
+            Add();Rect(Tex(Line+"hantei_line02"),left,CritY-16,right-left,32,.95f);
+            Fill(left,CritY-2,right-left,4,1,.97f,.9f,.95f);
+            Rect(Tex(Line+"hantei_line01"),left+40,CritY+5,right-left-80,9,.9f);Alpha();
+            var pad=Tex(Controller);
+            if(pad!=null){float pw=1250,ph=pw*pad.H/pad.W;Rect(pad,W/2-pw/2,CritY-48,pw,ph);}
+        }
+        void DrawCursors(Frame f){
+            var knobs=f.ReplayChart==null?f.Knobs:f.ReplayChart.KnobsAt(f.ScreenTime);
+            foreach(var side in new[]{0,1}){
+                var k=side==0?knobs.Left:knobs.Right;
+                if(!k.Position.HasValue)continue;
+                var p=Floor(KnobU(k.Position.Value),0);
+                Add();Sprite(Tex(Effect+(side==0?"ef_cursor_sb":"ef_cursor_sr")),p.X,p.Y-120,280,234,.85f);
+                Sprite(Tex(Effect+(side==0?"cursor_color_blue":"cursor_color_red")),p.X,p.Y-38,120,120);
+                Alpha();Sprite(Tex(Effect+"cursor_yaji"),p.X+5,p.Y-46,44,72);
+            }
+        }
+        void DrawJudgements(Frame f,double now){
+            Add();var used=new List<float>();
+            foreach(var n in f.Notes.Where(n=>n.Lane<6 && !n.Segment && !n.Tick && n.Time<=now && n.Time>now-.5).OrderByDescending(n=>n.Time)){
+                double at=n.Hit??n.Time;if(at>now || at<now-.55)continue;
+                var p=Floor(LaneU(n.Lane),0);if(used.Any(x=>Math.Abs(x-p.X)<200))continue;used.Add(p.X);
+                bool miss=f.MissedHeads.Contains(n);string grade=miss?"MISS":f.Review?n.Feedback(f.Strict):"";
+                int frame=Math.Min(34,(int)((now-at)*60));
+                if(grade=="MISS"){Alpha();Sprite(Tex(Effect+"ef_error"),p.X,p.Y-128,170,36,1-frame/40f);Add();continue;}
+                Sprite(Tex(Effect+(grade=="NEAR"?"ef_near_":"ef_critical_")+frame.ToString("00")),p.X,p.Y-20,250,188);
+                if(grade=="NEAR" && n.Offset.HasValue){Alpha();Sprite(Tex(Hud+(n.Offset.Value<0?"font_early":"font_late")),p.X,p.Y-150,110,45);Add();}
+            }
+            Alpha();
+        }
+        void DrawHud(Frame f,HudInfo info,double now,Tally tally){
+            Color white=Color.White,soft=Color.FromArgb(210,220,230);
+            Sprite(Tex(Hud+"font_chain"),W/2,1098,102,22);
+            Text(tally.Chain.ToString("0000"),"Atilla Wide",64,Color.FromArgb(240,190,60),W/2,1150,1,true,Color.FromArgb(255,250,200));
+            Rect(Tex(Hud+"gamehud_top"),-1,-60,1082,322);
+            Rect(Tex(Hud+"gamehud_top_logo"),-1,8,1082,202);
+            Rect(Tex(Hud+"waku_trackname"),178,254,746,46);
+            // the bar's inner area is frame rows 10-42; text is centred there and shrinks to stay inside
+            const float barLeft=222,barRight=868,barMid=280;
+            float size=20;
+            Func<float,float> width=px=>Label(info.Title,"DFPMaruGothic-SB",px,white).W+Label(info.Artist,"DFPMaruGothic-Md",px*.9f,soft).W+6;
+            while(size>13 && width(size)>barRight-barLeft)size-=1;
+            float used=Text(info.Title,"DFPMaruGothic-SB",size,white,barLeft,barMid);
+            if(info.Artist.Length>0){
+                Fill(barLeft+used+12,barMid-size*.55f,3,size*1.1f,.85f,.95f,.4f,1);
+                Text(info.Artist,"DFPMaruGothic-Md",size*.9f,soft,barLeft+used+26,barMid);
+            }
+            var jacket=File(info.Jacket);
+            Fill(46,252,132,132,.08f,.1f,.14f,1);
+            if(jacket!=null)Rect(jacket,50,256,124,124);
+            Rect(Tex(Hud+"hud_speed_base"),-8,410,302,142);
+            double bpm=f.Tempo==null?0:f.Tempo.BpmAt(now);
+            Text(bpm.ToString("0"),"Atilla Wide",24,white,262,482,2,false,Color.FromArgb(200,255,170));
+            Text((f.HiSpeed*bpm/100).ToString("0.00"),"Atilla Wide",24,white,206,530,2,false,Color.FromArgb(200,255,170));
+            var plate=Tex(Level+"level_small_"+info.Kind.ToLowerInvariant());
+            if(plate!=null){
+                Rect(plate,20,388,178,46);
+                // EXH-style captions sit on rows 21-29 of the 52 px plate; the level shares that centre line
+                Text(info.Level,"Atilla Wide",17,white,164,388+25f*178/202,2);
+            }
+            Rect(Tex(Hud+"hud_score_base"),690,388,392,142);
+            Text((tally.Score/10000).ToString("0000"),"Atilla Wide",58,white,912,446,2,false);
+            Text((tally.Score%10000).ToString("0000"),"Atilla Wide",40,white,1068,452,2,false);
+            Text(tally.MaxChain.ToString("0000"),"Atilla Wide",18,white,890,515,2);
+        }
+        public void Dispose(){
+            foreach(var t in textures.Values.Concat(labels.Values))if(t!=null){int id=t.Id;GL.glDeleteTextures(1,ref id);}
+            textures.Clear();labels.Clear();
+        }
+    }
+}

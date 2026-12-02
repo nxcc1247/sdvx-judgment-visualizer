@@ -5,13 +5,14 @@ if (!(Test-Path -LiteralPath $reference)) {
     $reference = Get-ChildItem -LiteralPath (Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\Microsoft.VisualBasic') -Filter Microsoft.VisualBasic.dll -Recurse | Select-Object -First 1 -ExpandProperty FullName
 }
 $shared = @('Model.cs','LaserJudgment.cs','PreviewHighway.cs','Display.cs') | ForEach-Object { Join-Path $PSScriptRoot "src\$_" }
-$common = @('/nologo','/optimize+','/platform:x64','/target:winexe','/utf8output','/codepage:65001','/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll')
+$icon = Join-Path $PSScriptRoot 'assets\logo\VoltexStudio.ico'
+$common = @('/nologo','/optimize+','/platform:x64','/target:winexe','/utf8output','/codepage:65001','/r:System.Core.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll',"/win32icon:$icon")
 $overlay = Join-Path $PSScriptRoot 'VoltexOverlay.exe'
 & $compiler @common "/out:$overlay" @shared (Join-Path $PSScriptRoot 'src\Overlay.cs')
 if ($LASTEXITCODE) { throw 'Overlay build failed.' }
 $studio = Join-Path $PSScriptRoot 'VoltexStudio.exe'
 $winmeta=@('Foundation','Globalization','Media','Graphics','Storage') | ForEach-Object {"/r:$env:WINDIR\System32\WinMetadata\Windows.$_.winmd"}
 $facade=Get-ChildItem "$env:WINDIR\Microsoft.NET\assembly\GAC_MSIL\System.Runtime" -Filter System.Runtime.dll -Recurse | Select-Object -First 1 -ExpandProperty FullName
-$appSources = @('Studio.cs','ReviewTimeline.cs','Readers.cs','Spice.cs','Controller.cs','Installation.cs','Library.cs','SongBrowser.cs','SongAudio.cs','LocalTakes.cs','AutoTake.cs','GameChartTrace.cs','LaneSpeedHud.cs','GameSpeed.cs','GameRecorder.cs','WorkspaceGuard.cs','GameWorkspace.cs','GamePicture.cs','PracticeDialog.cs','PracticeChart.cs','PracticeAudio.cs','PracticeSlot.cs') | ForEach-Object { Join-Path $PSScriptRoot "src\$_" }
-& $compiler @common @winmeta "/r:$facade" "/out:$studio" '/r:System.Web.Extensions.dll' '/r:System.Security.dll' "/r:$reference" "/r:$PSScriptRoot\NAudio.dll" @shared @appSources
+$appSources = @('Studio.cs','StudioPage.cs','Readers.cs','Spice.cs','Controller.cs','Installation.cs','Library.cs','SongBrowser.cs','SongAudio.cs','LocalTakes.cs','AutoTake.cs','GameChartTrace.cs','LaneSpeedHud.cs','GameSpeed.cs','GameRecorder.cs','WorkspaceGuard.cs','GameWorkspace.cs','GamePicture.cs','PracticeDialog.cs','PracticeChart.cs','PracticeAudio.cs','PracticeSlot.cs','GameSkin.cs','GlNative.cs','GameScene.cs','GameView.cs','GameUi.cs','ReplayData.cs','ReplayUi.cs','ShutterTransition.cs','Motion.cs','SongList.cs') | ForEach-Object { Join-Path $PSScriptRoot "src\$_" }
+& $compiler @common @winmeta "/r:$facade" "/out:$studio" "/resource:$icon,VoltexStudio.ico" '/r:System.Web.Extensions.dll' '/r:System.Security.dll' "/r:$reference" "/r:$PSScriptRoot\NAudio.dll" @shared @appSources
 if ($LASTEXITCODE) { throw 'Studio build failed.' }
