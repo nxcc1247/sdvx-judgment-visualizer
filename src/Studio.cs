@@ -341,7 +341,8 @@ namespace VoltexScope {
         void ShowLibrary(bool animate){
             ClosePicture();
             if(running)TogglePlay();
-            Action change=delegate{root.Visible=false;browser.EnterLibrary();};
+            // EnterLibrary brings the page to the front, so the window buttons are raised again afterwards.
+            Action change=delegate{root.Visible=false;browser.EnterLibrary();PlaceWindowButtons();};
             if(animate && root.Visible)Transition(null,change);else change();
         }
         void CloseLibrary(){browser.LeaveLibrary();root.Visible=true;}

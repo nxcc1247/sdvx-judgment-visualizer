@@ -135,11 +135,10 @@ namespace VoltexScope {
     // Minimise, maximise and close drawn in the page style, for windows whose system caption is hidden.
     internal sealed class WindowButtons : Control {
         readonly Form form;int hover=-1;
-        static readonly string[] Names={"最小化","最大化","关闭"};
         internal WindowButtons(Form form){
             this.form=form;
             SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.SupportsTransparentBackColor,true);
-            BackColor=Color.Transparent;AccessibleName="窗口按钮";
+            BackColor=Color.Transparent;AccessibleName=Text="窗口按钮";
         }
         int Index(Point p){return p.X<0 || p.X>=Width || p.Y<0 || p.Y>=Height?-1:Math.Min(2,p.X*3/Math.Max(1,Width));}
         protected override void OnMouseMove(MouseEventArgs e){int i=Index(e.Location);if(i!=hover){hover=i;Invalidate();}base.OnMouseMove(e);}
@@ -167,8 +166,6 @@ namespace VoltexScope {
                 }
             }
         }
-        protected override void OnMouseHover(EventArgs e){base.OnMouseHover(e);if(hover>=0)AccessibilityNotifyClients(AccessibleEvents.NameChange,-1);}
-        public override string Text {get{return hover>=0?Names[hover]:"窗口按钮";}set{}}
     }
 
     internal enum GameButtonLook {Lamp,Primary,Secondary}

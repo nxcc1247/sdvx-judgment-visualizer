@@ -40,6 +40,13 @@ public static class VoltexWindowTest {
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int cx,int cy,uint flags);
+    public struct Point { public int X, Y; }
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+    // True when no sibling page covers the centre of the window h.
+    public static bool Uncovered(IntPtr h){
+        Rect r;if(!IsWindowVisible(h) || !GetWindowRect(h,out r))return false;
+        return WindowFromPoint(new Point{X=(r.Left+r.Right)/2,Y=(r.Top+r.Bottom)/2})==h;
+    }
 }
 '@
 $null=[VoltexWindowTest]::SetThreadDpiAwarenessContext([intptr](-2))
@@ -76,10 +83,16 @@ function Snapshot([intptr]$handle,[string]$path) {
     try {if(![VoltexWindowTest]::PrintWindow($handle,$dc,2)){throw 'PrintWindow failed'}} finally {$g.ReleaseHdc($dc);$g.Dispose()}
     try {$bmp.Save($path,[Drawing.Imaging.ImageFormat]::Png)}finally{$bmp.Dispose()}
 }
+# The minimize, maximize and close buttons are drawn inside the client area and must stay above every page.
+function AssertWindowButtons([string]$page) {
+    $buttons=FindControl '窗口按钮'
+    if(!$buttons -or ![VoltexWindowTest]::Uncovered([intptr]$buttons.Current.NativeWindowHandle)){throw "Window buttons hidden on $page"}
+}
 try {
     if($TestLibrary){
         for($i=0;$i -lt 60 -and !(FindControl 'ALBIDA Powerless Mix');$i++){Start-Sleep -Milliseconds 100}
         if(!(FindControl 'ALBIDA Powerless Mix')){throw 'Expected installed ALBIDA chart in the song library'}
+        AssertWindowButtons 'song select'
         $controls=$form.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
         $edit=$controls | Where-Object {$_.Current.ClassName -like '*WindowsForms10.EDIT*'} | Select-Object -First 1
         $null=[VoltexWindowTest]::SetText([intptr]$edit.Current.NativeWindowHandle,12,[intptr]::Zero,'Powerless 0001')
@@ -101,9 +114,11 @@ try {
         if(!(FindControl 'NOV  5')){throw 'Matched level and difficulty expected'}
         Press '演示谱面';Start-Sleep -Milliseconds 700
         if(!(FindControl '暂停') -or (FindControl '本地曲库')){throw 'Song did not open in workbench'}
+        AssertWindowButtons 'replay'
         Press '暂停';Start-Sleep -Milliseconds 120
         if(!(FindControl '播放')){throw 'Song pause failed'}
-        Press '本地选曲';Start-Sleep -Milliseconds 400
+        Press '本地选曲';Start-Sleep -Milliseconds 1100
+        AssertWindowButtons 'song select after replay'
         if($TestPreview){
             $pick=FindControl '游戏内练习'
             if(!$pick -or (FindControl '手台试打')){throw 'Unexpected gameplay entry in library'}
