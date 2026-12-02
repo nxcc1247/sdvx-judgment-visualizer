@@ -59,9 +59,11 @@ namespace VoltexScope {
             int format=ChoosePixelFormat(dc,ref pfd);
             if(format==0 || !SetPixelFormat(dc,format,ref pfd))return IntPtr.Zero;
             var rc=wglCreateContext(dc);
-            if(rc==IntPtr.Zero || !wglMakeCurrent(dc,rc))return IntPtr.Zero;
+            if(rc==IntPtr.Zero)return IntPtr.Zero;
+            if(!wglMakeCurrent(dc,rc)){wglDeleteContext(rc);return IntPtr.Zero;}
             var swap=wglGetProcAddress("wglSwapIntervalEXT");
-            if(swap!=IntPtr.Zero)Marshal.GetDelegateForFunctionPointer<SwapIntervalProc>(swap)(1);
+            long address=swap.ToInt64();
+            if(address!=-1 && (address<0 || address>3))Marshal.GetDelegateForFunctionPointer<SwapIntervalProc>(swap)(1);
             return rc;
         }
         internal static int Upload(Bitmap bmp,bool repeat){

@@ -107,7 +107,7 @@ namespace VoltexScope {
         readonly ChoiceLamp[] lamps;readonly int columns;int selected;
         internal event EventHandler SelectedIndexChanged;
         internal ChoiceStrip(string name,string[] options,int columns=0){
-            AccessibleName=name;AccessibleRole=AccessibleRole.Grouping;
+            Text=AccessibleName=name;AccessibleRole=AccessibleRole.Grouping;
             this.columns=columns<=0?options.Length:columns;
             lamps=options.Select((o,i)=>new ChoiceLamp(this,i,o)).ToArray();
             Controls.AddRange(lamps);

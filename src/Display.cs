@@ -241,6 +241,8 @@ namespace VoltexScope {
         // once, so the camera, deck, side track and hit testing scale together.
         static readonly Size designSize=new Size(696,655);
         internal bool WorkbenchCanvas {get;set;}
+        internal bool InputOnly {get;set;}
+        internal int InputJudge {get;set;}
         Size Canvas {get{return WorkbenchCanvas?designSize:ClientSize;}}
         float CanvasScale {get{return WorkbenchCanvas?Math.Min(Width/(float)designSize.Width,Height/(float)designSize.Height):1;}}
         internal static Rectangle WorkbenchBounds(Size area){
@@ -289,7 +291,18 @@ namespace VoltexScope {
             try{DrawFrame(e.Graphics);}finally{pacer.Painted();}
         }
         void DrawFrame(Graphics g){
-            noteAreas.Clear();inputAreas.Clear();var f=Current; g.Clear(Palette.Bg); if(f==null || Height<100 || Width<140)return;
+            noteAreas.Clear();inputAreas.Clear();var f=Current; g.Clear(Palette.Bg);
+            if(f==null)return;
+            if(InputOnly){
+                if(Width<4 || InputJudge<8)return;
+                var track=new RectangleF(0,0,Width,Height);
+                double time=f.ScreenTime,origin=f.Units(time);
+                Func<double,float> row=t=>InputJudge*f.ScrollDepth(t,origin);
+                DrawGrid(g,track,f,time,row);DrawInputTrack(g,track,f,time,row);
+                using(var line=new Pen(Palette.Mint))g.DrawLine(line,0,InputJudge,Width,InputJudge);
+                return;
+            }
+            if(Height<100 || Width<140)return;
             float zoom=CanvasScale;if(zoom!=1)g.ScaleTransform(zoom,zoom);
             int canvasWidth=Canvas.Width,canvasHeight=Canvas.Height;
             float mainOffset=WorkbenchCanvas?14:0;

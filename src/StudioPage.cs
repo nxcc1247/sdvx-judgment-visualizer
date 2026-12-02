@@ -23,8 +23,25 @@ namespace VoltexScope {
         readonly FieldLabel statusLine=new FieldLabel(""){TextSize=16};
         readonly GameButton problemsToggle=new GameButton("问题操作");
         Button libraryButton,takesButton,demoButton;
-        int drawer; // portrait drawers: 0 closed, 1 settings, 2 review
+        int drawer; // 0 closed, 1 settings, 2 review
         bool layoutGame;
+        InputSide gameSide=InputSide.Hidden;
+        const float SideGutter=24,InputWidth=360;
+        float GameLayoutWidth {get{return GameScene.W+(gameSide==InputSide.Hidden?0:2*(SideGutter+InputWidth));}}
+        void LayoutTrackViews(){
+            highway.Bounds=Highway.WorkbenchBounds(trackHost.ClientSize);
+            if(gameView==null || !layoutGame)return;
+            float scale=Math.Min(trackHost.Width/GameLayoutWidth,trackHost.Height/GameScene.H);
+            int w=(int)Math.Round(GameScene.W*scale),h=(int)Math.Round(GameScene.H*scale);
+            var stage=new Rectangle((trackHost.Width-w)/2,(trackHost.Height-h)/2,w,h);
+            gameView.Bounds=stage;
+            if(gameSide==InputSide.Hidden)return;
+            int gap=(int)Math.Round(SideGutter*scale),sw=(int)Math.Round(InputWidth*scale);
+            int top=stage.Top+(int)Math.Round(GameScene.FarY*scale),judge=stage.Top+(int)Math.Round(GameScene.CritY*scale);
+            int tail=(int)Math.Round((judge-top)*.21);
+            gameInputs.InputJudge=judge-top;
+            gameInputs.SetBounds(gameSide==InputSide.Left?stage.Left-gap-sw:stage.Right+gap,top,sw,judge-top+tail);
+        }
         Font monitorFont;
         ReviewDigest digest=ReviewDigest.Empty;Chart digestChart;bool digestStrict;
         static readonly string[] SpeedCaptions={"HI-SPEED","曲首 LANE-SPEED","练习固定 LANE","游戏 LANE-SPEED"};
@@ -44,7 +61,6 @@ namespace VoltexScope {
             captionAreas.Add(new CaptionPassThrough(root,p=>p.Y<root.HeaderBottom));
         }
 
-        // Portrait only: the settings drawer. Landscape windows always show the settings column.
         void ShowSettings(bool open){
             drawer=open?1:drawer==1?0:drawer;LayoutReplay();
         }
@@ -67,7 +83,8 @@ namespace VoltexScope {
             float buttonRoom=FormBorderStyle==FormBorderStyle.None?0:138*Scale96/k+16;
             var buttons=new List<Control>{libraryButton,takesButton,demoButton};
             if(pictureButton.Visible)buttons.Add(pictureButton);
-            settings.Visible=portrait;if(portrait)buttons.Add(settings);
+            buttons.Add(settings);
+            settings.Text=drawer==1?"收起设置":"设置";settings.On=drawer==1;settings.Invalidate();
             float bw=portrait?158:180,gap=portrait?8:14,bh=46,need=buttons.Count*bw+(buttons.Count-1)*gap;
             float right=W-buttonRoom-24;bool twoRows=right-need<(portrait?250:420);
             float header=twoRows?152:portrait?88:92,by=twoRows?94:(header-bh)/2,bx=(twoRows?W-24:right)-need;
@@ -75,7 +92,7 @@ namespace VoltexScope {
             foreach(var b in buttons){b.Bounds=R(bx,by,bw,bh);bx+=bw+gap;}
             root.K=k;root.Portrait=portrait;root.HeaderDesign=header;root.TitleDesign=twoRows?46:header/2;
 
-            float aspect=layoutGame?1080f/1920:696f/655;
+            float aspect=layoutGame?GameLayoutWidth/GameScene.H:696f/655;
             if(portrait){
                 float M=24,transportH=96,transportTop=H-16-transportH,stripH=84,stripTop=transportTop-14-stripH,top=header+8,bottom=stripTop-12,contentH=bottom-top;
                 float cw=Math.Min(W-2*M,contentH*aspect),ch=cw/aspect;
@@ -83,7 +100,6 @@ namespace VoltexScope {
                 strip.Bounds=R(M,stripTop,W-2*M,stripH);strip.Visible=true;
                 problemsToggle.Bounds=R(W-M-SummaryStrip.ButtonRoom+18,stripTop+(stripH-46)/2,SummaryStrip.ButtonRoom-36,46);problemsToggle.Visible=true;
                 problemsToggle.On=drawer==2;problemsToggle.Invalidate();
-                settings.Text=drawer==1?"收起设置":"设置";settings.On=drawer==1;settings.Invalidate();
                 float dw=Math.Min(664,W),dh=bottom-header;
                 settingsPanel.SetDrawer(-1);leftPanel.SetDrawer(1);
                 LayoutReview(36,28,dw-72,dh-28,k);LayoutSettings(36,28,dw-72,k);
@@ -99,7 +115,7 @@ namespace VoltexScope {
                 foreach(var panel in new Control[]{leftPanel,settingsPanel})Motion.Stop(panel,false);
                 openDrawers.Clear();
                 leftPanel.Bounds=R(M,top,side,contentH);leftPanel.SetDrawer(0);leftPanel.Visible=true;
-                settingsPanel.Bounds=R(W-M-side,top,side,contentH);settingsPanel.SetDrawer(0);settingsPanel.Visible=true;
+                settingsPanel.Bounds=R(W-M-side,top,side,contentH);settingsPanel.SetDrawer(0);settingsPanel.Visible=drawer==1;
                 LayoutReview(0,0,side,contentH,k);LayoutSettings(0,0,side,k);
                 LayoutTransport(M,transportTop,W-2*M,transportH,R);
             }

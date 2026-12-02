@@ -32,6 +32,7 @@ namespace VoltexScope {
         List<Song> songs=new List<Song>();
         string root,preferred="EXH";
         internal string LibraryRoot {get{return root;}}
+        internal event Action<string> LibraryLoaded;
         int generation;
         System.Threading.CancellationTokenSource scanStop;
         readonly Timer retry=new Timer{Interval=6000};
@@ -192,6 +193,7 @@ namespace VoltexScope {
                 },token);
                 if(IsDisposed || ticket!=generation)return;
                 root=dir;songs=result;loading=false;
+                if(LibraryLoaded!=null)LibraryLoaded(dir);
                 string previous=Category;filtering=true;kind.Items.Clear();kind.Items.Add("全部难度");
                 var available=songs.SelectMany(s=>s.Charts).Select(c=>c.Kind).Distinct().ToArray();
                 foreach(var name in new[]{"NOV","ADV","EXH","MXM","INF","GRV","HVN","VVD","XCD","NBL","ULT"})

@@ -43,7 +43,13 @@ static class FrameProbe {
 }
 '@
     $code=$code.Replace('internal class Highway : Control {',$probe+"`n    internal class Highway : Control {")
-    [IO.File]::WriteAllText($display,$code.Replace($method,$method+"if(Current!=null && Current.Moving)FrameProbe.Measure("+$time+");"))
+    $mainTrack=if($code.Contains('bool InputOnly')){'!InputOnly && '}else{''}
+    [IO.File]::WriteAllText($display,$code.Replace($method,$method+"if("+$mainTrack+"Current!=null && Current.Moving)FrameProbe.Measure("+$time+");"))
+    $gameView=Join-Path $temp 'src\GameView.cs'
+    if(Test-Path -LiteralPath $gameView){
+        $gameCode=[IO.File]::ReadAllText($gameView)
+        [IO.File]::WriteAllText($gameView,$gameCode.Replace('GL.SwapBuffers(dc);','GL.SwapBuffers(dc);if(current!=null && current.Moving)FrameProbe.Measure(current.ScreenTime);'))
+    }
     if($Replay){
         $studioFile=Join-Path $temp 'src\Studio.cs'
         $source=[IO.File]::ReadAllText($studioFile).Replace('void TogglePlay(){','void TogglePlay(){if(!running){WindowState=FormWindowState.Maximized;baseTime=Math.Min(26,Duration/2);}')
@@ -55,7 +61,8 @@ static class FrameProbe {
     $profileDir=Join-Path $temp 'profile'
     $null=New-Item -ItemType Directory -Path (Join-Path $profileDir 'Replays') -Force
     $env:VOLTEX_REPLAY_DIR=$profileDir
-    [IO.File]::WriteAllLines((Join-Path $profileDir 'workspace-options.txt'),@('0',([int]$Perspective.IsPresent).ToString()))
+    $view=if(!$Perspective){'0'}elseif($code.Contains('bool InputOnly')){'2'}else{'1'}
+    [IO.File]::WriteAllLines((Join-Path $profileDir 'workspace-options.txt'),@('0',$view))
     if($Replay){
         $folder=if($priorProfile){$priorProfile}else{Join-Path $env:LOCALAPPDATA 'VoltexStudio'}
         $take=Get-ChildItem (Join-Path $folder 'Replays') -Filter '*  游戏  *.take' | Sort-Object Name -Descending | Select-Object -First 1

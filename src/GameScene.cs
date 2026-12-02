@@ -13,7 +13,8 @@ namespace VoltexScope {
     // Track geometry was measured from a direct capture: lane width grows linearly with y, L(y)=0.2365*(y-598.4).
     internal sealed class GameScene : IDisposable {
         internal const float W=1080,H=1920;
-        const float Horizon=598.4f,CritY=1355,FarY=662,Margin=.69f;
+        internal const float CritY=1355,FarY=662;
+        const float Horizon=598.4f,Margin=.69f;
         static readonly float LaneAtCrit=.2365f*(CritY-Horizon),A=(CritY-Horizon)/(FarY-Horizon)-1;
         const string Notes="ver06/game_notes:",Lane="ver06/game_lane:",Effect="ver06/game_effect:",Hud="ver07/game_hud:",
             Line="ver07/game_nemsys:",Level="ver07/psd_level:",Stage="game_bg/gmbg_0103_space:";
@@ -97,26 +98,34 @@ namespace VoltexScope {
             return inner;
         }
 
-        sealed class Tally {public int Score,Chain,MaxChain;}
-        // Score from the judgements up to now: CRITICAL counts 2, NEAR 1, ERROR 0, over every chip and hold head.
-        static Tally Count(Chart chart,Frame f,double now){
-            var tally=new Tally();
-            if(chart==null)return tally;
-            var heads=chart.Notes.Where(n=>n.Lane<6 && !n.Segment && !n.Tick).ToList();
-            if(heads.Count==0)return tally;
-            long points=0;
-            foreach(var n in heads.OrderBy(n=>n.Time)){
-                if(n.Time>now)break;
-                int value;
-                if(!f.Review)value=2;
-                else if(f.MissedHeads.Contains(n) || n.Grade.StartsWith("ERROR") || n.Grade.Contains("MISS"))value=0;
-                else if(!n.Hit.HasValue)continue;
-                else value=n.Feedback(f.Strict)=="NEAR"?1:2;
-                points+=value;
-                tally.Chain=value==0?0:tally.Chain+1;tally.MaxChain=Math.Max(tally.MaxChain,tally.Chain);
+        struct Tally {public int Score,Chain,MaxChain;}
+        Chart tallyChart;bool tallyStrict,tallyReview;
+        double[] tallyTimes;
+        Tally[] totals;
+        // Index the complete take once so scrubbing and moving past a miss keep the same score.
+        Tally Count(Chart chart,Frame f,double now){
+            if(chart==null)return new Tally();
+            if(chart!=tallyChart || tallyStrict!=f.Strict || tallyReview!=f.Review){
+                var heads=chart.Notes.Where(n=>n.Lane<6 && !n.Segment && !n.Tick).OrderBy(n=>n.Time).ToArray();
+                tallyTimes=new double[heads.Length];totals=new Tally[heads.Length+1];
+                long points=0;
+                for(int i=0;i<heads.Length;i++){
+                    var n=heads[i];tallyTimes[i]=n.Time;
+                    var tally=totals[i];
+                    string grade=n.Feedback(f.Strict);
+                    bool missed=f.Review && (chart.MissedHead(n,f.CaptureEnd) || grade=="MISS");
+                    if(!f.Review || missed || n.Hit.HasValue){
+                        points+=missed?0:f.Review && grade=="NEAR"?1:2;
+                        tally.Chain=missed?0:tally.Chain+1;tally.MaxChain=Math.Max(tally.MaxChain,tally.Chain);
+                        tally.Score=(int)(points*10000000L/(2L*heads.Length));
+                    }
+                    totals[i+1]=tally;
+                }
+                tallyChart=chart;tallyReview=f.Review;tallyStrict=f.Strict;
             }
-            tally.Score=(int)Math.Min(10000000,points*10000000L/(2L*heads.Count));
-            return tally;
+            int lo=0,hi=tallyTimes.Length;
+            while(lo<hi){int mid=lo+(hi-lo)/2;if(tallyTimes[mid]<=now)lo=mid+1;else hi=mid;}
+            return totals[lo];
         }
 
         internal void Draw(Frame f,Chart chart,HudInfo info,float scale){
@@ -127,12 +136,12 @@ namespace VoltexScope {
             DrawTrack();
             var pressed=f.ReplayChart==null?f.Mask:f.ReplayChart.MaskAt(now);
             Add();
-            for(int lane=0;lane<6;lane++)if((pressed&1<<lane)!=0){float u=LaneU(lane),half=lane<4?.5f:1f;
+            for(int lane=0;!f.Review && lane<6;lane++)if((pressed&1<<lane)!=0){float u=LaneU(lane),half=lane<4?.5f:1f;
                 GL.glColor4f(1,1,1,.55f);FloorQuad(Tex(Lane+"beam_gre"),u-half,u+half,0,.35f);}
             GL.glColor4f(1,1,1,1);Alpha();
             DrawNotes(f,now,vOf);
             DrawLasers(f,vOf);
-            if(f.Review && f.Side!=InputSide.Hidden)DrawReview(f,vOf);
+            if(f.Review)DrawReview(f,vOf);
             DrawLine();
             DrawCursors(f);
             DrawJudgements(f,now);
@@ -172,12 +181,13 @@ namespace VoltexScope {
                 foreach(var n in f.Notes.Where(n=>!n.Segment && !n.Tick && n.Lane<6 && (n.Lane>=4)==fx).OrderByDescending(n=>n.Time)){
                     float u=LaneU(n.Lane),half=fx?1f:.5f,v0=Math.Max(-.06f,vOf(n.Time)),v1=Math.Min(1f,vOf(n.End));
                     if(v1<-.06f || v0>1)continue;
-                    if(n.End>n.Time){
+                    if(n.End>n.Time && !f.Review){
                         bool holding=n.Time<now && n.End>now;
                         var body=Tex(Notes+(fx?(holding?"notes_FX_long_onlp":"notes_FX_long_lp"):(holding?"notes_BT_long_onlp":"notes_BT_long_lp")));
                         float bw=fx?.98f:.46f;GL.glColor4f(1,1,1,fx?.7f:.9f);FloorQuad(body,u-bw,u+bw,Math.Max(0,v0),v1);GL.glColor4f(1,1,1,1);
                     }else if(n.Time>=now-.01 || f.Review){
                         float cv=vOf(n.Time);
+                        if(cv<-.06f || cv>1)continue;
                         FloorQuad(Tex(Notes+(fx?"notes_FX_chip":"notes_BT_chip")),u-half*.97f,u+half*.97f,cv-.0042f,cv+.0042f);
                     }
                 }
@@ -198,28 +208,11 @@ namespace VoltexScope {
             }
             Alpha();
         }
-        // Timing tag beside each judged note and the shadow of the actual press, from the recorded take.
+        // Chart-relative judgements stay on the main track in every side-track layout.
         void DrawReview(Frame f,Func<double,float> vOf){
             Color early=Color.FromArgb(255,96,150),late=Color.FromArgb(80,205,255);
             var used=new List<RectangleF>();
             Func<float,float> scaleAt=v=>Math.Max(.8f,(float)Math.Pow(1/(1+A*Math.Max(0,v)),.45));
-            foreach(var a in f.InputEdges.Where(a=>a.Down && a.Lane<6)){
-                float u=LaneU(a.Lane),half=a.Lane<4?.5f:1f,gv=vOf(a.Time);
-                if(gv<-.06f || gv>1)continue;
-                var c=a.Problem?early:a.TimingOffset.HasValue && a.TimingOffset.Value<0?early:late;
-                GL.glColor4f(c.R/255f,c.G/255f,c.B/255f,.5f);FloorQuad(null,u-half*.92f,u+half*.92f,gv-.0028f,gv+.0028f);
-                if(a.TargetTime.HasValue){float tv=vOf(a.TargetTime.Value);
-                    GL.glColor4f(c.R/255f,c.G/255f,c.B/255f,.8f);FloorQuad(null,u+half*.92f-.03f,u+half*.92f,Math.Min(tv,gv),Math.Max(tv,gv));}
-                GL.glColor4f(1,1,1,1);
-                if(a.Problem){
-                    var p=Floor(u-half,gv);float sc=scaleAt(gv);string marker=a.Marker??"空按";
-                    var box=new RectangleF(p.X-200*sc,p.Y-20*sc,190*sc,36*sc);
-                    if(used.Any(box.IntersectsWith))continue;used.Add(box);
-                    var t=Label(marker,"Microsoft YaHei UI",(float)Math.Round(22*sc),early);
-                    Fill(p.X-(t.W+4)*1f,p.Y-19*sc,t.W-4,32*sc,0,0,0,.62f);
-                    Text(marker,"Microsoft YaHei UI",(float)Math.Round(22*sc),early,p.X-8,p.Y-4*sc,2);
-                }
-            }
             foreach(var n in f.Notes.Where(n=>n.Lane<6 && !n.Segment && !n.Tick)){
                 bool error=f.MissedHeads.Contains(n);string grade=error?"MISS":n.Hit.HasValue?n.Feedback(f.Strict):"";
                 if(grade!="NEAR" && grade!="MISS")continue;
@@ -268,8 +261,9 @@ namespace VoltexScope {
             Add();var used=new List<float>();
             foreach(var n in f.Notes.Where(n=>n.Lane<6 && !n.Segment && !n.Tick && n.Time<=now && n.Time>now-.5).OrderByDescending(n=>n.Time)){
                 double at=n.Hit??n.Time;if(at>now || at<now-.55)continue;
-                var p=Floor(LaneU(n.Lane),0);if(used.Any(x=>Math.Abs(x-p.X)<200))continue;used.Add(p.X);
                 bool miss=f.MissedHeads.Contains(n);string grade=miss?"MISS":f.Review?n.Feedback(f.Strict):"";
+                if(f.Review && grade!="MISS" && grade!="NEAR")continue;
+                var p=Floor(LaneU(n.Lane),0);if(used.Any(x=>Math.Abs(x-p.X)<200))continue;used.Add(p.X);
                 int frame=Math.Min(34,(int)((now-at)*60));
                 if(grade=="MISS"){Alpha();Sprite(Tex(Effect+"ef_error"),p.X,p.Y-128,170,36,1-frame/40f);Add();continue;}
                 Sprite(Tex(Effect+(grade=="NEAR"?"ef_near_":"ef_critical_")+frame.ToString("00")),p.X,p.Y-20,250,188);

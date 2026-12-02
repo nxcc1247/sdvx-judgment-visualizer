@@ -1,4 +1,4 @@
-param([int]$StudioId, [string]$PreviewPng, [Alias('TestController')][switch]$TestPreview, [switch]$TestLibrary, [switch]$Maximized)
+param([int]$StudioId, [string]$PreviewPng, [Alias('TestController')][switch]$TestPreview, [switch]$TestLibrary, [switch]$Maximized,[switch]$TestGameView)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Drawing
 Add-Type @'
@@ -87,6 +87,18 @@ function Press([string]$name) {
     $reply=[intptr]::Zero
     if(![VoltexWindowTest]::SendMessageTimeout([intptr]$b.Current.NativeWindowHandle,0xF5,[intptr]::Zero,[intptr]::Zero,2,6000,[ref]$reply)){throw "Window stopped responding at $name"}
 }
+function StepView([string]$groupName,[int]$key) {
+    for($i=0;$i -lt 30;$i++){
+        $group=FindControl $groupName
+        if($group){break}
+        Start-Sleep -Milliseconds 100
+    }
+    if(!$group){throw ("Missing $groupName. Visible controls: "+(($form.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) | ForEach-Object {$_.Current.Name}) -join ' / '))}
+    $option=$group.FindFirst([Windows.Automation.TreeScope]::Children,[Windows.Automation.Condition]::TrueCondition)
+    $handle=[intptr]$option.Current.NativeWindowHandle
+    $null=[VoltexWindowTest]::SendMessage($handle,0x100,[intptr]$key,[intptr]1)
+    $null=[VoltexWindowTest]::SendMessage($handle,0x101,[intptr]$key,[intptr]1)
+}
 function Snapshot([intptr]$handle,[string]$path) {
     $r=[VoltexWindowTest+Rect]::new();$null=[VoltexWindowTest]::GetWindowRect($handle,[ref]$r)
     $bmp=[Drawing.Bitmap]::new($r.Right-$r.Left,$r.Bottom-$r.Top);$g=[Drawing.Graphics]::FromImage($bmp);$dc=$g.GetHdc()
@@ -128,6 +140,18 @@ try {
         AssertWindowButtons 'replay'
         Press '暂停';Start-Sleep -Milliseconds 120
         if(!(FindControl '播放')){throw 'Song pause failed'}
+        if($TestGameView){
+            $gamePreview=FindControl '游戏画面回放'
+            $inputPreview=FindControl '独立实际按键副轨'
+            if(!$gamePreview -or $inputPreview){throw "Expected game preview without an input track. Game=$([bool]$gamePreview) Input=$([bool]$inputPreview) Workbench=$([bool](FindControl '谱面与实际按键双轨'))"}
+            Press '设置'
+            StepView '演示轨道' 38
+            StepView '演示轨道' 38
+            if((FindControl '游戏画面回放') -or !(FindControl '谱面与实际按键双轨')){throw 'Straight preview did not select the workbench renderer'}
+            StepView '演示轨道' 40
+            StepView '演示轨道' 40
+            Press '收起设置'
+        }
         Press '本地选曲';Start-Sleep -Milliseconds 1100
         AssertWindowButtons 'song select after replay'
         if($TestPreview){
@@ -165,16 +189,21 @@ try {
     if($before -ge $at -or [Math]::Abs($at-$after) -gt 1 -or $fine -ge $after -or $fine -le $before){throw "Wheel seek failed $at/$before/$after/$fine"}
     Press '播放';Start-Sleep -Milliseconds 150;Wheel 120
     if(!(FindControl '播放')){throw 'Wheel did not pause playback'}
-    # Landscape windows keep the settings column open; portrait windows fold it into a drawer behind 设置.
     $drawer=FindControl '设置'
-    if($drawer -and (FindControl '游戏 LANE-SPEED')){throw 'Settings should be hidden during playback'}
-    if($drawer){Press '设置';Start-Sleep -Milliseconds 300}
+    if(!$drawer -or (FindControl '游戏 LANE-SPEED')){throw 'Settings should be hidden until opened'}
+    Press '设置';Start-Sleep -Milliseconds 300
     $judge=FindControl '普通判定'
     if(!$judge){throw 'Missing judgment mode'}
     $null=[VoltexWindowTest]::SendMessage([intptr]$judge.Current.NativeWindowHandle,0x100,[intptr]40,[intptr]1)
     $null=[VoltexWindowTest]::SendMessage([intptr]$judge.Current.NativeWindowHandle,0x101,[intptr]40,[intptr]1)
     if($testProfile -and (Get-Content -LiteralPath (Join-Path $testProfile 'judgment.txt')) -ne 'strict'){throw 'Strict setting did not persist'}
     if($testProfile){
+        if($TestGameView){
+            StepView '回放轨道' 40
+            if(FindControl '游戏画面回放'){throw 'Saved perspective replay should use the workbench track'}
+            StepView '回放轨道' 40
+            if(!(FindControl '游戏画面回放') -or !(FindControl '独立实际按键副轨')){throw 'Missing game replay or its independent input track'}
+        }
         $side=FindControl '右侧'
         if(!$side){throw 'Missing input track side control'}
         $sideHandle=[intptr]$side.Current.NativeWindowHandle
@@ -182,6 +211,17 @@ try {
             $null=[VoltexWindowTest]::SendMessage($sideHandle,0x100,[intptr]($choice[1]),[intptr]1)
             $null=[VoltexWindowTest]::SendMessage($sideHandle,0x101,[intptr]($choice[1]),[intptr]1)
             if((Get-Content -LiteralPath (Join-Path $testProfile 'input-side.txt')) -ne $choice[0]){throw 'Side choice did not persist'}
+            if($TestGameView){
+                $inputTrack=FindControl '独立实际按键副轨'
+                if($choice[0] -eq 'Hidden'){
+                    if($inputTrack){throw 'Input track did not hide'}
+                }else{
+                    if(!$inputTrack){throw 'Missing input track'}
+                    $mainBox=(FindControl '游戏画面回放').Current.BoundingRectangle
+                    $sideBox=$inputTrack.Current.BoundingRectangle
+                    if(($choice[0] -eq 'Left' -and $sideBox.Right -gt $mainBox.Left) -or ($choice[0] -eq 'Right' -and $sideBox.Left -lt $mainBox.Right)){throw 'Input track overlaps the game view'}
+                }
+            }
         }
     }
     $caption=FindControl '游戏 LANE-SPEED'

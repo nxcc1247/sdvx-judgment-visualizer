@@ -10,7 +10,8 @@ using System.Windows.Forms;
 namespace VoltexScope {
     internal partial class Studio : Form, IMessageFilter {
         readonly Highway highway=new Highway{WorkbenchCanvas=true};
-        GameSkin gameSkin;GameView gameView;
+        readonly Highway gameInputs=new Highway{InputOnly=true,Visible=false,AccessibleName="独立实际按键副轨",Text="独立实际按键副轨"};
+        GameSkin gameSkin;GameView gameView;string skinRoot;
         object hudChart;string hudTitle,hudMode;bool hudStored;
         readonly Panel trackHost=new Panel{BackColor=Color.Black};
         readonly ReplayPage root=new ReplayPage();
@@ -38,7 +39,8 @@ namespace VoltexScope {
         readonly Button eventsButton=new GameButton("");
         bool stored;
         readonly ChoiceStrip judgment=new ChoiceStrip("判定显示",new[]{"普通判定","严判"}),inputSide=new ChoiceStrip("副轨位置",new[]{"右侧","左侧","隐藏"});
-        readonly ChoiceStrip replayView=new ChoiceStrip("回放轨道",new[]{"俯视直轨","游戏视角"}),previewView=new ChoiceStrip("演示轨道",new[]{"俯视直轨","游戏视角"});
+        static readonly string[] TrackViews={"俯视直轨","等速斜轨","游戏视角"};
+        readonly ChoiceStrip replayView=new ChoiceStrip("回放轨道",TrackViews),previewView=new ChoiceStrip("演示轨道",new[]{"俯视直轨","工作台斜轨","游戏视角"});
         readonly CheckBox lockInput=new ToggleSwitch("锁定手台"){AccessibleDescription="进入工作台时锁定手台"};
         readonly CheckBox muteGame=new ToggleSwitch("静音游戏"){AccessibleDescription="进入工作台时静音游戏"};
         readonly Label liveGuardStatus=new Label{AutoSize=true,Margin=new Padding(7,11,7,0),ForeColor=Palette.Muted};
@@ -160,18 +162,10 @@ namespace VoltexScope {
             float startWidth=Math.Min(area.Width-36,(area.Height-72)*16/9f)*.9f;
             ClientSize=new Size(Math.Max(700,(int)startWidth),Math.Max(575,(int)(startWidth*9/16)));
             // The play screen is drawn from the local game's own textures; without them the original tracks remain.
-            try{gameSkin=GameSkin.Open(Library.DefaultRoot());}
-            catch(IOException e){message="未能读取游戏素材："+e.Message;}
-            catch(UnauthorizedAccessException e){message="未能读取游戏素材："+e.Message;}
-            UiSkin.Skin=gameSkin;
-            trackHost.AccessibleName=trackHost.Text="谱面轨道";highway.AccessibleName=highway.Text="谱面与实际按键双轨";trackHost.Controls.Add(highway);trackHost.Resize+=delegate{
-                highway.Bounds=Highway.WorkbenchBounds(trackHost.ClientSize);
-            };
-            if(gameSkin!=null){
-                gameView=new GameView(gameSkin){Dock=DockStyle.Fill,Visible=false,AccessibleName="游戏画面回放",Text="游戏画面回放"};
-                trackHost.Controls.Add(gameView);
-                FormClosed+=delegate{gameSkin.Dispose();};
-            }
+            trackHost.AccessibleName=trackHost.Text="谱面轨道";highway.AccessibleName=highway.Text="谱面与实际按键双轨";trackHost.Controls.AddRange(new Control[]{highway,gameInputs});
+            trackHost.Resize+=delegate{LayoutTrackViews();};
+            LoadSkin(Library.DefaultRoot());
+            FormClosed+=delegate{if(gameSkin!=null)gameSkin.Dispose();};
             libraryButton=Btn("本地选曲",delegate{OpenLibrary();});
             takesButton=Btn("我的回放",delegate{BrowseTakes();});
             demoButton=Btn("演示",delegate{SetChart(Chart.Demo(),"演示回放",true);});
@@ -202,15 +196,15 @@ namespace VoltexScope {
                 try{Directory.CreateDirectory(LocalTakes.Root);File.WriteAllText(SideFile,((InputSide)inputSide.SelectedIndex).ToString());}
                 catch(IOException e){message=e.Message;}UpdateView();
             };
-            previewView.SelectedIndex=1;
+            previewView.SelectedIndex=2;
             int flags=3;bool savedView=false;
             try{if(File.Exists(OptionsFile)){
                 var lines=File.ReadAllLines(OptionsFile);int value;
                 if(lines.Length>0 && int.TryParse(lines[0],out value) && value>=0 && value<=3)flags=value;
-                if(lines.Length>1){savedView=true;if(lines[1]=="1")replayView.SelectedIndex=1;}
-                if(lines.Length>2 && lines[2]=="0")previewView.SelectedIndex=0;
+                if(lines.Length>1 && int.TryParse(lines[1],out value) && value>=0 && value<TrackViews.Length){savedView=true;replayView.SelectedIndex=value;}
+                if(lines.Length>2 && int.TryParse(lines[2],out value) && value>=0 && value<TrackViews.Length)previewView.SelectedIndex=value;
             }}catch(IOException){}
-            if(!savedView && gameView!=null)replayView.SelectedIndex=1; // the game view is the default once the game's textures are available
+            if(!savedView)replayView.SelectedIndex=2;
             lockInput.Checked=(flags&1)!=0;muteGame.Checked=(flags&2)!=0;
             lockInput.CheckedChanged+=delegate{SaveOptions();};muteGame.CheckedChanged+=delegate{SaveOptions();};
             replayView.SelectedIndexChanged+=delegate{SaveOptions();};
@@ -226,6 +220,7 @@ namespace VoltexScope {
             seek.ValueChanged+=delegate{if(!adjusting)Seek(Earliest+(Duration-Earliest)*seek.Value/10000.0);};
             BuildReplayPage();
             browser=new SongBrowser(PickSong,delegate{Transition(null,delegate{CloseLibrary();UpdateView();});},OpenFile){Visible=false};Controls.Add(browser);
+            browser.LibraryLoaded+=LoadSkin;
             AddGameTool("本地选曲",OpenLibrary);
             AddGameTool("我的回放",delegate{ClosePicture();BrowseTakes();});
             AddGameTool("谱面预览",delegate{ClosePicture();UpdateView();});
@@ -247,6 +242,22 @@ namespace VoltexScope {
                 try{LocalTakes.MigrateLast();}catch(Exception e){message="旧回放迁移失败："+e.Message;}};
             timer.Interval=16;timer.Tick+=delegate{UpdateView();};timer.Start();
             playbackFrame=PlaybackFrame;
+        }
+        void LoadSkin(string path){
+            if(string.IsNullOrEmpty(path) || (gameSkin!=null && string.Equals(path,skinRoot,StringComparison.OrdinalIgnoreCase)))return;
+            GameSkin skin=null;
+            try{skin=GameSkin.Open(path);}
+            catch(IOException e){message="未能读取游戏素材："+e.Message;}
+            catch(UnauthorizedAccessException e){message="未能读取游戏素材："+e.Message;}
+            if(gameView!=null){gameView.Dispose();gameView=null;}
+            if(gameSkin!=null)gameSkin.Dispose();
+            UiSkin.Skin=gameSkin=skin;skinRoot=path;hudChart=null;
+            if(gameSkin!=null){
+                gameView=new GameView(gameSkin){Visible=false,AccessibleName="游戏画面回放",Text="游戏画面回放"};
+                trackHost.Controls.Add(gameView);
+                LayoutTrackViews();
+            }
+            root.Relayout();
         }
         void AddGameTool(string name,Action action){
             var button=Btn(name,delegate{action();});
@@ -510,8 +521,9 @@ namespace VoltexScope {
             int speedType=speedMode.SelectedIndex;
             double hi=speedType==3?(double)speed.Value*100/ReferenceBpm:speedType==0?(double)speed.Value:(double)speed.Value/(speedType==2?bpm:chart.Tempo==null?120:chart.Tempo.BpmAt(0));
             double lane=hi*(speedType!=2 && chart.Scroll!=null?chart.Scroll.BpmAt(now):bpm);
+            int view=(chart.Replay || chart.Estimated?replayView:previewView).SelectedIndex;
             var frame=new Frame{Time=now,Stamp=frameStamp,ClockRate=clockRate,Moving=running,Tempo=chart.Tempo,Scroll=chart.Scroll,HiSpeed=hi,Side=(InputSide)inputSide.SelectedIndex,
-                Perspective=(chart.Replay || chart.Estimated?replayView:previewView).SelectedIndex==1,Strict=judgment.SelectedIndex==1,KnobTargets=!chart.Replay && !chart.Estimated,
+                Perspective=view!=0,Strict=judgment.SelectedIndex==1,KnobTargets=!chart.Replay && !chart.Estimated,
                 FixedLane=speedType==2 || chart.Tempo==null?lane:0,Source=mode,
                 Knobs=chart.KnobsAt(now),Mask=chart.MaskAt(now),Corner=corner.SelectedIndex,Monitor=monitor.SelectedIndex};
             var visible=chart.Visible(now-Math.Max(1.5,frame.Behind),now+frame.Ahead+.15).Take(4096).ToList();
@@ -530,17 +542,18 @@ namespace VoltexScope {
             frame.KeyActions=review?frame.InputEdges.Where(a=>a.Problem).Take(4096).ToArray():actions;
             RefreshReview(review,frame.Strict);
             seek.SetTake(digest,review,Earliest,Duration);
-            // Game view for chart previews and the perspective replay; the straight track stays as the analysis view.
-            bool game=gameView!=null && !gameView.Failed && (frame.Perspective || !review);
+            bool game=view==2 && gameView!=null && !gameView.Failed;
+            var side=game && review?frame.Side:InputSide.Hidden;
             if(gameView!=null && gameView.Visible!=game)gameView.Visible=game;
             if(highway.Visible==game)highway.Visible=!game;
-            if(game!=layoutGame){layoutGame=game;LayoutReplay();}
+            if(gameInputs.Visible!=(side!=InputSide.Hidden))gameInputs.Visible=side!=InputSide.Hidden;
+            if(game!=layoutGame || side!=gameSide){layoutGame=game;gameSide=side;LayoutReplay();LayoutTrackViews();}
             if(hudChart!=chart || hudTitle!=songTitle || hudMode!=mode || hudStored!=stored){
                 var info=MakeHudInfo();if(gameView!=null)gameView.Info=info;
                 hudChart=chart;hudTitle=songTitle;hudMode=mode;hudStored=stored;
                 summary.SetSong(info,info.Bpm,ModeTags());
             }
-            if(game){gameView.Chart=chart;gameView.Current=frame;}
+            if(game){gameView.Chart=chart;gameView.Current=frame;if(side!=InputSide.Hidden)gameInputs.Current=frame;}
             else highway.Current=frame;
             if(running)DisplayClock.Add(playbackFrame);else DisplayClock.Remove(playbackFrame);
             if(hud!=null && hud.HasExited)CloseHud();
