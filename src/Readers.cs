@@ -152,6 +152,10 @@ namespace VoltexScope {
             public int M, Beat, Sub;
         }
         sealed class Tempo { public double Tick, Bpm, Seconds; }
+        static double TickBeats(Row row,int column,int resolution){
+            int ticks;
+            return row.Fields.Length>column && int.TryParse(row.Fields[column],out ticks) && ticks>0?(double)ticks/resolution:0;
+        }
         static Chart ReadVox(string path) {
             var rows=new List<Row>(); string section=""; int maxMeasure=1, format=0, resolution=48;
             bool constantScroll=false;double referenceBpm=0;var speedChanges=new List<Row>();
@@ -229,12 +233,12 @@ namespace VoltexScope {
                     if(lane<6) {
                         double len=Number(r.Fields[1]);
                         if(len<0 || len>1000000)throw new FormatException("长条长度无效。");
-                        notes.Add(new Note {Lane=lane,Time=t,End=seconds(at+len)});
+                        notes.Add(new Note {Lane=lane,Time=t,End=seconds(at+len),TickBeats=TickBeats(r,3,resolution)});
                     } else {
                         if(r.Fields.Length<3)throw new FormatException("激光节点缺少类型。");
                         int flag=Int(r.Fields[2]); float x=(float)(Number(r.Fields[1])/(normalized?1:127));
                         if(prev!=null && flag!=1)notes.Add(new Note{Lane=lane,Time=seconds(tick(prev)),End=t,
-                            X=prevX,EndX=x,Segment=true});
+                            X=prevX,EndX=x,Segment=true,TickBeats=TickBeats(prev,format>=13?10:9,resolution)});
                         prev=(flag==2)?null:r; prevX=x;
                     }
                 }

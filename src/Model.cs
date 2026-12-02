@@ -76,6 +76,7 @@ namespace VoltexScope {
     internal sealed class Note {
         public int Lane;
         public double Time, End;
+        public double TickBeats {get;set;} // Optional VOX judgement spacing for a chart preview.
         public float X, EndX;
         public bool Segment, Tick;
         public double? Hit, Offset;
@@ -84,6 +85,7 @@ namespace VoltexScope {
         public string Feedback(bool strict){
             string grade=DisplayGrade(strict);
             if(grade=="NEAR")return "NEAR";
+            if(strict && Chip && (grade=="S-CRITICAL" || grade=="CRITICAL"))return grade;
             return grade.StartsWith("ERROR")?"MISS":"";
         }
         public string DisplayGrade(bool strict){
@@ -117,6 +119,9 @@ namespace VoltexScope {
         public TempoMap Scroll;
         public double ReferenceBpm;
         public double[] Measures=new double[0];
+        internal int? CatalogChain {get;set;}
+        PreviewChain previewChain;
+        internal PreviewChain PreviewChain {get{return previewChain??(previewChain=new PreviewChain(this));}}
         public int SongId;
         public string Difficulty="";
         public double HiSpeed=3,FixedLane,EndOfTake=0;
@@ -235,6 +240,8 @@ namespace VoltexScope {
             return laserJudgment.Misses(start,end,through);
         }
         public double KnobRecordingEnd {get{return EndOfTake>0?EndOfTake:KnobTrace.Count==0?0:KnobTrace[KnobTrace.Count-1].Time;}}
+        internal static readonly Chart Empty=new Chart();
+        private Chart(){Title="尚未选择谱面";Notes=new List<Note>();maxEnd=new double[0];}
         public Chart(string title, List<Note> notes, bool replay) {
             if (notes.Count == 0) throw new FormatException("文件中没有可显示的音符。");
             if(notes.Any(n=>!(n.Time>=0 && n.End>=n.Time && n.End<=86400)
@@ -289,48 +296,5 @@ namespace VoltexScope {
             return (ms<0?"早":"晚")+Math.Abs(ms).ToString("0",CultureInfo.InvariantCulture)+"ms";
         }
         public static string Clock(double sec) { return (sec<0?"−":"")+TimeSpan.FromSeconds(Math.Abs(sec)).ToString(@"mm\:ss\.f"); }
-        public static Chart Demo() {
-            var notes = new List<Note>();
-            int[] order = {0,2,4,1,3,5,2,0,1,5,3,4,1,2,0,3};
-            int[] offsets = {-9,13,-27,7,34,-4,2,-17,0,19,-8,5,14,-48,9,25};
-            for (int i=0;i<80;i++) {
-                double t = 0.9 + i*0.27; int d=offsets[i%offsets.Length]; bool miss = i==5 || i%29==18;
-                var n=new Note {Lane=order[i%order.Length],Time=t,End=t,Hit=miss?t+0.14:t+d/1000.0,
-                    Offset=miss?(double?)null:d,Grade=miss?"MISS":Math.Abs(d)>1000.0/24?"NEAR":Math.Abs(d)>1000.0/48?"CRIT":"S-CRIT"};
-                notes.Add(n);
-                if(i%16==4) notes.Add(new Note {Lane=0,Time=t+0.01,End=t+0.76});
-                if(i%8==1) notes.Add(new Note {Lane=(i%16==1?6:7),Time=t,End=t+0.91,Segment=true,
-                    X=(i%16==1?0.08f:0.92f),EndX=(i%16==1?0.63f:0.37f)});
-            }
-            var chart=new Chart("示例谱面",notes,true){Tempo=new TempoMap(new TempoPoint{Bpm=60/.54})};
-            var edges=new List<KeyAction>();
-            edges.Add(new KeyAction{Lane=3,Time=1.55,Down=true});
-            edges.Add(new KeyAction{Lane=3,Time=1.61});
-            foreach(var n in chart.Notes.Where(n=>n.Lane<6 && (n.Offset.HasValue || n.End>n.Time))){
-                double down=n.Hit??n.Time;
-                edges.Add(new KeyAction{Lane=n.Lane,Time=down,Down=true});
-                edges.Add(new KeyAction{Lane=n.Lane,Time=n.End>n.Time?n.End:down+.07});
-            }
-            chart.RecordKeys(0,0,true);int mask=0;
-            foreach(var e in edges.OrderBy(e=>e.Time)){
-                mask=e.Down?mask|(1<<e.Lane):mask&~(1<<e.Lane);
-                chart.RecordKeys(e.Time,mask,false);
-            }
-            chart.EndOfTake=chart.Duration;
-            var knobs=new Knobs{Left=new KnobState(.08f,0),Right=new KnobState(.92f,0)};
-            chart.RecordKnobs(0,knobs);
-            bool lateTurn=true;
-            foreach(var slide in chart.Notes.Where(n=>n.Segment)){
-                for(int step=0;step<=36;step++){
-                    if(lateTurn && step<12)continue;
-                    float progress=step/36f;
-                    var state=new KnobState(slide.X+(slide.EndX-slide.X)*progress,step==36?0:Math.Sign(slide.EndX-slide.X));
-                    if(slide.Lane==6)knobs.Left=state;else knobs.Right=state;
-                    chart.RecordKnobs(slide.Time+(slide.End-slide.Time)*progress,knobs);
-                }
-                lateTurn=false;
-            }
-            return chart;
-        }
     }
 }

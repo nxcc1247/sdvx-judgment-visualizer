@@ -61,12 +61,12 @@ namespace VoltexScope {
 
     // Section heading: English label in the game's lime, Chinese label beside it, fading rule underneath. Design height 36.
     internal sealed class SectionTitle : SkinControl {
-        readonly string en,zh;
-        internal SectionTitle(string en,string zh){this.en=en;this.zh=zh;Text=zh;AccessibleName=zh;AccessibleRole=AccessibleRole.StaticText;}
+        readonly string en;
+        internal SectionTitle(string en,string zh){this.en=en;Text=zh;AccessibleName=zh;AccessibleRole=AccessibleRole.StaticText;}
         protected override void OnPaint(PaintEventArgs e){
             var g=Begin(e);
             float w=UiSkin.Text(g,en,UiSkin.Latin,22,UiSkin.Lime,0,14,0,true);
-            UiSkin.Text(g,zh,UiSkin.Cjk,17,UiSkin.Muted,w+14,15);
+            UiSkin.Text(g,Text,UiSkin.Cjk,17,UiSkin.Muted,w+14,15);
             using(var b=new LinearGradientBrush(new RectangleF(0,33,Math.Max(1,Wd),2),Color.FromArgb(170,UiSkin.Lime),Color.FromArgb(0,UiSkin.Lime),0f))
                 g.FillRectangle(b,0,33,Wd,2);
         }
@@ -238,7 +238,7 @@ namespace VoltexScope {
     internal sealed class SpeedStepper : SkinControl {
         decimal value=3,minimum=.05m,maximum=20,increment=.05m;int decimals=2;
         internal event EventHandler ValueChanged;
-        internal string Caption="HI-SPEED",Lane="",Bpm="",Origin="";
+        string bpm="",origin="";
         readonly TextBox editor=new TextBox{Visible=false,BorderStyle=BorderStyle.None,TextAlign=HorizontalAlignment.Center,
             BackColor=Color.FromArgb(18,30,36),ForeColor=Color.White,AccessibleName="输入游戏流速"};
         readonly Timer repeat=new Timer();int repeatStep;
@@ -264,9 +264,9 @@ namespace VoltexScope {
         internal decimal Increment {get{return increment;}set{increment=value;}}
         internal int DecimalPlaces {get{return decimals;}set{decimals=value;Invalidate();}}
         internal string Display {get{return value.ToString("F"+decimals,CultureInfo.InvariantCulture);}}
-        internal void SetReadout(string caption,string lane,string bpm,string origin){
-            if(caption==Caption && lane==Lane && bpm==Bpm && origin==Origin)return;
-            Caption=caption;Lane=lane;Bpm=bpm;Origin=origin;Invalidate();
+        internal void SetReadout(string tempo,string source){
+            if(tempo==bpm && source==origin)return;
+            bpm=tempo;origin=source;Invalidate();
         }
         void Step(int direction){Value=value+direction*increment;}
         // design-unit hit areas
@@ -315,17 +315,16 @@ namespace VoltexScope {
         protected override void OnPaint(PaintEventArgs e){
             var g=Begin(e);float w=Wd;
             UiSkin.Slant(g,new RectangleF(0,0,w-1,Hd-1),16,ReplayArt.Panel,ReplayArt.Edge,1.2f);
-            UiSkin.Text(g,Caption,UiSkin.Latin,18,UiSkin.Lime,34,24,0,true,FontStyle.Regular,Math.Max(40,w*.5f-40));
-            foreach(var r in new[]{Down,Up}){
+            UiSkin.Text(g,"LANE-SPEED",UiSkin.Latin,18,UiSkin.Lime,34,24,0,true,FontStyle.Regular,Math.Max(40,w*.5f-40));
+            if(Enabled)foreach(var r in new[]{Down,Up}){
                 UiSkin.Slant(g,r,10,Color.FromArgb(220,20,34,40),Color.FromArgb(150,UiSkin.Cyan),1.2f);
                 float cx=r.X+r.Width/2,cy=r.Y+r.Height/2,d=r==Down?-1:1;
                 using(var b=new SolidBrush(UiSkin.Cyan))g.FillPolygon(b,new[]{new PointF(cx-6*d,cy-9),new PointF(cx-6*d,cy+9),new PointF(cx+7*d,cy)});
             }
             if(!editor.Visible)UiSkin.Text(g,Display,UiSkin.Latin,40,Color.White,Number.X+Number.Width/2,Number.Y+Number.Height/2,1,true,FontStyle.Regular,Number.Width);
             float right=w-30,col=Math.Max(60,w-300);
-            UiSkin.Text(g,"LANE-SPEED",UiSkin.Latin,16,UiSkin.Muted,right,26,2,false,FontStyle.Regular,right-col);
-            UiSkin.Text(g,Lane,UiSkin.Latin,32,Color.White,right,60,2,false,FontStyle.Regular,right-col);
-            UiSkin.Text(g,(Bpm.Length>0?"BPM "+Bpm:"")+(Origin.Length>0?"　"+Origin:""),UiSkin.Cjk,15,UiSkin.Muted,right,92,2,false,FontStyle.Regular,right-col);
+            UiSkin.Text(g,origin,UiSkin.Cjk,20,UiSkin.Muted,right,34,2,false,FontStyle.Regular,right-col);
+            UiSkin.Text(g,"BPM "+bpm,UiSkin.Latin,20,Color.White,right,70,2,false,FontStyle.Regular,right-col);
             if(Focused && ShowFocusCues && !editor.Visible)using(var p=new Pen(Color.FromArgb(170,UiSkin.Cyan)){DashStyle=DashStyle.Dot})g.DrawRectangle(p,Number.X,Number.Y,Number.Width,Number.Height);
         }
     }
@@ -344,9 +343,12 @@ namespace VoltexScope {
                 if(jacket!=null)jacket.Dispose();
                 jacketPath=info.Jacket;jacket=ReplayArt.LoadPicture(jacketPath);
             }
-            AccessibleDescription=info.Title+"，"+info.Artist;Invalidate();
+            Describe();Invalidate();
         }
-        internal void SetDigest(ReviewDigest value,bool hasReview){digest=value;review=hasReview;Invalidate();}
+        void Describe(){
+            AccessibleDescription=string.Join("，",new[]{info.Title,info.Artist,(info.Kind+" "+info.Level).Trim(),digest.CountsText}.Where(s=>!string.IsNullOrEmpty(s)));
+        }
+        internal void SetDigest(ReviewDigest value,bool hasReview){digest=value;review=hasReview;Describe();Invalidate();}
         protected override void OnPaint(PaintEventArgs e){
             var g=Begin(e);float w=Wd;
             if(!UiSkin.Draw(g,"ver07/ms_sel:box_jk",new RectangleF(0,0,150,150)))
@@ -380,7 +382,11 @@ namespace VoltexScope {
                 UiSkin.Text(g,!review?"谱面预览没有判定数据。":"此记录没有可统计的判定。",UiSkin.Cjk,18,UiSkin.Muted,4,y+24,0,false,FontStyle.Regular,w-8);
                 return;
             }
-            Row(g,y,w,"CRITICAL",ReviewDigest.Gold,digest.Critical);y+=58;
+            if(digest.Strict){
+                var state=g.Save();Row(g,y,w*.54f,"S-CRITICAL",ReviewDigest.Gold,digest.SCritical);
+                g.TranslateTransform(w*.56f,0);Row(g,y,w*.44f,"CRITICAL",Color.PaleGoldenrod,digest.Critical);g.Restore(state);
+            }else Row(g,y,w,"CRITICAL",ReviewDigest.Gold,digest.Critical);
+            y+=58;
             Row(g,y,w,"NEAR",ReviewDigest.NearBlue,digest.Near);y+=58;
             Row(g,y,w,"ERROR",ReviewDigest.Red,digest.Error);y+=64;
             float lh=22,cy=y+18,eW=ReplayArt.LabelWidth("ver07/game_hud:font_early",lh,64),lW=ReplayArt.LabelWidth("ver07/game_hud:font_late",lh,52);
@@ -416,15 +422,17 @@ namespace VoltexScope {
         ReviewDigest digest=ReviewDigest.Empty;bool review;
         internal const float ButtonRoom=250;
         internal SummaryStrip(){AccessibleName=Text="本局判定";AccessibleRole=AccessibleRole.StaticText;}
-        internal void SetDigest(ReviewDigest value,bool hasReview){digest=value;review=hasReview;Invalidate();}
+        internal void SetDigest(ReviewDigest value,bool hasReview){digest=value;review=hasReview;AccessibleDescription=digest.CountsText;Invalidate();}
         protected override void OnPaint(PaintEventArgs e){
             var g=Begin(e);float w=Wd,h=Hd;
             UiSkin.Slant(g,new RectangleF(0,0,w-1,h-1),18,ReplayArt.Panel,ReplayArt.Edge,1.2f);
             if(!review || !digest.Judged){
                 UiSkin.Text(g,!review?"谱面预览没有判定数据。":"此记录没有可统计的判定。",UiSkin.Cjk,18,UiSkin.Muted,36,h/2,0,false,FontStyle.Regular,w-ButtonRoom-60);return;
             }
-            float cw=(w-ButtonRoom)/4,x=28;
-            var cells=new[]{new object[]{"CRITICAL",ReviewDigest.Gold,digest.Critical},new object[]{"NEAR",ReviewDigest.NearBlue,digest.Near},new object[]{"ERROR",ReviewDigest.Red,digest.Error}};
+            float cw=(w-ButtonRoom)/(digest.Strict?5:4),x=28;
+            var cells=new List<object[]>{new object[]{digest.Strict?"S-CRITICAL":"CRITICAL",ReviewDigest.Gold,digest.Strict?digest.SCritical:digest.Critical}};
+            if(digest.Strict)cells.Add(new object[]{"CRITICAL",Color.PaleGoldenrod,digest.Critical});
+            cells.Add(new object[]{"NEAR",ReviewDigest.NearBlue,digest.Near});cells.Add(new object[]{"ERROR",ReviewDigest.Red,digest.Error});
             foreach(var c in cells){
                 UiSkin.Text(g,(string)c[0],UiSkin.Latin,20,(Color)c[1],x,h/2,0,true,FontStyle.Regular,cw*.55f);
                 UiSkin.Text(g,((int)c[2]).ToString(CultureInfo.InvariantCulture),UiSkin.Latin,28,Color.White,x+cw-34,h/2,2,false,FontStyle.Regular,cw*.4f);

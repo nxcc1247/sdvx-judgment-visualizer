@@ -132,6 +132,13 @@ namespace VoltexScope {
             CheckScrollSpeed();
             CheckReplayLayout();
             CheckChartScroll(dir);
+            CheckPreviewChain(dir);
+            var ix=new Song{Title="IX",Id=393,SearchKey="IX TAKA"};
+            var mix=new Song{Title="Powerless Mix",Id=1,SearchKey="POWERLESS MIX"};
+            ix.Charts.Add(new SongChart{Kind="MXM",Level=20});ix.Charts.Add(new SongChart{Kind="NOV",Level=6});
+            mix.Charts.Add(new SongChart{Kind="EXH",Level=18});
+            Check(Library.FindSongs(new[]{mix,ix},"Ⅸ",null,0).First()==ix &&
+                Library.FindSongs(new[]{mix,ix},"ix",null,20).Single().Charts.Count==2,"exact song and song-level filtering");
             CheckLaserRibbon();
             CheckLaserFeedback();
             CheckAutoAlignment();
@@ -195,7 +202,6 @@ namespace VoltexScope {
             LocalTakes.MigrateLast();Check(!File.Exists(old) && LocalTakes.List().Length==3,"legacy migration");
             byte[] modified=File.ReadAllBytes(saved);modified[modified.Length-4]^=8;File.WriteAllBytes(saved,modified);
             denied=false;try{LocalTakes.Open(saved);}catch(InvalidDataException){denied=true;}Check(denied,"modified private record refused");
-            var demo=Chart.Demo();Check(demo.Actions.Count>0 && demo.PressesBetween(1,2).Length>0,"demo shows recorded-style button holds");
             string id=Guid.NewGuid().ToString("N");
             using(var sender=new FrameChannel(id,true))using(var receiver=new FrameChannel(id,false)){
                 sender.Write(new Frame{Time=1.5,Source="test",Strict=true,KnobTargets=true,Notes=rec.Notes,Mask=4,ScrollSpeed=2,Knobs=turn});
@@ -684,11 +690,53 @@ namespace VoltexScope {
             Check(!remote.HasKeys && remote.LaserMisses.Length==1 && remote.LaserMisses[0].Lane==6 &&
                 remote.LaserMisses[0].Time==.8,"recorded game laser MISS reaches overlay without raw data");
             foreach(bool strict in new[]{false,true}){
-                foreach(string grade in new[]{"CRITICAL (LATE)","S-CRITICAL","对时","NONE"})
+                foreach(string grade in new[]{"对时","NONE"})
                     Check(new Note{Grade=grade,Offset=3}.Feedback(strict)=="","quiet successful or unjudged notes");
-                Check(new Note{Grade="估算",Offset=34}.Feedback(strict)=="" && new Note{Grade="估算",Offset=-52}.Feedback(strict)=="NEAR" &&
-                    new Note{Grade="ERROR (LATE)",Offset=160}.Feedback(strict)=="MISS","only NEAR and MISS in both display modes");
+                Check(new Note{Grade="估算",Offset=34}.Feedback(strict)==(strict?"CRITICAL":"") &&
+                    new Note{Grade="CRITICAL (LATE)"}.Feedback(strict)==(strict?"CRITICAL":"") &&
+                    new Note{Grade="估算",Offset=12}.Feedback(strict)==(strict?"S-CRITICAL":"") && new Note{Grade="估算",Offset=-52}.Feedback(strict)=="NEAR" &&
+                    new Note{Grade="ERROR (LATE)",Offset=160}.Feedback(strict)=="MISS","strict inner and outer CRITICAL and independent NEAR/MISS");
             }
+        }
+        static void CheckPreviewChain(string dir){
+            var chart=new Chart("ticks",new List<Note>{
+                new Note{Lane=0,Time=0,End=1},new Note{Lane=4,Time=.25,End=.25},
+                new Note{Lane=6,Segment=true,Time=0,End=.25,X=0,EndX=.4f},
+                new Note{Lane=6,Segment=true,Time=.25,End=.25,X=.4f,EndX=1},
+                new Note{Lane=6,Segment=true,Time=.25,End=1,X=1,EndX=.6f}},false){
+                Tempo=new TempoMap(new TempoPoint{Bpm=120})};
+            var chain=chart.PreviewChain;
+            Check(chain.At(0)==2 && chain.At(.125)==4 && chain.At(.25)==7 && chain.Total==15 &&
+                chain.At(.125)==4,"hold, continuous laser, shared seam, slam, seek");
+            var curve=new Chart("slam into curve",new List<Note>{
+                new Note{Lane=6,Segment=true,Time=0,End=.10,X=0,EndX=.25f},new Note{Lane=6,Segment=true,Time=.10,End=.10,X=.25f,EndX=1},
+                new Note{Lane=6,Segment=true,Time=.10,End=.125,X=1,EndX=.9f},new Note{Lane=6,Segment=true,Time=.125,End=.25,X=.9f,EndX=.8f}
+            },false){Tempo=chart.Tempo};
+            Check(curve.PreviewChain.At(.125)==3,"curve node resumes ticks inside prior slam window");
+            var shortLaser=new Chart("laser between subdivisions",new List<Note>{
+                new Note{Lane=7,Segment=true,Time=.03,End=.07,X=.4f,EndX=.6f}},false){Tempo=chart.Tempo};
+            Check(shortLaser.PreviewChain.Total==1 && shortLaser.PreviewChain.At(.03)==1,"short laser between grid points still contributes a chain");
+            var splitHold=new Chart("FX effect change",new List<Note>{
+                new Note{Lane=4,Time=0,End=1},new Note{Lane=4,Time=1,End=2}},false){Tempo=chart.Tempo};
+            Check(splitHold.PreviewChain.At(.875)==8 && splitHold.PreviewChain.Total==14,"adjacent effect changes keep one physical hold");
+            string custom=Path.Combine(dir,"custom-ticks.vox");
+            File.WriteAllText(custom,"#FORMAT VERSION\n13\n#BPM INFO\n001,01,00 120 4\n#TRACK3\n001,01,00 48 0 6\n#TRACK1\n001,01,00 0 1 0 0 1 0 0 0 0 6\n001,02,00 1 2 0 0 1 0 0 0 0 6\n#END\n");
+            var explicitTicks=Readers.Load(custom);
+            Check(explicitTicks.PreviewChain.Total==14 && explicitTicks.PreviewChain.At(.0625)==4 &&
+                PreviewChain.CatalogChain(explicitTicks,28)==14 && !PreviewChain.CatalogChain(explicitTicks,0).HasValue,"VOX explicit hold and laser tick intervals");
+            var oddBar=new Chart("short bar",new List<Note>{new Note{Lane=6,Segment=true,Time=.0625,End=.3,X=.2f,EndX=.8f}},false){
+                Tempo=chart.Tempo,Measures=new[]{0,.0625}};
+            Check(oddBar.PreviewChain.At(.0625)==1 && oddBar.PreviewChain.At(.186)==1 && oddBar.PreviewChain.Total==2,"odd meter resets grid origin");
+            var variable=new Chart("BPM",new List<Note>{new Note{Lane=1,Time=0,End=.75}},false){
+                Tempo=new TempoMap(new TempoPoint{Bpm=120},new TempoPoint{Time=.25,Bpm=300})};
+            var transition=new Chart("BPM marker",new List<Note>{new Note{Lane=6,Segment=true,Time=0,End=.13,X=0,EndX=.8f}},false){
+                Tempo=new TempoMap(new TempoPoint{Bpm=120},new TempoPoint{Time=.06,Bpm=150}),CatalogChain=2};
+            Check(transition.PreviewChain.At(.06)==1,"prefer default grid when its total matches");
+            // Extend the segment through the first subdivision after the off-grid tempo marker.
+            var splitTempo=new Chart("BPM marker",new List<Note>{new Note{Lane=6,Segment=true,Time=0,End=.17,X=0,EndX=.8f}},false){Tempo=transition.Tempo,CatalogChain=3};
+            Check(splitTempo.PreviewChain.At(.06)==2 && splitTempo.PreviewChain.Total==3,"catalogued tempo restart selects matching tick timeline");
+            Check(variable.PreviewChain.At(.25)==3 && variable.PreviewChain.At(.34)==3 &&
+                variable.PreviewChain.At(.35)==4,"tick spacing changes at high BPM");
         }
         static void CheckControllerMapping(string dir){
             string file=Path.Combine(dir,"controller.xml");

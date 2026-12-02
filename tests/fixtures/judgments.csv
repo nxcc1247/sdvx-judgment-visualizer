@@ -1,0 +1,6 @@
+TickIdx,NoteID,NoteTickIdx,Measure,SectionIdx,TargetTimeSec,JudgeTimeSec,Lane,NoteType,GradeId,GradeName,OffsetMs
+0,1,0,1,1,1,1.030,BT-A,Chip,3,CRITICAL (LATE),30
+1,2,0,1,1,2,1.995,BT-B,Chip,5,S-CRITICAL,-5
+2,3,0,1,1,3,2.946,BT-C,Chip,2,NEAR (EARLY),-54
+3,4,0,1,1,4,4.15,BT-D,Chip,10,ERROR (MISS),0
+4,5,0,2,1,10,10.003,FX-L,Chip,5,S-CRITICAL,3

@@ -58,7 +58,7 @@ namespace VoltexScope {
             rootButton.Click+=delegate{PickRoot();};importButton.Click+=delegate{import();};backButton.Click+=delegate{back();};
             preview.Click+=delegate{TogglePreview();};play.Click+=delegate{SelectChart(false);};practice.Click+=delegate{SelectChart(true);};
             Controls.AddRange(new Control[]{search,kind,level,list,count,status,practice,play,preview,rootButton,importButton,backButton,titleCaption});
-            search.TextChanged+=delegate{Filter();};kind.SelectedIndexChanged+=delegate{Filter();};level.SelectedIndexChanged+=delegate{Filter();};
+            search.TextChanged+=delegate{Filter(true);};kind.SelectedIndexChanged+=delegate{Filter();};level.SelectedIndexChanged+=delegate{Filter();};
             list.SelectedIndexChanged+=delegate{if(!filtering)ShowSong();};list.Activated+=delegate{SelectChart(false);};
             delay.Tick+=delegate{delay.Stop();StartSample();};finish.Tick+=delegate{StopSample();};
             retry.Tick+=delegate{if(!active || loading)return;var found=Library.DefaultRoot();if(found!=null)Scan(found);};
@@ -204,13 +204,12 @@ namespace VoltexScope {
             }catch(Exception e){if(!IsDisposed && ticket==generation){loading=false;count.Text=e.Message;if(dir==null)retry.Start();}}
             finally{if(scanStop==stop)scanStop=null;stop.Dispose();}
         }
-        void Filter(){
+        void Filter(bool newQuery=false){
             if(filtering)return;
             var previous=Current;string category=Category;int grade=Grade;
-            string[] tokens=Library.SearchText(search.Text).Split((char[])null,StringSplitOptions.RemoveEmptyEntries);
-            var result=songs.Where(s=>tokens.All(t=>s.SearchKey.Contains(t)) && s.Charts.Any(c=>c.Matches(category,grade))).ToArray();
+            var result=Library.FindSongs(songs,search.Text,category,grade);
             filtering=true;
-            try{list.SetSongs(result,previous);}
+            try{list.SetSongs(result,newQuery?null:previous);}
             finally{filtering=false;}
             count.Text=result.Length==0 && songs.Count>0?"没有匹配的曲目，试试其他关键词或难度。":result.Length+" / "+songs.Count+" 首";
             ShowSong();
@@ -219,8 +218,9 @@ namespace VoltexScope {
             SuspendLayout();
             foreach(var p in plates){Controls.Remove(p);p.Dispose();}
             plates.Clear();
-            var charts=Current==null?new SongChart[0]:Current.Charts.Where(c=>c.Matches(Category,Grade)).ToArray();
-            Chart=charts.FirstOrDefault(c=>c.Kind==preferred)??charts.FirstOrDefault();
+            var charts=Current==null?new SongChart[0]:Current.Charts.ToArray();
+            var matches=charts.Where(c=>c.Matches(Category,Grade));
+            Chart=matches.FirstOrDefault(c=>c.Kind==preferred)??matches.FirstOrDefault();
             foreach(var c in charts){
                 var chart=c;
                 var plate=new LevelPlate{Text=c.ToString(),Kind=c.Kind,Tag=c,
@@ -234,6 +234,7 @@ namespace VoltexScope {
         void ShowChart(){
             StopSample();var c=Chart;
             foreach(var p in plates){p.Selected=p.Tag==c;p.Invalidate();}
+            play.AccessibleDescription=practice.AccessibleDescription=c==null?"":Current.Title+"，"+c;
             if(cover!=null){cover.Dispose();cover=null;}
             play.Enabled=practice.Enabled=c!=null;preview.Enabled=c!=null && (c.Audio!=null || c.Preview!=null);
             status.Text=c==null?"":c.Audio==null?"此谱面缺少完整音轨。":"";

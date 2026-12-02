@@ -99,13 +99,17 @@ namespace VoltexScope {
         }
 
         struct Tally {public int Score,Chain,MaxChain;}
-        Chart tallyChart;bool tallyStrict,tallyReview;
+        Chart tallyChart;bool tallyStrict;
         double[] tallyTimes;
         Tally[] totals;
         // Index the complete take once so scrubbing and moving past a miss keep the same score.
         Tally Count(Chart chart,Frame f,double now){
             if(chart==null)return new Tally();
-            if(chart!=tallyChart || tallyStrict!=f.Strict || tallyReview!=f.Review){
+            if(!f.Review){
+                var index=chart.PreviewChain;int count=index.At(now);
+                return new Tally{Score=index.Total==0?0:(int)(10000000L*count/index.Total),Chain=count,MaxChain=count};
+            }
+            if(chart!=tallyChart || tallyStrict!=f.Strict){
                 var heads=chart.Notes.Where(n=>n.Lane<6 && !n.Segment && !n.Tick).OrderBy(n=>n.Time).ToArray();
                 tallyTimes=new double[heads.Length];totals=new Tally[heads.Length+1];
                 long points=0;
@@ -113,15 +117,15 @@ namespace VoltexScope {
                     var n=heads[i];tallyTimes[i]=n.Time;
                     var tally=totals[i];
                     string grade=n.Feedback(f.Strict);
-                    bool missed=f.Review && (chart.MissedHead(n,f.CaptureEnd) || grade=="MISS");
-                    if(!f.Review || missed || n.Hit.HasValue){
-                        points+=missed?0:f.Review && grade=="NEAR"?1:2;
+                    bool missed=chart.MissedHead(n,f.CaptureEnd) || grade=="MISS";
+                    if(missed || n.Hit.HasValue){
+                        points+=missed?0:grade=="NEAR"?1:2;
                         tally.Chain=missed?0:tally.Chain+1;tally.MaxChain=Math.Max(tally.MaxChain,tally.Chain);
                         tally.Score=(int)(points*10000000L/(2L*heads.Length));
                     }
                     totals[i+1]=tally;
                 }
-                tallyChart=chart;tallyReview=f.Review;tallyStrict=f.Strict;
+                tallyChart=chart;tallyStrict=f.Strict;
             }
             int lo=0,hi=tallyTimes.Length;
             while(lo<hi){int mid=lo+(hi-lo)/2;if(tallyTimes[mid]<=now)lo=mid+1;else hi=mid;}
@@ -215,12 +219,13 @@ namespace VoltexScope {
             Func<float,float> scaleAt=v=>Math.Max(.8f,(float)Math.Pow(1/(1+A*Math.Max(0,v)),.45));
             foreach(var n in f.Notes.Where(n=>n.Lane<6 && !n.Segment && !n.Tick)){
                 bool error=f.MissedHeads.Contains(n);string grade=error?"MISS":n.Hit.HasValue?n.Feedback(f.Strict):"";
-                if(grade!="NEAR" && grade!="MISS")continue;
+                if(grade=="")continue;
                 float u=LaneU(n.Lane),half=n.Lane<4?.5f:1f,v=vOf(n.Time);
                 if(v<-.04f || v>.95f)continue;
                 var p=Floor(u+half,v);float sc=scaleAt(v);
                 var box=new RectangleF(p.X,p.Y-22*sc,190*sc,40*sc);
                 if(used.Any(box.IntersectsWith))continue;used.Add(box);
+                if(grade=="CRITICAL" || grade=="S-CRITICAL"){Text(grade,UiSkin.Latin,(float)Math.Round(23*sc),grade=="CRITICAL"?Color.PaleGoldenrod:Color.Gold,p.X+5*sc,p.Y-4*sc);continue;}
                 if(grade=="MISS"){Fill(p.X+4*sc,p.Y-19*sc,136*sc,32*sc,0,0,0,.62f);Sprite(Tex(Effect+"ef_error"),p.X+70*sc,p.Y-4*sc,140*sc,29*sc);continue;}
                 double ms=n.Offset??0;var c=ms<0?early:late;
                 Fill(p.X+4*sc,p.Y-19*sc,182*sc,32*sc,0,0,0,.62f);
@@ -262,9 +267,10 @@ namespace VoltexScope {
             foreach(var n in f.Notes.Where(n=>n.Lane<6 && !n.Segment && !n.Tick && n.Time<=now && n.Time>now-.5).OrderByDescending(n=>n.Time)){
                 double at=n.Hit??n.Time;if(at>now || at<now-.55)continue;
                 bool miss=f.MissedHeads.Contains(n);string grade=miss?"MISS":f.Review?n.Feedback(f.Strict):"";
-                if(f.Review && grade!="MISS" && grade!="NEAR")continue;
+                if(f.Review && grade=="")continue;
                 var p=Floor(LaneU(n.Lane),0);if(used.Any(x=>Math.Abs(x-p.X)<200))continue;used.Add(p.X);
                 int frame=Math.Min(34,(int)((now-at)*60));
+                if(grade=="CRITICAL" || grade=="S-CRITICAL"){Alpha();Text(grade,UiSkin.Latin,30,grade=="CRITICAL"?Color.PaleGoldenrod:Color.Gold,p.X,p.Y-128,1);Add();continue;}
                 if(grade=="MISS"){Alpha();Sprite(Tex(Effect+"ef_error"),p.X,p.Y-128,170,36,1-frame/40f);Add();continue;}
                 Sprite(Tex(Effect+(grade=="NEAR"?"ef_near_":"ef_critical_")+frame.ToString("00")),p.X,p.Y-20,250,188);
                 if(grade=="NEAR" && n.Offset.HasValue){Alpha();Sprite(Tex(Hud+(n.Offset.Value<0?"font_early":"font_late")),p.X,p.Y-150,110,45);Add();}

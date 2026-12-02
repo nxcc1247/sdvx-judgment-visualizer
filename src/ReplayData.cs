@@ -19,9 +19,14 @@ namespace VoltexScope {
     internal sealed class ReviewDigest {
         internal static readonly Color Gold=Color.FromArgb(255,214,74),NearBlue=Color.FromArgb(120,196,255),Red=Color.FromArgb(255,78,88),
             Early=Color.FromArgb(255,92,176),Late=Color.FromArgb(70,205,255),Orange=Color.FromArgb(255,160,60);
-        public int Critical,Near,Error,EarlyCount,LateCount;
+        public int Critical,SCritical,Near,Error,EarlyCount,LateCount;
+        public bool Strict;
         public double? MeanOffset;
         public bool Judged,HasKeys;
+        internal string CountsText {get{
+            if(!Judged)return "";
+            return (Strict?"S-CRITICAL "+SCritical+"，":"")+"CRITICAL "+Critical+"，NEAR "+Near+"，ERROR "+Error;
+        }}
         public readonly List<ReviewRow> Problems=new List<ReviewRow>(),Nears=new List<ReviewRow>(),Errors=new List<ReviewRow>(),Actions=new List<ReviewRow>();
         // Deviation marks for the progress bar: hit time and offset in milliseconds.
         public readonly List<KeyValuePair<double,double>> Offsets=new List<KeyValuePair<double,double>>();
@@ -34,7 +39,7 @@ namespace VoltexScope {
         internal static readonly ReviewDigest Empty=new ReviewDigest();
 
         internal static ReviewDigest Build(Chart chart,bool strict,bool review){
-            var d=new ReviewDigest();
+            var d=new ReviewDigest{Strict=strict};
             if(chart==null || !review)return d;
             d.HasKeys=chart.Keys.Count>0;
             double captureEnd=!d.HasKeys?0:chart.EndOfTake>0?chart.EndOfTake:chart.Keys[chart.Keys.Count-1].Time;
@@ -56,7 +61,8 @@ namespace VoltexScope {
                     if(n.Offset.HasValue){if(early)d.EarlyCount++;else d.LateCount++;}
                     d.Nears.Add(new ReviewRow{Time=n.Time,Lane=n.Lane,Kind="NEAR",Note=n.Offset.HasValue?Offset(n.Offset.Value):"",
                         KindColor=NearBlue,NoteColor=!n.Offset.HasValue?UiSkin.Muted:early?Early:Late});
-                }else d.Critical++;
+                }else if(grade=="S-CRITICAL"){d.SCritical++;}
+                else if(grade=="CRITICAL"){d.Critical++;}
                 if(n.Chip && n.Offset.HasValue){sum+=n.Offset.Value;timed++;d.Offsets.Add(new KeyValuePair<double,double>(n.Hit.Value,n.Offset.Value));}
             }
             if(d.Error>0)d.Judged=true;

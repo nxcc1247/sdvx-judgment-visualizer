@@ -42,6 +42,13 @@ public static class VoltexWindowTest {
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int cx,int cy,uint flags);
     public struct Point { public int X, Y; }
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+    [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr window,uint id,ref Guid iid,[MarshalAs(UnmanagedType.Interface)]out object value);
+    public static string Description(IntPtr window){
+        Guid iid=new Guid("618736e0-3c3d-11cf-810c-00aa00389b71");object value;
+        if(AccessibleObjectFromWindow(window,0xFFFFFFFC,ref iid,out value)!=0)return "";
+        try{return (string)value.GetType().InvokeMember("accDescription",System.Reflection.BindingFlags.GetProperty,null,value,new object[]{0});}
+        finally{Marshal.ReleaseComObject(value);}
+    }
     // True when no sibling page covers the centre of the window h.
     public static bool Uncovered(IntPtr h){
         Rect r;if(!IsWindowVisible(h) || !GetWindowRect(h,out r))return false;
@@ -67,7 +74,7 @@ if($StudioId){$studio=Get-Process -Id $StudioId}else{
     $oldProfile=$env:VOLTEX_REPLAY_DIR
     $null=New-Item -ItemType Directory -Path $testProfile
     [IO.File]::WriteAllText((Join-Path $testProfile 'workspace-options.txt'),"0`n0")
-    try{$env:VOLTEX_REPLAY_DIR=$testProfile;$studio=Start-Process -FilePath (Join-Path $project 'VoltexStudio.exe') -ArgumentList '--standalone' -PassThru}
+    try{$env:VOLTEX_REPLAY_DIR=$testProfile;$studio=Start-Process -FilePath (Join-Path $project 'VoltexStudio.exe') -ArgumentList ('"'+(Join-Path $PSScriptRoot 'fixtures/judgments.csv')+'"') -PassThru}
     finally{$env:VOLTEX_REPLAY_DIR=$oldProfile}
 }
 $null=$studio.WaitForInputIdle(4000)
@@ -106,73 +113,18 @@ function Snapshot([intptr]$handle,[string]$path) {
     try {$bmp.Save($path,[Drawing.Imaging.ImageFormat]::Png)}finally{$bmp.Dispose()}
 }
 # The minimize, maximize and close buttons are drawn inside the client area and must stay above every page.
+function Description($item) {
+    if(!$item){return ''}
+    [VoltexWindowTest]::Description([intptr]$item.Current.NativeWindowHandle)
+}
 function AssertWindowButtons([string]$page) {
     $buttons=FindControl '窗口按钮'
     if(!$buttons -or ![VoltexWindowTest]::Uncovered([intptr]$buttons.Current.NativeWindowHandle)){throw "Window buttons hidden on $page"}
     if(![VoltexWindowTest]::OnMonitor([intptr]$buttons.Current.NativeWindowHandle)){throw "Window buttons off screen on $page"}
 }
 try {
-    if($TestLibrary){
-        for($i=0;$i -lt 60 -and !(FindControl 'ALBIDA Powerless Mix');$i++){Start-Sleep -Milliseconds 100}
-        if(!(FindControl 'ALBIDA Powerless Mix')){throw 'Expected installed ALBIDA chart in the song library'}
-        AssertWindowButtons 'song select'
-        $controls=$form.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
-        $edit=$controls | Where-Object {$_.Current.ClassName -like '*WindowsForms10.EDIT*'} | Select-Object -First 1
-        $null=[VoltexWindowTest]::SetText([intptr]$edit.Current.NativeWindowHandle,12,[intptr]::Zero,'Powerless 0001')
-        Start-Sleep -Milliseconds 180
-        $names=$form.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)|ForEach-Object {$_.Current.Name}
-        if(!($names -match '^1 / \d+ 首$')){throw 'Multiword music search failed'}
-        $cat=FindControl '全部难度'
-        $null=[VoltexWindowTest]::SendMessage([intptr]$cat.Current.NativeWindowHandle,0x100,[intptr]40,[intptr]1)
-        $null=[VoltexWindowTest]::SendMessage([intptr]$cat.Current.NativeWindowHandle,0x101,[intptr]40,[intptr]1)
-        Start-Sleep -Milliseconds 120
-        if(!(FindControl 'NOV  5') -or (FindControl 'EXH  13')){throw 'Difficulty filter failed'}
-        $grade=FindControl '全部等级'
-        $gradeHandle=[intptr]$grade.Current.NativeWindowHandle
-        for($i=1;$i -le 5;$i++){
-            $null=[VoltexWindowTest]::SendMessage($gradeHandle,0x100,[intptr]40,[intptr]1)
-            $null=[VoltexWindowTest]::SendMessage($gradeHandle,0x101,[intptr]40,[intptr]1)
-            if($i -eq 1 -and !(FindControl '没有匹配的曲目，试试其他关键词或难度。')){throw 'Empty filtered result failed'}
-        }
-        if(!(FindControl 'NOV  5')){throw 'Matched level and difficulty expected'}
-        Press '演示谱面';Start-Sleep -Milliseconds 700
-        if(!(FindControl '暂停') -or (FindControl '本地曲库')){throw 'Song did not open in workbench'}
-        AssertWindowButtons 'replay'
-        Press '暂停';Start-Sleep -Milliseconds 120
-        if(!(FindControl '播放')){throw 'Song pause failed'}
-        if($TestGameView){
-            $gamePreview=FindControl '游戏画面回放'
-            $inputPreview=FindControl '独立实际按键副轨'
-            if(!$gamePreview -or $inputPreview){throw "Expected game preview without an input track. Game=$([bool]$gamePreview) Input=$([bool]$inputPreview) Workbench=$([bool](FindControl '谱面与实际按键双轨'))"}
-            Press '设置'
-            StepView '演示轨道' 38
-            StepView '演示轨道' 38
-            if((FindControl '游戏画面回放') -or !(FindControl '谱面与实际按键双轨')){throw 'Straight preview did not select the workbench renderer'}
-            StepView '演示轨道' 40
-            StepView '演示轨道' 40
-            Press '收起设置'
-        }
-        Press '本地选曲';Start-Sleep -Milliseconds 1100
-        AssertWindowButtons 'song select after replay'
-        if($TestPreview){
-            $pick=FindControl '游戏内练习'
-            if(!$pick -or (FindControl '手台试打')){throw 'Unexpected gameplay entry in library'}
-            $null=[VoltexWindowTest]::PostMessage([intptr]$pick.Current.NativeWindowHandle,0xf5,0,0)
-            $dialog=$null
-            for($i=0;$i -lt 40 -and !$dialog;$i++){
-                Start-Sleep -Milliseconds 100
-                $dialog=FindControl '游戏内片段练习'
-            }
-            if(!$dialog){throw 'Missing native game practice range picker'}
-            $demo=$dialog.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'演示此段'))
-            $null=[VoltexWindowTest]::PostMessage([intptr]$demo.Current.NativeWindowHandle,0xf5,0,0)
-            Start-Sleep -Milliseconds 450
-            if(!(FindControl '暂停')){throw 'Segment preview did not start'}
-            Press '暂停';Press '本地选曲';Start-Sleep -Milliseconds 150
-        }
-    }
-    if(FindControl '返回工作台'){Press '返回工作台'}
-    Press '演示';Start-Sleep -Milliseconds 1680;Press '暂停';Start-Sleep -Milliseconds 130
+    if(FindControl '演示'){throw 'Unexpected sample demo entry'}
+    Press '播放';Start-Sleep -Milliseconds 1680;Press '暂停';Start-Sleep -Milliseconds 130
     if(!(FindControl '播放')){throw 'Pause did not activate'}
     $range=[VoltexWindowTest]::Trackbar($studio.MainWindowHandle)
     $track=FindControl '谱面轨道'
@@ -190,7 +142,7 @@ try {
     Press '播放';Start-Sleep -Milliseconds 150;Wheel 120
     if(!(FindControl '播放')){throw 'Wheel did not pause playback'}
     $drawer=FindControl '设置'
-    if(!$drawer -or (FindControl '游戏 LANE-SPEED')){throw 'Settings should be hidden until opened'}
+    if(!$drawer -or (FindControl '跟随游戏')){throw 'Settings should be hidden until opened'}
     Press '设置';Start-Sleep -Milliseconds 300
     $judge=FindControl '普通判定'
     if(!$judge){throw 'Missing judgment mode'}
@@ -198,6 +150,9 @@ try {
     $null=[VoltexWindowTest]::SendMessage([intptr]$judge.Current.NativeWindowHandle,0x101,[intptr]40,[intptr]1)
     if($testProfile -and (Get-Content -LiteralPath (Join-Path $testProfile 'judgment.txt')) -ne 'strict'){throw 'Strict setting did not persist'}
     if($testProfile){
+        $summary=FindControl '本局概览'
+        if(!$summary){$summary=FindControl '本局判定'}
+        if(!$summary -or (Description $summary) -notmatch 'S-CRITICAL 2，CRITICAL 1，NEAR 1，ERROR 1'){throw 'Strict recap did not separate both CRITICAL rings'}
         if($TestGameView){
             StepView '回放轨道' 40
             if(FindControl '游戏画面回放'){throw 'Saved perspective replay should use the workbench track'}
@@ -224,38 +179,97 @@ try {
             }
         }
     }
-    $caption=FindControl '游戏 LANE-SPEED'
-    if(!$caption){throw 'Game scroll mode missing'}
-    $null=[VoltexWindowTest]::SendMessage([intptr]$caption.Current.NativeWindowHandle,0x100,[intptr]38,[intptr]1)
-    $null=[VoltexWindowTest]::SendMessage([intptr]$caption.Current.NativeWindowHandle,0x101,[intptr]38,[intptr]1)
-    if(!(FindControl '播放')){throw 'Paused scroll adjustment failed'}
-    $null=[VoltexWindowTest]::SendMessage([intptr]$caption.Current.NativeWindowHandle,0x100,[intptr]40,[intptr]1)
-    $null=[VoltexWindowTest]::SendMessage([intptr]$caption.Current.NativeWindowHandle,0x101,[intptr]40,[intptr]1)
-    if($drawer){
-        Press '收起设置';Start-Sleep -Milliseconds 300
-        if(FindControl '游戏 LANE-SPEED'){throw 'Settings failed to close'}
-        Press '设置';Start-Sleep -Milliseconds 300
-    }
+    if(!(FindControl '本地回放设置') -or (FindControl '演示轨道') -or (FindControl '打开悬浮窗') -or (FindControl '悬浮窗位置')){throw 'Unexpected replay settings'}
+    StepView '流速来源' 40
+    if($testProfile -and (Get-Content -LiteralPath (Join-Path $testProfile 'replay-speed.txt'))[0] -ne 'manual'){throw 'Custom replay speed did not persist'}
+    Press '收起设置';Start-Sleep -Milliseconds 300
+    if(FindControl '跟随游戏'){throw 'Settings failed to close'}
     Start-Sleep -Milliseconds 100
     if($PreviewPng){Snapshot $studio.MainWindowHandle $PreviewPng}
-    $prevFocus=[VoltexWindowTest]::GetForegroundWindow()
-    Press '打开悬浮窗';Start-Sleep -Milliseconds 650
-    $hwnd=[VoltexWindowTest]::FindWindow([intptr]::Zero,'SDVX 判定悬浮窗')
-    if($hwnd -eq [IntPtr]::Zero){throw ('Missing overlay window: '+(($form.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)|ForEach-Object {$_.Current.Name}) -join ' / '))}
-    $style=[VoltexWindowTest]::GetWindowLong($hwnd,-20)
-    if(($style -band 0x08080028) -ne 0x08080028){throw 'HUD window styles'}
-    if([VoltexWindowTest]::GetForegroundWindow() -ne $prevFocus){throw 'HUD stole foreground'}
-    if([VoltexWindowTest]::SendMessage($hwnd,0x84,[intptr]::Zero,[intptr]::Zero).ToInt64() -ne -1){throw 'HUD hit test'}
-    Press '关闭悬浮窗';Start-Sleep -Milliseconds 200
-    if([VoltexWindowTest]::FindWindow([intptr]::Zero,'SDVX 判定悬浮窗') -ne [intptr]::Zero){throw 'HUD did not close'}
+    if($TestLibrary){
+        Press '本地选曲';Start-Sleep -Milliseconds 750
+        for($i=0;$i -lt 60 -and !(FindControl 'ALBIDA Powerless Mix');$i++){Start-Sleep -Milliseconds 100}
+        if(!(FindControl 'ALBIDA Powerless Mix')){throw 'Expected installed ALBIDA chart in the song library'}
+        AssertWindowButtons 'song select'
+        $controls=$form.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
+        $edit=$controls | Where-Object {$_.Current.ClassName -like '*WindowsForms10.EDIT*'} | Select-Object -First 1
+        $editHandle=[intptr]$edit.Current.NativeWindowHandle
+        $null=[VoltexWindowTest]::SetText($editHandle,12,[intptr]::Zero,'IX')
+        for($i=0;$i -lt 20 -and !(FindControl 'IX');$i++){Start-Sleep -Milliseconds 50}
+        if(!(FindControl 'IX')){throw 'Exact title IX was not the selected song'}
+        $null=[VoltexWindowTest]::SetText($editHandle,12,[intptr]::Zero,'HE4VEN')
+        $levels=[intptr](FindControl '全部等级').Current.NativeWindowHandle
+        $null=[VoltexWindowTest]::SendMessage($levels,0x100,[intptr]35,[intptr]1)
+        $null=[VoltexWindowTest]::SendMessage($levels,0x101,[intptr]35,[intptr]1)
+        if(!(FindControl 'Lv. 20') -or (Description (FindControl '演示谱面')) -notmatch 'MXM\s+20'){throw 'Lv. 20 did not select MXM'}
+        Press 'NOV  7'
+        if((Description (FindControl '游戏内练习')) -notmatch 'NOV\s+7' -or (Description (FindControl '演示谱面')) -notmatch 'NOV\s+7'){throw 'Lower difficulty did not reach preview and practice'}
+        $null=[VoltexWindowTest]::SendMessage($levels,0x100,[intptr]36,[intptr]1)
+        $null=[VoltexWindowTest]::SendMessage($levels,0x101,[intptr]36,[intptr]1)
+        $null=[VoltexWindowTest]::SetText($editHandle,12,[intptr]::Zero,'Powerless 0001')
+        Start-Sleep -Milliseconds 180
+        $names=$form.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)|ForEach-Object {$_.Current.Name}
+        if(!($names -match '^1 / \d+ 首$')){throw 'Multiword music search failed'}
+        $cat=FindControl '全部难度'
+        $null=[VoltexWindowTest]::SendMessage([intptr]$cat.Current.NativeWindowHandle,0x100,[intptr]40,[intptr]1)
+        $null=[VoltexWindowTest]::SendMessage([intptr]$cat.Current.NativeWindowHandle,0x101,[intptr]40,[intptr]1)
+        Start-Sleep -Milliseconds 120
+        if(!(FindControl 'NOV  5') -or !(FindControl 'EXH  13')){throw 'Difficulty filter failed'}
+        $grade=FindControl '全部等级'
+        $gradeHandle=[intptr]$grade.Current.NativeWindowHandle
+        for($i=1;$i -le 5;$i++){
+            $null=[VoltexWindowTest]::SendMessage($gradeHandle,0x100,[intptr]40,[intptr]1)
+            $null=[VoltexWindowTest]::SendMessage($gradeHandle,0x101,[intptr]40,[intptr]1)
+            if($i -eq 1 -and !(FindControl '没有匹配的曲目，试试其他关键词或难度。')){throw 'Empty filtered result failed'}
+        }
+        if(!(FindControl 'NOV  5')){throw 'Matched level and difficulty expected'}
+        $plate=FindControl 'EXH  13'
+        if(!$plate){throw 'Level filter hid alternative chart'}
+        Press 'EXH  13'
+        Press '演示谱面';Start-Sleep -Milliseconds 700
+        if(!(FindControl '暂停') -or (FindControl '本地曲库')){throw 'Song did not open in workbench'}
+        if($Maximized -and (Description (FindControl '本局概览')) -notmatch 'EXH 13'){throw 'Preview did not open the chosen alternative chart'}
+        AssertWindowButtons 'replay'
+        Press '暂停';Start-Sleep -Milliseconds 120
+        if(!(FindControl '播放')){throw 'Song pause failed'}
+        if($TestGameView){
+            $gamePreview=FindControl '游戏画面回放'
+            $inputPreview=FindControl '独立实际按键副轨'
+            if(!$gamePreview -or $inputPreview){throw "Expected game preview without an input track. Game=$([bool]$gamePreview) Input=$([bool]$inputPreview) Workbench=$([bool](FindControl '谱面与实际按键双轨'))"}
+            Press '设置'
+            if(!(FindControl '谱面演示设置') -or (FindControl '回放轨道') -or (FindControl '严判') -or (FindControl '打开悬浮窗')){throw 'Unexpected preview settings'}
+            if((Get-Content -LiteralPath (Join-Path $testProfile 'replay-speed.txt'))[0] -ne 'manual' -or (Test-Path (Join-Path $testProfile 'preview-speed.txt'))){throw 'Replay speed leaked into preview'}
+            StepView '演示轨道' 38
+            StepView '演示轨道' 38
+            if((FindControl '游戏画面回放') -or !(FindControl '谱面与实际按键双轨')){throw 'Straight preview did not select the workbench renderer'}
+            StepView '演示轨道' 40
+            StepView '演示轨道' 40
+            Press '收起设置'
+        }
+        Press '本地选曲';Start-Sleep -Milliseconds 1100
+        AssertWindowButtons 'song select after replay'
+        if($TestPreview){
+            $pick=FindControl '游戏内练习'
+            if(!$pick -or (FindControl '手台试打')){throw 'Unexpected gameplay entry in library'}
+            $null=[VoltexWindowTest]::PostMessage([intptr]$pick.Current.NativeWindowHandle,0xf5,0,0)
+            $dialog=$null
+            for($i=0;$i -lt 40 -and !$dialog;$i++){
+                Start-Sleep -Milliseconds 100
+                $dialog=FindControl '游戏内片段练习'
+            }
+            if(!$dialog){throw 'Missing native game practice range picker'}
+            $demo=$dialog.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'演示此段'))
+            $null=[VoltexWindowTest]::PostMessage([intptr]$demo.Current.NativeWindowHandle,0xf5,0,0)
+            Start-Sleep -Milliseconds 450
+            if(!(FindControl '暂停')){throw 'Segment preview did not start'}
+            Press '暂停';Press '本地选曲';Start-Sleep -Milliseconds 150
+        }
+    }
     if(FindControl '键盘试打'){throw 'Keyboard play is still available'}
     if((FindControl '控制器试打') -or (FindControl '连接 spice2x')){throw 'Workbench still exposes local gameplay'}
 
-    Press '打开悬浮窗';Start-Sleep -Milliseconds 300
     $null=$studio.CloseMainWindow(); if(!$studio.WaitForExit(4000)){throw 'Studio did not exit'}
-    Start-Sleep -Milliseconds 350
-    if([VoltexWindowTest]::FindWindow([intptr]::Zero,'SDVX 判定悬浮窗') -ne [intptr]::Zero){throw 'Orphan HUD'}
-    Write-Output "PASS: playback, wheel seek/fine seek, judgment setting, scroll speed, overlay pass-through and owner exit. Maximized=$Maximized Preview=$TestPreview Library=$TestLibrary"
+    Write-Output "PASS: mode-specific settings, replay, wheel seek, filter and alternative difficulty, preview. Maximized=$Maximized Preview=$TestPreview Library=$TestLibrary"
 }finally{
     if(!$studio.HasExited){$null=$studio.CloseMainWindow();$null=$studio.WaitForExit(4000)};$studio.Dispose()
     if($testProfile -and (Test-Path -LiteralPath $testProfile)){
@@ -264,7 +278,7 @@ try {
             Get-ChildItem -LiteralPath $takes -Filter '*.take' -File | ForEach-Object {Remove-Item -LiteralPath $_.FullName}
             if(!(Get-ChildItem -LiteralPath $takes)){[IO.Directory]::Delete($takes)}
         }
-        foreach($name in @('last-take.csv','speed.txt','judgment.txt','input-side.txt')){$f=Join-Path $testProfile $name;if(Test-Path -LiteralPath $f){Remove-Item -LiteralPath $f}}
+        foreach($name in @('last-take.csv','speed.txt','judgment.txt','input-side.txt','replay-speed.txt','preview-speed.txt','workspace-options.txt')){$f=Join-Path $testProfile $name;if(Test-Path -LiteralPath $f){Remove-Item -LiteralPath $f}}
         if(!(Get-ChildItem -LiteralPath $testProfile)){[IO.Directory]::Delete($testProfile)}
     }
 }

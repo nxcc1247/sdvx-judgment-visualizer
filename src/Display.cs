@@ -26,6 +26,7 @@ namespace VoltexScope {
         // In-process playback can sample the recorded hand state on the display
         // clock, between the less frequent chart-window/IPC snapshots.
         public Chart ReplayChart {get;set;}
+        internal PreviewChain PreviewChain {get;set;}
         public KeySpan[] Presses=new KeySpan[0];
         public KeyAction[] InputEdges=new KeyAction[0];
         public LaserMiss[] LaserMisses=new LaserMiss[0];
@@ -370,11 +371,12 @@ namespace VoltexScope {
                         using(var b=new SolidBrush(c))g.FillRectangle(b,head);
                     }
                     string grade=f.MissedHeads.Contains(n)?"MISS":n.Hit.HasValue?n.Feedback(f.Strict):"";
-                    if(grade!="NEAR" && grade!="MISS")continue;
+                    if(grade=="")continue;
                     float x=left+w/2+(head.Left-left-w/2)*camera.ScaleAt(py);
-                    Color ink=grade=="MISS"?Palette.Pink:Palette.Amber;
-                    float tx=Math.Max(mainClip.Left,Math.Min(mainClip.Right-35,x)),ty=py+2;
-                    var box=new RectangleF(tx,ty,35,16);
+                    Color ink=grade=="MISS"?Palette.Pink:grade=="S-CRITICAL"?Color.Gold:grade=="CRITICAL"?Color.PaleGoldenrod:Palette.Amber;
+                    float tagWidth=grade=="S-CRITICAL"?78:grade=="CRITICAL"?65:35;
+                    float tx=Math.Max(mainClip.Left,Math.Min(mainClip.Right-tagWidth,x)),ty=py+2;
+                    var box=new RectangleF(tx,ty,tagWidth,16);
                     if(labels.Exists(box.IntersectsWith)){box.Y=py-18;ty=box.Y;}
                     if(box.Top>=top && box.Bottom<=bottom && !labels.Exists(box.IntersectsWith)){
                         labels.Add(box);DrawTag(g,grade,small,ink,tx,ty,mainClip.Left,mainClip.Right);

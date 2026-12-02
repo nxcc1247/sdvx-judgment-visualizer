@@ -63,6 +63,7 @@ namespace VoltexScope {
             float cx=area.Width/2f-offset,top=32,judge=area.Height-42;
             float width=Math.Min((area.Width-2*offset)*.94f,(judge-top)*(frame.Perspective?1.045f:.72f));
             Draw(g,frame,font,frame.ScreenTime,cx,width,top,judge,judge,frame.Perspective);
+            if(frame.PreviewChain!=null)g.DrawString("CHAIN  "+frame.PreviewChain.At(frame.ScreenTime),font,Brushes.White,8,25);
         }
         internal static void Draw(Graphics g,Frame frame,Font font,double now,float cx,float width,float top,float judge,float bottom,bool perspective=true){
             var camera=new TrackProjection(top,judge,bottom,perspective,frame.Review);

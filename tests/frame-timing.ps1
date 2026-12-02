@@ -69,23 +69,19 @@ static class FrameProbe {
         if(!$take){throw 'No local recorded stage available'}
         Copy-Item -LiteralPath $take.FullName -Destination (Join-Path $profileDir 'Replays')
     }
-    $proc=Start-Process (Join-Path $temp 'VoltexStudio.exe') -PassThru
+    $fixture=Join-Path $PSScriptRoot 'fixtures/judgments.csv'
+    $proc=if($Replay){Start-Process (Join-Path $temp 'VoltexStudio.exe') -PassThru}
+          else{Start-Process (Join-Path $temp 'VoltexStudio.exe') -ArgumentList ('"'+$fixture+'"') -PassThru}
     $null=$proc.WaitForInputIdle(5000);Start-Sleep -Milliseconds 350
     $form=[Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
-    $actions=if($Replay){@('播放')}else{@('返回工作台','设置','打开悬浮窗','演示')}
-    foreach($name in $actions){
-        $button=$null
-        for($attempt=0;$attempt -lt 50 -and !$button;$attempt++){
-            $button=$form.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$name))
-            if(!$button -and $name -eq '设置' -and $attempt -ge 6){break}
-            if(!$button){Start-Sleep -Milliseconds 150}
-        }
-        if(!$button -and $name -eq '设置'){continue} # landscape windows show the settings column without a toggle
-        if(!$button){throw "Missing $name"}
-        $null=[TimingClick]::SendMessage([intptr]$button.Current.NativeWindowHandle,0xf5,0,0)
-        Start-Sleep -Milliseconds 150
+    $button=$null
+    for($attempt=0;$attempt -lt 50 -and !$button;$attempt++){
+        $button=$form.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'播放'))
+        if(!$button){Start-Sleep -Milliseconds 150}
     }
-    $expected=if($Replay){1}else{2}
+    if(!$button){throw 'Missing playback button'}
+    $null=[TimingClick]::SendMessage([intptr]$button.Current.NativeWindowHandle,0xf5,0,0)
+    $expected=1
     for($i=0;$i -lt 80 -and @(Get-ChildItem $temp -Filter '*.timing').Count -lt $expected;$i++){Start-Sleep -Milliseconds 150}
     $logs=@(Get-ChildItem $temp -Filter '*.timing')
     $logs | ForEach-Object {Get-Content -LiteralPath $_.FullName}

@@ -11,6 +11,7 @@ namespace VoltexScope {
     internal sealed class SongChart {
         public string Kind, Path, Jacket, Audio, Preview;
         public decimal Level;
+        public int MaxExScore;
         public override string ToString(){return Kind+"  "+(Level>0?Level.ToString("0.#",CultureInfo.InvariantCulture):"—");}
         public bool Matches(string kind,int level){return (kind==null || Kind==kind) && (level==0 || (int)Level==level);}
     }
@@ -57,6 +58,19 @@ namespace VoltexScope {
         public static bool IsRoot(string dir){return !string.IsNullOrEmpty(dir) && Directory.Exists(Path.Combine(dir,"data","music"));}
         public static void Remember(string dir){Directory.CreateDirectory(Path.GetDirectoryName(Settings));File.WriteAllText(Settings,dir);}
         public static string SearchText(string s){return (s??"").Normalize(NormalizationForm.FormKC).ToUpperInvariant();}
+        internal static Song[] FindSongs(IEnumerable<Song> songs,string query,string category,int grade){
+            var words=SearchText(query).Split((char[])null,StringSplitOptions.RemoveEmptyEntries);
+            string phrase=string.Join(" ",words);
+            var matches=songs.Where(s=>s.Charts.Any(c=>c.Matches(category,grade)) && words.All(w=>s.SearchKey.Contains(w)));
+            if(words.Length==0)return matches.ToArray();
+            return matches.OrderBy(s=>{
+                string title=SearchText(s.Title).Trim();
+                if(title==phrase)return 0;
+                if(title.StartsWith(phrase,StringComparison.Ordinal))return 1;
+                if(title.Contains(phrase))return 2;
+                return words.All(w=>title.Contains(w))?3:4;
+            }).ThenBy(s=>s.Id).ToArray();
+        }
         static string Value(XmlNode node,string path){var x=node==null?null:node.SelectSingleNode(path);return x==null?"":x.InnerText.Trim();}
         static int Number(string value){int n;return int.TryParse(value,out n)?n:0;}
         static void ReadDatabase(string file,Dictionary<int,XmlNode> metadata){
@@ -144,6 +158,7 @@ namespace VoltexScope {
                         jk+"1.png",jk+"1_b.png",jk+"1_s.png")??files.Values.FirstOrDefault(f=>Path.GetExtension(f).Equals(".png",StringComparison.OrdinalIgnoreCase));
                     song.Charts.Add(new SongChart{Kind=i==3 && ver>=0 && ver<Specials.Length?Specials[ver]:Labels[i],
                         Level=Number(Value(meta,"difficulty/"+Nodes[i]+"/difnum"))/(tenths?10m:1m),
+                        MaxExScore=Number(Value(meta,"difficulty/"+Nodes[i]+"/max_exscore")),
                         Path=vox,Jacket=jacket,Audio=Music(files,chartStem,baseStem),
                         Preview=Music(files,baseStem+"_pre_"+Codes[i],chartStem+"_pre",baseStem+"_pre")});
                 }
