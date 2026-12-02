@@ -25,6 +25,7 @@ namespace VoltexScope {
         readonly SongAudio sample=new SongAudio();
         readonly Dictionary<string,Image> thumbs=new Dictionary<string,Image>();
         readonly Queue<string> thumbOrder=new Queue<string>();
+        readonly PageLayer layer=new PageLayer();
         readonly Action<Song,SongChart,bool> choose;
         Image cover;
         List<Song> songs=new List<Song>();
@@ -48,7 +49,7 @@ namespace VoltexScope {
             search.HandleCreated+=delegate{SendMessage(search.Handle,0x1501,(IntPtr)1,"搜索曲名、艺术家或曲目编号");}; // EM_SETCUEBANNER placeholder
             Combo(kind,"难度分类");kind.Items.Add("全部难度");kind.SelectedIndex=0;
             Combo(level,"等级");level.Items.Add("全部等级");for(int i=1;i<=20;i++)level.Items.Add("Lv. "+i);level.SelectedIndex=0;
-            list.BackColor=BackColor;list.ForeColor=Color.White;
+            list.ForeColor=Color.White;
             Chrome.Dark(kind,"DarkMode_CFD");Chrome.Dark(level,"DarkMode_CFD"); // dark drop-down chrome
             foreach(var l in new[]{count,status}){l.BackColor=Color.Transparent;l.ForeColor=UiSkin.Muted;l.AutoEllipsis=true;}
             count.TextAlign=ContentAlignment.MiddleRight;status.TextAlign=ContentAlignment.MiddleLeft;
@@ -120,7 +121,7 @@ namespace VoltexScope {
             foreach(var box in new[]{kind,level}){SetFontSize(box,20*k);box.ItemHeight=Math.Max(16,(int)(30*k));}
             SetFontSize(count,18*k);SetFontSize(status,18*k);
             list.RowHeight=Math.Max(40,(int)(110*k));
-            LayoutPlates();Invalidate();
+            LayoutPlates();layer.Dirty();Invalidate();
         }
         void LayoutPlates(){
             int n=Math.Max(1,plates.Count);
@@ -128,16 +129,17 @@ namespace VoltexScope {
             float size=Math.Min(max,(room-(n-1)*20)/n);
             for(int i=0;i<plates.Count;i++)Place(plates[i],left+i*(size+20),top+(max-size)/2,size,size);
         }
-        protected override void OnPaintBackground(PaintEventArgs e){
-            var g=e.Graphics;g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
+        // The whole page (backdrop, header, jacket and song details) lives in a cached layer; the controls on top copy
+        // their part of it, so a hover or a scrolled list never repaints the page itself.
+        protected override void OnPaintBackground(PaintEventArgs e){layer.Paint(e,ClientSize,PaintPage);}
+        protected override void OnPaint(PaintEventArgs e){} // drawn into the layer
+        void PaintPage(Graphics g){
+            g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
             using(var bg=new LinearGradientBrush(ClientRectangle,Color.FromArgb(12,20,26),Color.FromArgb(4,6,10),90f))g.FillRectangle(bg,ClientRectangle);
             UiSkin.Draw(g,"ver07/game_hud:hud_top_base_hex",new RectangleF(0,0,ClientSize.Width,(HeaderHeight+164)*k+oy),.18f);
             using(var b=new LinearGradientBrush(new RectangleF(0,0,ClientSize.Width,HeaderBottom+1),Color.FromArgb(70,120,170,40),Color.FromArgb(0,0,0,0),90f))
                 g.FillRectangle(b,0,0,ClientSize.Width,HeaderBottom);
             using(var line=new SolidBrush(UiSkin.Lime))g.FillRectangle(line,0,HeaderBottom-2*k,ClientSize.Width,Math.Max(2,3*k));
-        }
-        protected override void OnPaint(PaintEventArgs e){
-            var g=e.Graphics;g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
             UiSkin.Text(g,"MUSIC SELECT",UiSkin.Latin,40*k,UiSkin.Lime,ox+60*k,oy+48*k,0,true);
             UiSkin.Text(g,"本地曲库",UiSkin.Cjk,24*k,UiSkin.Muted,ox+380*k,oy+50*k);
             var s=Current;
@@ -237,7 +239,7 @@ namespace VoltexScope {
             play.Enabled=practice.Enabled=c!=null;preview.Enabled=c!=null && (c.Audio!=null || c.Preview!=null);
             status.Text=c==null?"":c.Audio==null?"此谱面缺少完整音轨。":"";
             if(c!=null)cover=LoadImage(c.Jacket,0);
-            list.Invalidate();Invalidate();
+            list.ClearRows();layer.Dirty();Invalidate();
             if(active && preview.Enabled)delay.Start();
         }
         static Image LoadImage(string file,int size){
@@ -248,7 +250,6 @@ namespace VoltexScope {
         // One row of the song list; the hovered row lifts its fill and edge inside the same slanted outline.
         void DrawSong(Graphics g,Song s,Rectangle area,bool selected,bool hover){
             g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
-            using(var bg=new SolidBrush(list.BackColor))g.FillRectangle(bg,area);
             float u=area.Height/110f;
             var row=new RectangleF(area.X+14*u,area.Y+6*u,area.Width-28*u,area.Height-12*u);
             UiSkin.Slant(g,row,24*u,selected?Color.FromArgb(235,18,46,56):hover?Color.FromArgb(225,20,32,40):Color.FromArgb(200,UiSkin.Row),
@@ -287,7 +288,7 @@ namespace VoltexScope {
         void SelectChart(bool controller){if(Current!=null && Chart!=null){StopSample();choose(Current,Chart,controller);}}
         protected override void Dispose(bool disposing){
             if(disposing){active=false;generation++;if(scanStop!=null)scanStop.Cancel();retry.Dispose();StopSample();delay.Dispose();finish.Dispose();
-                if(cover!=null)cover.Dispose();foreach(var image in thumbs.Values)if(image!=null)image.Dispose();
+                if(cover!=null)cover.Dispose();foreach(var image in thumbs.Values)if(image!=null)image.Dispose();layer.Dispose();
                 foreach(var font in ownFonts.Values)font.Dispose();ownFonts.Clear();}
             base.Dispose(disposing);
         }

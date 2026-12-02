@@ -187,6 +187,7 @@ namespace VoltexScope {
             BackColor=Color.Transparent;
         }
         protected override void OnCheckedChanged(EventArgs e){Invalidate();base.OnCheckedChanged(e);}
+        protected override void OnPaintBackground(PaintEventArgs e){} // OnPaint copies the page behind first
         protected override void OnPaint(PaintEventArgs e){
             var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
             if(Parent!=null){var state=g.Save();g.TranslateTransform(-Left,-Top);InvokePaintBackground(Parent,new PaintEventArgs(g,Bounds));g.Restore(state);}
@@ -217,6 +218,7 @@ namespace VoltexScope {
         protected override void OnTextChanged(EventArgs e){base.OnTextChanged(e);Invalidate();}
         protected override void OnMouseEnter(EventArgs e){hover=true;Invalidate();base.OnMouseEnter(e);}
         protected override void OnMouseLeave(EventArgs e){hover=false;Invalidate();base.OnMouseLeave(e);}
+        protected override void OnPaintBackground(PaintEventArgs e){} // OnPaint copies the page behind first
         protected override void OnPaint(PaintEventArgs e){
             var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
             if(Parent!=null){var state=g.Save();g.TranslateTransform(-Left,-Top);InvokePaintBackground(Parent,new PaintEventArgs(g,Bounds));g.Restore(state);}
@@ -649,17 +651,23 @@ namespace VoltexScope {
         }
     }
 
-    // The replay page itself: background, header band and title. Children are placed by the studio's layout.
+    // The replay page itself: dark fill, header band and title, painted once into a cached layer that the controls on it
+    // copy from. Children are placed by the studio's layout, which calls Relayout after changing K, Portrait or the header sizes.
     internal sealed class ReplayPage : Panel {
         internal float K=1;internal bool Portrait;internal float HeaderDesign=92,TitleDesign=46;
+        readonly PageLayer layer=new PageLayer();
         internal int HeaderBottom {get{return (int)Math.Round(HeaderDesign*K);}}
         internal ReplayPage(){
             BackColor=ReplayArt.Page;AccessibleName="回放页";
             SetStyle(ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint|ControlStyles.ResizeRedraw|ControlStyles.UserPaint,true);
         }
-        protected override void OnPaint(PaintEventArgs e){
-            base.OnPaint(e);
-            var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;g.InterpolationMode=InterpolationMode.HighQualityBilinear;
+        internal void Relayout(){layer.Dirty();Invalidate();}
+        protected override void Dispose(bool disposing){if(disposing)layer.Dispose();base.Dispose(disposing);}
+        protected override void OnPaintBackground(PaintEventArgs e){layer.Paint(e,ClientSize,PaintPage);}
+        protected override void OnPaint(PaintEventArgs e){} // drawn into the layer
+        void PaintPage(Graphics g){
+            g.Clear(BackColor);
+            g.SmoothingMode=SmoothingMode.AntiAlias;g.InterpolationMode=InterpolationMode.HighQualityBilinear;
             int bottom=HeaderBottom;
             UiSkin.Draw(g,"ver07/game_hud:hud_top_base_hex",new RectangleF(0,0,Width,Math.Max(bottom*2.2f,Width*.14f)),.16f);
             using(var b=new LinearGradientBrush(new Rectangle(0,0,Math.Max(1,Width),bottom+1),Color.FromArgb(70,120,170,40),Color.FromArgb(0,0,0,0),90f))g.FillRectangle(b,0,0,Width,bottom);

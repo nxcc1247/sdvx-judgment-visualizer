@@ -234,7 +234,7 @@ namespace VoltexScope {
                 if(practiceDialog!=null && practiceDialog.Writing && e.CloseReason==CloseReason.UserClosing){e.Cancel=true;return;}
                 timer.Stop();if(guard!=null){guard.Dispose();guard=null;}ClosePicture();StopMusic();music.Dispose();CloseHud();
             };
-            windowButtons=new WindowButtons(this);Controls.Add(windowButtons);
+            windowButtons=new WindowButtons(this){PageBelow=()=>browser.Visible?(Control)browser:root};Controls.Add(windowButtons);
             Resize+=delegate{GuardState();PlaceWindowButtons();};VisibleChanged+=delegate{GuardState();};
             browser.VisibleChanged+=delegate{PlaceWindowButtons();};
             Activated+=delegate{if(guard!=null)guard.FocusChanged();};

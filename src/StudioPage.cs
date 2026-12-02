@@ -104,7 +104,7 @@ namespace VoltexScope {
                 LayoutTransport(M,transportTop,W-2*M,transportH,R);
             }
             root.ResumeLayout(true);
-            root.Invalidate();
+            root.Relayout();
             if(windowButtons!=null)windowButtons.BringToFront();
         }
 

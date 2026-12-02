@@ -2,14 +2,20 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace VoltexScope {
     // Song list of the select page with pixel scrolling. The wheel and touchpads move a target position and the view
-    // glides to it every frame; dragging the scroll bar follows the pointer directly. Rows are painted by the page.
+    // glides to it every frame; dragging the scroll bar follows the pointer directly. Rows are painted by
+    // the page once into cached bitmaps, so scrolling only copies them over the page background that shows through.
     internal sealed class SongList : Control {
         internal delegate void RowPainter(Graphics g,Song song,Rectangle area,bool selected,bool hover);
+        sealed class RowImage {public Bitmap Image;public int Width,Height;public bool Selected,Hover;}
         readonly List<Song> items=new List<Song>();
+        readonly Dictionary<int,RowImage> rows=new Dictionary<int,RowImage>();
         readonly RowPainter paintRow;
         readonly Timer glide=new Timer{Interval=15};
         readonly Stopwatch clock=new Stopwatch();
@@ -21,11 +27,37 @@ namespace VoltexScope {
 
         internal SongList(RowPainter paintRow){
             this.paintRow=paintRow;
-            SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.Selectable|ControlStyles.ResizeRedraw,true);
-            TabStop=true;AccessibleName=Text="曲目列表";AccessibleRole=AccessibleRole.List;
+            SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.Selectable|
+                ControlStyles.ResizeRedraw|ControlStyles.SupportsTransparentBackColor,true);
+            BackColor=Color.Transparent;TabStop=true;AccessibleName=Text="曲目列表";AccessibleRole=AccessibleRole.List;
             glide.Tick+=delegate{Step();};
         }
-        protected override void Dispose(bool disposing){if(disposing)glide.Dispose();base.Dispose(disposing);}
+        protected override void Dispose(bool disposing){
+            if(disposing){glide.Dispose();ClearRows();}
+            base.Dispose(disposing);
+        }
+        // Drops every cached row, for changes that affect all of them (the preferred difficulty, filters, sizes).
+        internal void ClearRows(){
+            foreach(var row in rows.Values)row.Image.Dispose();
+            rows.Clear();Invalidate();
+        }
+        Bitmap Row(int index,int width){
+            bool isSelected=index==selected,isHover=index==hover;
+            RowImage row;
+            if(rows.TryGetValue(index,out row)){
+                if(row.Width==width && row.Height==rowHeight && row.Selected==isSelected && row.Hover==isHover)return row.Image;
+                row.Image.Dispose();rows.Remove(index);
+            }
+            var bmp=new Bitmap(width,rowHeight,PixelFormat.Format32bppPArgb);
+            using(var g=Graphics.FromImage(bmp))paintRow(g,items[index],new Rectangle(0,0,width,rowHeight),isSelected,isHover);
+            rows[index]=new RowImage{Image=bmp,Width=width,Height=rowHeight,Selected=isSelected,Hover=isHover};
+            if(rows.Count>96){
+                // keep the rows around the view; the rest are rebuilt when they scroll back in
+                int first=(int)(offset/rowHeight),last=first+Height/Math.Max(1,rowHeight)+1;
+                foreach(var far in rows.Keys.Where(i=>i<first-24 || i>last+24).ToArray()){rows[far].Image.Dispose();rows.Remove(far);}
+            }
+            return bmp;
+        }
 
         internal int Count {get{return items.Count;}}
         internal int SelectedIndex {
@@ -40,13 +72,13 @@ namespace VoltexScope {
         }
         internal Song SelectedSong {get{return selected>=0 && selected<items.Count?items[selected]:null;}}
         internal int RowHeight {get{return rowHeight;}set{value=Math.Max(24,value);if(value==rowHeight)return;
-            float first=offset/rowHeight;rowHeight=value;offset=target=Clamp(first*rowHeight);Invalidate();}}
+            float first=offset/rowHeight;rowHeight=value;offset=target=Clamp(first*rowHeight);ClearRows();}}
 
         // Replaces the rows without raising SelectedIndexChanged; keep stays selected when it is still listed.
         internal void SetSongs(IList<Song> songs,Song keep){
             items.Clear();items.AddRange(songs);
             selected=items.Count==0?-1:Math.Max(0,items.IndexOf(keep));hover=-1;
-            offset=target=0;ScrollIntoView(selected,false);Invalidate();
+            offset=target=0;ScrollIntoView(selected,false);ClearRows();
         }
 
         float Max {get{return Math.Max(0,items.Count*rowHeight-Height);}}
@@ -138,14 +170,17 @@ namespace VoltexScope {
         protected override void OnGotFocus(EventArgs e){Invalidate();base.OnGotFocus(e);}
         protected override void OnLostFocus(EventArgs e){Invalidate();base.OnLostFocus(e);}
 
+        // The page behind shows through (transparent background); rows are copied pixel for pixel from their cache.
         protected override void OnPaint(PaintEventArgs e){
-            var g=e.Graphics;g.Clear(BackColor);
+            var g=e.Graphics;
             if(items.Count==0)return;
             int first=Math.Max(0,(int)(offset/rowHeight)),last=Math.Min(items.Count-1,(int)((offset+Height)/rowHeight));
             int width=Width-(HasBar?ScrollWidth+6:0);
+            if(width<1 || rowHeight<1)return;
+            g.InterpolationMode=InterpolationMode.NearestNeighbor;g.PixelOffsetMode=PixelOffsetMode.Half;g.CompositingQuality=CompositingQuality.HighSpeed;
             for(int i=first;i<=last;i++){
                 var area=new Rectangle(0,(int)Math.Round(i*rowHeight-offset),width,rowHeight);
-                if(area.IntersectsWith(e.ClipRectangle))paintRow(g,items[i],area,i==selected,i==hover);
+                if(area.IntersectsWith(e.ClipRectangle))g.DrawImage(Row(i,width),area,0,0,width,rowHeight,GraphicsUnit.Pixel);
             }
             if(HasBar){
                 using(var b=new SolidBrush(Color.FromArgb(40,200,220,230)))g.FillRectangle(b,Width-ScrollWidth,0,ScrollWidth,Height);

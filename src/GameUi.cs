@@ -104,6 +104,29 @@ namespace VoltexScope {
         }
     }
 
+    // A page's background and fixed artwork rendered once into a bitmap. Transparent child controls repaint by copying
+    // their part of it instead of running the page's whole painting again; the page marks it dirty when its content changes.
+    internal sealed class PageLayer : IDisposable {
+        Bitmap image;bool dirty=true;
+        internal void Dirty(){dirty=true;}
+        // Copies the clip area of the layer onto e, rendering the layer first when the size or content changed.
+        internal void Paint(PaintEventArgs e,Size size,Action<Graphics> render){
+            if(size.Width<1 || size.Height<1)return;
+            if(image==null || image.Size!=size){
+                if(image!=null)image.Dispose();
+                image=new Bitmap(size.Width,size.Height,PixelFormat.Format32bppPArgb);dirty=true;
+            }
+            if(dirty){using(var g=Graphics.FromImage(image))render(g);dirty=false;}
+            var r=Rectangle.Intersect(e.ClipRectangle,new Rectangle(Point.Empty,size));
+            if(r.IsEmpty)return;
+            var gr=e.Graphics;var mode=gr.CompositingMode;var interpolation=gr.InterpolationMode;var offset=gr.PixelOffsetMode;
+            gr.CompositingMode=CompositingMode.SourceCopy;gr.InterpolationMode=InterpolationMode.NearestNeighbor;gr.PixelOffsetMode=PixelOffsetMode.Half;
+            gr.DrawImage(image,r,r.X,r.Y,r.Width,r.Height,GraphicsUnit.Pixel);
+            gr.CompositingMode=mode;gr.InterpolationMode=interpolation;gr.PixelOffsetMode=offset;
+        }
+        public void Dispose(){if(image!=null){image.Dispose();image=null;}}
+    }
+
     internal static class Chrome {
         internal const int HitTransparent=-1,HitCaption=2,HitTop=12,HitTopLeft=13,HitTopRight=14;
         internal const int WM_NCCALCSIZE=0x83,WM_NCHITTEST=0x84;
@@ -135,10 +158,20 @@ namespace VoltexScope {
     // Minimise, maximise and close drawn in the page style, for windows whose system caption is hidden.
     internal sealed class WindowButtons : Control {
         readonly Form form;int hover=-1;
+        // The page shown under the buttons. They are a child of the form, so without it they would show the form's own fill.
+        internal Func<Control> PageBelow;
         internal WindowButtons(Form form){
             this.form=form;
             SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.SupportsTransparentBackColor,true);
             BackColor=Color.Transparent;AccessibleName=Text="窗口按钮";
+        }
+        protected override void OnPaintBackground(PaintEventArgs e){
+            var page=PageBelow==null?null:PageBelow();
+            if(page==null || !page.Visible){base.OnPaintBackground(e);return;}
+            int dx=Left-page.Left,dy=Top-page.Top;var clip=e.ClipRectangle;
+            var state=e.Graphics.Save();e.Graphics.TranslateTransform(-dx,-dy);
+            InvokePaintBackground(page,new PaintEventArgs(e.Graphics,new Rectangle(clip.X+dx,clip.Y+dy,clip.Width,clip.Height)));
+            e.Graphics.Restore(state);
         }
         int Index(Point p){return p.X<0 || p.X>=Width || p.Y<0 || p.Y>=Height?-1:Math.Min(2,p.X*3/Math.Max(1,Width));}
         protected override void OnMouseMove(MouseEventArgs e){int i=Index(e.Location);if(i!=hover){hover=i;Invalidate();}base.OnMouseMove(e);}
@@ -182,6 +215,7 @@ namespace VoltexScope {
         }
         protected override void OnMouseEnter(EventArgs e){hover=true;Invalidate();base.OnMouseEnter(e);}
         protected override void OnMouseLeave(EventArgs e){hover=false;Invalidate();base.OnMouseLeave(e);}
+        protected override void OnPaintBackground(PaintEventArgs e){} // OnPaint copies the page behind first
         protected override void OnPaint(PaintEventArgs e){
             var g=e.Graphics;g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
             if(Parent!=null){var state=g.Save();g.TranslateTransform(-Left,-Top);InvokePaintBackground(Parent,new PaintEventArgs(g,Bounds));g.Restore(state);}
@@ -223,6 +257,7 @@ namespace VoltexScope {
             SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.SupportsTransparentBackColor,true);
             BackColor=Color.Transparent;FlatStyle=FlatStyle.Flat;FlatAppearance.BorderSize=0;
         }
+        protected override void OnPaintBackground(PaintEventArgs e){} // OnPaint copies the page behind first
         protected override void OnPaint(PaintEventArgs e){
             var g=e.Graphics;g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
             if(Parent!=null){var state=g.Save();g.TranslateTransform(-Left,-Top);InvokePaintBackground(Parent,new PaintEventArgs(g,Bounds));g.Restore(state);}
