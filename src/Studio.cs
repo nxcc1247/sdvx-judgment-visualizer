@@ -79,7 +79,7 @@ namespace VoltexScope {
             return true;
         }
         [StructLayout(LayoutKind.Sequential)] struct NativeRect {public int Left,Top,Right,Bottom;}
-        [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+        [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr hwnd);
         WindowButtons windowButtons;
         readonly List<CaptionPassThrough> captionAreas=new List<CaptionPassThrough>();
         float Scale96 {get{return DeviceDpi/96f;}}
@@ -91,7 +91,9 @@ namespace VoltexScope {
                 var before=(NativeRect)Marshal.PtrToStructure(m.LParam,typeof(NativeRect));
                 base.WndProc(ref m);
                 var after=(NativeRect)Marshal.PtrToStructure(m.LParam,typeof(NativeRect));
-                after.Top=before.Top+(WindowState==FormWindowState.Maximized?GetSystemMetrics(33)+GetSystemMetrics(92):0); // SM_CYSIZEFRAME + SM_CXPADDEDBORDER
+                // A maximized window hangs its frame off every screen edge; the top keeps the same inset as the sides, which
+                // DefWindowProc has just computed for this window's DPI. WindowState still reads Normal at this point of a maximize.
+                after.Top=before.Top+(IsZoomed(Handle)?after.Left-before.Left:0);
                 Marshal.StructureToPtr(after,m.LParam,false);m.Result=IntPtr.Zero;
                 return true;
             }
@@ -99,7 +101,7 @@ namespace VoltexScope {
                 base.WndProc(ref m);
                 if(m.Result.ToInt32()!=1)return true; // only client hits are reinterpreted
                 var p=PointToClient(Chrome.Screen(m));int edge=(int)(6*Scale96);
-                if(WindowState!=FormWindowState.Maximized && p.Y<edge)
+                if(!IsZoomed(Handle) && p.Y<edge)
                     m.Result=(IntPtr)(p.X<edge?Chrome.HitTopLeft:p.X>=ClientSize.Width-edge?Chrome.HitTopRight:Chrome.HitTop);
                 else if(p.Y<CaptionHeight)m.Result=(IntPtr)Chrome.HitCaption;
                 return true;

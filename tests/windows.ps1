@@ -47,6 +47,16 @@ public static class VoltexWindowTest {
         Rect r;if(!IsWindowVisible(h) || !GetWindowRect(h,out r))return false;
         return WindowFromPoint(new Point{X=(r.Left+r.Right)/2,Y=(r.Top+r.Bottom)/2})==h;
     }
+    [StructLayout(LayoutKind.Sequential)] struct MonitorInfo { public int Size; public Rect Monitor, Work; public int Flags; }
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h,int flags);
+    [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr monitor,ref MonitorInfo info);
+    // True when the window h lies wholly on its monitor (a maximized window's frame hangs off the edges; its content must not).
+    public static bool OnMonitor(IntPtr h){
+        Rect r;if(!GetWindowRect(h,out r))return false;
+        var info=new MonitorInfo{Size=Marshal.SizeOf(typeof(MonitorInfo))};
+        if(!GetMonitorInfo(MonitorFromWindow(h,2),ref info))return false;
+        return r.Left>=info.Monitor.Left && r.Top>=info.Monitor.Top && r.Right<=info.Monitor.Right && r.Bottom<=info.Monitor.Bottom;
+    }
 }
 '@
 $null=[VoltexWindowTest]::SetThreadDpiAwarenessContext([intptr](-2))
@@ -87,6 +97,7 @@ function Snapshot([intptr]$handle,[string]$path) {
 function AssertWindowButtons([string]$page) {
     $buttons=FindControl '窗口按钮'
     if(!$buttons -or ![VoltexWindowTest]::Uncovered([intptr]$buttons.Current.NativeWindowHandle)){throw "Window buttons hidden on $page"}
+    if(![VoltexWindowTest]::OnMonitor([intptr]$buttons.Current.NativeWindowHandle)){throw "Window buttons off screen on $page"}
 }
 try {
     if($TestLibrary){
