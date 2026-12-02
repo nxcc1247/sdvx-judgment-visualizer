@@ -205,6 +205,37 @@ namespace VoltexScope {
             return n.Offset.Value<0?Blue:Amber;
         }
     }
+    // Repaints a moving view once per display refresh from a background clock. It waits for the compositor
+    // (DwmFlush) and invalidates only after the previous frame was painted, so input and timer messages still
+    // reach the window between frames.
+    internal sealed class FramePacer : IDisposable {
+        readonly AutoResetEvent wake=new AutoResetEvent(false);
+        int pending;
+        IntPtr paintWindow;
+        volatile bool animating,ending;
+        [DllImport("user32.dll")] static extern bool InvalidateRect(IntPtr hwnd,IntPtr rect,bool erase);
+        [DllImport("dwmapi.dll")] static extern int DwmFlush();
+        internal FramePacer(Control view){
+            view.HandleCreated+=delegate{lock(wake)paintWindow=view.Handle;};
+            view.HandleDestroyed+=delegate{lock(wake){paintWindow=IntPtr.Zero;Interlocked.Exchange(ref pending,0);}};
+            new Thread(Run){Name="Voltex display clock",IsBackground=true}.Start();
+        }
+        internal bool Animating {get{return animating;}}
+        internal void Update(bool on){if(on==animating || ending)return;animating=on;wake.Set();}
+        internal void Painted(){Interlocked.Exchange(ref pending,0);}
+        void Run(){
+            try{while(!ending){
+                if(!animating){wake.WaitOne();continue;}
+                long stamp=Stopwatch.GetTimestamp();
+                if(DwmFlush()!=0 || Stopwatch.GetTimestamp()-stamp<Stopwatch.Frequency/500)wake.WaitOne(5);
+                if(!animating || ending || Interlocked.Exchange(ref pending,1)!=0)continue;
+                lock(wake){
+                    if(paintWindow==IntPtr.Zero || !InvalidateRect(paintWindow,IntPtr.Zero,false))Interlocked.Exchange(ref pending,0);
+                }
+            }}finally{lock(wake)wake.Dispose();}
+        }
+        public void Dispose(){if(ending)return;animating=false;lock(wake){ending=true;wake.Set();}}
+    }
     internal class Highway : Control {
         // Normal desktop review is the reference layout. Fit the complete canvas
         // once, so the camera, deck, side track and hit testing scale together.
@@ -243,40 +274,19 @@ namespace VoltexScope {
             }
             if(text!=hoverText){hoverText=text;noteTip.SetToolTip(this,text);}
         }
-        readonly AutoResetEvent wake=new AutoResetEvent(false);
-        int pending;
-        IntPtr paintWindow;
-        [DllImport("user32.dll")] static extern bool InvalidateRect(IntPtr hwnd,IntPtr rect,bool erase);
-        protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);lock(wake)paintWindow=Handle;Schedule();}
-        protected override void OnHandleDestroyed(EventArgs e){
-            lock(wake){paintWindow=IntPtr.Zero;Interlocked.Exchange(ref pending,0);}base.OnHandleDestroyed(e);
-        }
-        volatile bool animating,ending;
-        [DllImport("dwmapi.dll")] static extern int DwmFlush();
-        public Frame Current {get{return current;}set{current=value;Schedule();if(!animating)Invalidate();}}
-        void Schedule(){
-            bool on=IsHandleCreated && Visible && current!=null && current.Moving;
-            if(on==animating || ending)return;animating=on;wake.Set();
-        }
-        void RenderLoop(){
-            try{while(!ending){
-                if(!animating){wake.WaitOne();continue;}
-                long stamp=Stopwatch.GetTimestamp();
-                if(DwmFlush()!=0 || Stopwatch.GetTimestamp()-stamp<Stopwatch.Frequency/500)wake.WaitOne(5);
-                if(!animating || ending || Interlocked.Exchange(ref pending,1)!=0)continue;
-                lock(wake){
-                    if(paintWindow==IntPtr.Zero || !InvalidateRect(paintWindow,IntPtr.Zero,false))Interlocked.Exchange(ref pending,0);
-                }
-            }}finally{lock(wake)wake.Dispose();}
-        }
+        readonly FramePacer pacer;
+        bool released;
+        protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);Schedule();}
+        public Frame Current {get{return current;}set{current=value;Schedule();if(!pacer.Animating)Invalidate();}}
+        void Schedule(){pacer.Update(IsHandleCreated && Visible && current!=null && current.Moving);}
         readonly Font small=new Font("Microsoft YaHei UI",9), mono=new Font("Consolas",10,FontStyle.Bold);
         readonly Dictionary<string,Bitmap> tags=new Dictionary<string,Bitmap>();
-        protected override void Dispose(bool disposing){if(disposing && !ending){current=null;animating=false;lock(wake){ending=true;wake.Set();}small.Dispose();mono.Dispose();noteTip.Dispose();foreach(var tag in tags.Values)tag.Dispose();}base.Dispose(disposing);}
+        protected override void Dispose(bool disposing){if(disposing && !released){released=true;current=null;pacer.Dispose();small.Dispose();mono.Dispose();noteTip.Dispose();foreach(var tag in tags.Values)tag.Dispose();}base.Dispose(disposing);}
         protected override void OnPaintBackground(PaintEventArgs e){} // DrawFrame covers the entire double buffer.
         public Highway(){DoubleBuffered=true;ResizeRedraw=true;BackColor=Palette.Bg;TabStop=false;
-            new Thread(RenderLoop){Name="Voltex display clock",IsBackground=true}.Start();VisibleChanged+=delegate{Schedule();};}
+            pacer=new FramePacer(this);VisibleChanged+=delegate{Schedule();};}
         protected override void OnPaint(PaintEventArgs e){
-            try{DrawFrame(e.Graphics);}finally{Interlocked.Exchange(ref pending,0);}
+            try{DrawFrame(e.Graphics);}finally{pacer.Painted();}
         }
         void DrawFrame(Graphics g){
             noteAreas.Clear();inputAreas.Clear();var f=Current; g.Clear(Palette.Bg); if(f==null || Height<100 || Width<140)return;
