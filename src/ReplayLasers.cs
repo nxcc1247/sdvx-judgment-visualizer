@@ -4,10 +4,15 @@ using System.Linq;
 
 namespace VoltexScope {
     internal static class GameLaser {
-        internal const float Width=.69f,SlamDepth=.012f;
+        // Slams as measured in direct captures (lane speed 7.00, BPM 222): the band starts at the slam's time and runs
+        // SlamDepth along the lane with the laser's own cross profile across it; its bright edges were seen 0.025-0.036
+        // and 0.083-0.089 past the slam. A laser that ends on a slam keeps a tail at the slam's end position until
+        // SlamTail. Both are lengths of the lane (0 at the judgement line, 1 at the far end).
+        internal const float Width=.69f,SlamDepth=.105f,SlamTail=.19f;
         internal static float LaneX(float x,bool wide){return (x-.5f)*(4+Width)*(wide?2:1);}
-        internal static string Texture(int lane,bool slam){
-            return "ver06/game_notes:notes_AD_"+(lane==6?"00":"01")+(slam?"_w_lp":"_h_lp");
+        // While a laser is being followed the game lights all of it: brighter fill and yellow edges.
+        internal static string Texture(int lane,bool slam,bool lit=false){
+            return "ver06/game_notes:notes_AD_"+(lane==6?"00":"01")+(slam?"_w_":"_h_")+(lit?"on":"lp");
         }
     }
 

@@ -80,11 +80,35 @@ namespace VoltexScope {
         void FloorQuad(GlTexture t,float u0,float u1,float v0,float v1){
             Bind(t);GL.glBegin(GL.QUADS);V(Floor(u0,v0),0,1);V(Floor(u1,v0),1,1);V(Floor(u1,v1),1,0);V(Floor(u0,v1),0,0);GL.glEnd();
         }
-        void Ribbon(GlTexture t,float x0,float x1,float v0,float v1,float half){
-            Bind(t);GL.glBegin(GL.QUADS);V(Floor(x0-half,v0),0,.5f);V(Floor(x0+half,v0),1,.5f);V(Floor(x1+half,v1),1,.5f);V(Floor(x1-half,v1),0,.5f);GL.glEnd();
+        // A floor point with its texture coordinates. Polygons are clipped on the floor, where texture coordinates
+        // still vary linearly, before they are projected.
+        struct Corner {
+            public float U,V,S,T;
+            public Corner(float u,float v,float s,float t){U=u;V=v;S=s;T=t;}
         }
-        void Slam(GlTexture t,float l,float r,float v0,float v1){
-            Bind(t);GL.glBegin(GL.QUADS);V(Floor(l,v0),.5f,1);V(Floor(r,v0),.5f,1);V(Floor(r,v1),.5f,0);V(Floor(l,v1),.5f,0);GL.glEnd();
+        readonly List<Corner> clipIn=new List<Corner>(),clipOut=new List<Corner>();
+        // Keeps the part of the polygon in clipIn where side*(v-limit) >= 0.
+        void ClipDepth(float limit,float side){
+            clipOut.Clear();
+            for(int i=0;i<clipIn.Count;i++){
+                var a=clipIn[i];var b=clipIn[(i+1)%clipIn.Count];
+                float da=side*(a.V-limit),db=side*(b.V-limit);
+                if(da>=0)clipOut.Add(a);
+                if((da>=0)!=(db>=0)){float k=da/(da-db);clipOut.Add(new Corner(a.U+(b.U-a.U)*k,a.V+(b.V-a.V)*k,a.S+(b.S-a.S)*k,a.T+(b.T-a.T)*k));}
+            }
+            clipIn.Clear();clipIn.AddRange(clipOut);
+        }
+        // Lasers are drawn every frame in many short segments, so the corners go straight into the clip buffer.
+        void FloorPolygon(GlTexture t,float from,float to,Corner a,Corner b,Corner c){
+            clipIn.Clear();clipIn.Add(a);clipIn.Add(b);clipIn.Add(c);DrawClipped(t,from,to);
+        }
+        void FloorPolygon(GlTexture t,float from,float to,Corner a,Corner b,Corner c,Corner d){
+            clipIn.Clear();clipIn.Add(a);clipIn.Add(b);clipIn.Add(c);clipIn.Add(d);DrawClipped(t,from,to);
+        }
+        void DrawClipped(GlTexture t,float from,float to){
+            ClipDepth(from,1);ClipDepth(to,-1);
+            if(clipIn.Count<3)return;
+            Bind(t);GL.glBegin(GL.POLYGON);foreach(var c in clipIn)V(Floor(c.U,c.V),c.S,c.T);GL.glEnd();
         }
         static void Rect(GlTexture t,float x,float y,float w,float h,float alpha=1,float bottom=1){
             if(t==null)return;
@@ -211,42 +235,89 @@ namespace VoltexScope {
                 }
             }
         }
+        // Slam bands and tails (see GameLaser) pass under the judgement line, which cuts them off.
+        const float SlamDepth=GameLaser.SlamDepth,SlamTail=GameLaser.SlamTail;
         void DrawLasers(Frame f,double now,Func<double,float> vOf){
             Add();
             foreach(int lane in new[]{6,7}){
-                var body=Tex(GameLaser.Texture(lane,false));var slam=Tex(GameLaser.Texture(lane,true));float half=Margin/2;
-                foreach(var s in f.Lasers){
-                    if(s.Lane!=lane || s.End<now || vOf(s.Time)>1)continue;
-                    if(s.End==s.Time){
-                        float v=vOf(s.Time),x0=KnobU(s.X,s.Wide),x1=KnobU(s.EndX,s.Wide);
-                        Slam(slam,Math.Min(x0,x1)-half,Math.Max(x0,x1)+half,v,v+GameLaser.SlamDepth);
-                        continue;
-                    }
-                    double start=Math.Max(now,s.Time);
-                    float x=KnobU(PreviewHighway.PositionAt(f.Tempo,s,start,s.X),s.Wide),depth=vOf(start);
-                    // Split at timing changes so the ribbon and the cursor use the same position
-                    // at the line even across a BPM change or a visual scroll stop.
-                    IEnumerable<double> ends=new[]{s.End};
-                    if(s.X!=s.EndX && f.Tempo!=null && (f.Scroll!=null || f.FixedLane>0)){
-                        var changes=f.Tempo.ChangesBetween(start,s.End);
-                        if(f.Scroll!=null)changes=changes.Union(f.Scroll.ChangesBetween(start,s.End)).OrderBy(t=>t);
-                        ends=changes.Concat(ends);
-                    }
-                    foreach(double end in ends){
-                        float nextDepth=vOf(end),nextX=KnobU(PreviewHighway.PositionAt(f.Tempo,s,end,s.EndX),s.Wide);
-                        if(nextDepth>depth){
-                            float far=Math.Min(1,nextDepth);
-                            Ribbon(body,x,x+(nextX-x)*(far-depth)/(nextDepth-depth),depth,far,half);
-                        }else if(nextX!=x){
-                            // During a scroll stop the entire moving portion projects onto one row.
-                            Slam(slam,Math.Min(x,nextX)-half,Math.Max(x,nextX)+half,depth,depth+GameLaser.SlamDepth);
-                        }
-                        if(nextDepth>=1)break;
-                        x=nextX;depth=nextDepth;
-                    }
+                var segments=f.Lasers.Where(s=>s.Lane==lane).OrderBy(s=>s.Time).ThenBy(s=>s.End).ToList();
+                // A laser is a run of segments, each starting where the previous one ends.
+                for(int first=0,last;first<segments.Count;first=last+1){
+                    last=first;
+                    while(last+1<segments.Count && segments[last+1].Time<=segments[last].End)last++;
+                    DrawLaser(f,now,vOf,segments,first,last);
                 }
             }
             Alpha();
+        }
+        // The laser being followed is lit as a whole, including the tail after a final slam.
+        void DrawLaser(Frame f,double now,Func<double,float> vOf,List<Note> segments,int first,int last){
+            var end=segments[last];bool endsOnSlam=end.Time==end.End;
+            bool lit=segments[first].Time<=now && (now<=end.End || endsOnSlam && vOf(end.Time)+SlamTail>0);
+            var body=Tex(GameLaser.Texture(end.Lane,false,lit));var band=Tex(GameLaser.Texture(end.Lane,true,lit));
+            float half=Margin/2,covered=float.MinValue;
+            for(int i=first;i<=last;i++){
+                var s=segments[i];float v=vOf(s.Time);
+                if(v>1)break;
+                if(s.End==s.Time){
+                    float x1=KnobU(s.EndX,s.Wide);
+                    SlamBand(band,body,KnobU(s.X,s.Wide),x1,v,v+SlamDepth);
+                    // the band covers the start of whatever follows the slam
+                    covered=v+SlamDepth;
+                    if(i==last)Ribbon(body,x1,covered,x1,v+SlamTail,Math.Max(0,covered));
+                    continue;
+                }
+                if(s.End<now)continue;
+                double start=Math.Max(now,s.Time);
+                float x=KnobU(PreviewHighway.PositionAt(f.Tempo,s,start,s.X),s.Wide),depth=vOf(start),from=Math.Max(0,covered);
+                // Split at timing changes so the ribbon and the cursor use the same position
+                // at the line even across a BPM change or a visual scroll stop.
+                IEnumerable<double> ends=new[]{s.End};
+                if(s.X!=s.EndX && f.Tempo!=null && (f.Scroll!=null || f.FixedLane>0)){
+                    var changes=f.Tempo.ChangesBetween(start,s.End);
+                    if(f.Scroll!=null)changes=changes.Union(f.Scroll.ChangesBetween(start,s.End)).OrderBy(t=>t);
+                    ends=changes.Concat(ends);
+                }
+                foreach(double t in ends){
+                    float nextDepth=vOf(t),nextX=KnobU(PreviewHighway.PositionAt(f.Tempo,s,t,s.EndX),s.Wide);
+                    if(nextDepth>depth)Ribbon(body,x,depth,nextX,nextDepth,from);
+                    else if(nextX!=x){
+                        // During a scroll stop the entire moving portion projects onto one row.
+                        float l=Math.Min(x,nextX)-half,r=Math.Max(x,nextX)+half,d=depth+.012f;
+                        FloorPolygon(band,from,1,Across(l,depth,depth,d),Across(r,depth,depth,d),Across(r,d,depth,d),Across(l,d,depth,d));
+                    }
+                    if(nextDepth>=1)break;
+                    x=nextX;depth=nextDepth;
+                }
+            }
+        }
+        // A laser running along the lane from x0 at depth v0 to x1 at v1; nothing nearer than depth from is drawn.
+        void Ribbon(GlTexture body,float x0,float v0,float x1,float v1,float from){
+            FloorPolygon(body,from,1,Along(x0-Margin/2,v0,x0),Along(x0+Margin/2,v0,x0),Along(x1+Margin/2,v1,x1),Along(x1-Margin/2,v1,x1));
+        }
+        // Texture coordinates for the laser's cross profile: across a laser centred at centre, or across the depth of a
+        // band from b0 to b1.
+        static Corner Along(float u,float v,float centre){return new Corner(u,v,(u-centre)/Margin+.5f,.5f);}
+        static Corner Across(float u,float v,float b0,float b1){return new Corner(u,v,.5f,(v-b0)/(b1-b0));}
+        // A slam's band from x0 to x1. Each end is a square the width of the laser, cut along its diagonal as in a
+        // mitred frame: the half that continues a laser (the incoming one at x0, the outgoing one or the tail at x1)
+        // carries that laser's cross profile, the other half the band's. Both profiles are symmetric, so they meet on
+        // the diagonal and the bright edges run round the corner as one outline, as in the game. A laser that starts
+        // with a slam keeps the same corner, open towards the player.
+        void SlamBand(GlTexture band,GlTexture body,float x0,float x1,float b0,float b1){
+            float half=Margin/2,d=x1>=x0?1:-1;
+            if(Math.Abs(x1-x0)<2*half){
+                // too short for two corners: a plain band
+                float l=Math.Min(x0,x1)-half,r=Math.Max(x0,x1)+half;
+                FloorPolygon(band,0,1,Across(l,b0,b0,b1),Across(r,b0,b0,b1),Across(r,b1,b0,b1),Across(l,b1,b0,b1));
+                return;
+            }
+            float inner0=x0+d*half,outer0=x0-d*half,inner1=x1-d*half,outer1=x1+d*half;
+            FloorPolygon(band,0,1,Across(inner0,b0,b0,b1),Across(inner1,b0,b0,b1),Across(inner1,b1,b0,b1),Across(inner0,b1,b0,b1));
+            FloorPolygon(body,0,1,Along(outer0,b0,x0),Along(inner0,b0,x0),Along(outer0,b1,x0));
+            FloorPolygon(band,0,1,Across(outer0,b1,b0,b1),Across(inner0,b0,b0,b1),Across(inner0,b1,b0,b1));
+            FloorPolygon(body,0,1,Along(outer1,b0,x1),Along(outer1,b1,x1),Along(inner1,b1,x1));
+            FloorPolygon(band,0,1,Across(outer1,b0,b0,b1),Across(inner1,b0,b0,b1),Across(inner1,b1,b0,b1));
         }
         // Chart-relative judgements stay on the main track in every side-track layout.
         void DrawReview(Frame f,Func<double,float> vOf){
