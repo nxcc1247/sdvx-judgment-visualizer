@@ -76,6 +76,7 @@ namespace VoltexScope {
     internal sealed class Note {
         public int Lane;
         public double Time, End;
+        internal int ExportOrder=-1;
         public double TickBeats {get;set;} // Optional VOX judgement spacing for a chart preview.
         public float X, EndX;
         public bool Segment, Tick;
@@ -85,7 +86,7 @@ namespace VoltexScope {
         public string Feedback(bool strict){
             string grade=DisplayGrade(strict);
             if(grade=="NEAR")return "NEAR";
-            if(strict && Chip && (grade=="S-CRITICAL" || grade=="CRITICAL"))return grade;
+            if(strict && Chip && grade=="CRITICAL")return grade;
             return grade.StartsWith("ERROR")?"MISS":"";
         }
         public string DisplayGrade(bool strict){

@@ -5,15 +5,24 @@ using System.Linq;
 namespace VoltexScope {
     internal struct ChainTally { public int Score,Chain,MaxChain; }
 
+    internal struct LaserOutcome {
+        public int Lane;
+        public double Time,Target;
+        public float X;
+        public bool Hit;
+    }
+
     // This index belongs to a completed take. A seek and uninterrupted playback
     // return the same tally, independently of frame rate and judgement display options.
     internal sealed class ReplayChain {
-        struct Result { public double Time; public int Points; }
+        struct Result { public double Time; public int Points,Order; }
+        readonly LaserOutcome[] lasers;
         readonly double[] times;
         readonly ChainTally[] totals;
 
         internal ReplayChain(Chart chart){
             var results=new List<Result>();
+            var outcomes=new List<LaserOutcome>();
             double keysEnd=chart.EndOfTake>0?chart.EndOfTake:chart.Keys.Count>0?chart.Keys[chart.Keys.Count-1].Time:0;
             var laser=chart.LaserJudge;
             var ticks=chart.PreviewChain.Ticks;
@@ -25,6 +34,19 @@ namespace VoltexScope {
                 int i=Array.BinarySearch(laneTicks,note.Time);
                 if(i<0)i=~i;
                 if(i<laneTicks.Length && laneTicks[i]<=note.End)measured.Add(note);
+            }
+            // RecordKeys binds each button-down to at most one note head. Use that binding for
+            // the first hold tick when the player enters the hold just after the grid line.
+            var lateHeads=new Dictionary<double,double>[6];
+            for(int lane=0;lane<6;lane++)lateHeads[lane]=new Dictionary<double,double>();
+            foreach(var a in chart.Actions)
+                if(a.Down && a.TargetTime.HasValue && a.Time>a.TargetTime.Value)
+                    lateHeads[a.Lane][a.TargetTime.Value]=a.Time;
+            var nextHoldTick=new Dictionary<Note,double>();
+            foreach(var tick in ticks){
+                var n=tick.Note;
+                if(n.Lane<6 && !n.Chip && !n.Tick && tick.Time>n.Time+1e-7 && !nextHoldTick.ContainsKey(n))
+                    nextHoldTick.Add(n,tick.Time);
             }
             int possible=0;
             foreach(var tick in ticks){
@@ -51,14 +73,24 @@ namespace VoltexScope {
                     else{
                         if(chart.Keys.Count==0 || at<chart.Keys[0].Time || at>keysEnd)continue;
                         hit=(chart.MaskAt(at)&(1<<n.Lane))!=0;
+                        double press,nextTick;
+                        if(hit==false && Math.Abs(at-n.Time)<1e-7 && lateHeads[n.Lane].TryGetValue(n.Time,out press) &&
+                            press<n.End && press<=keysEnd && press<=n.Time+Chart.MatchWindow &&
+                            (!nextHoldTick.TryGetValue(n,out nextTick) || press<nextTick)){
+                            at=press;hit=true;
+                        }
                     }
                     if(!hit.HasValue)continue;
                     points=hit.Value?2:0;
                 }
-                results.Add(new Result{Time=at,Points=points});
+                results.Add(new Result{Time=at,Points=points,Order=n.ExportOrder});
+                if(n.Lane>=6)outcomes.Add(new LaserOutcome{Lane=n.Lane,Time=at,Target=tick.Time,Hit=points>0,
+                    X=n.Segment?PreviewHighway.PositionAt(chart.Tempo,n,tick.Time,n.EndX):n.Lane==6?.08f:.92f});
             }
-            // A miss breaks the previous chain before simultaneous successful ticks start a new one.
-            var ordered=results.OrderBy(r=>r.Time).ThenBy(r=>r.Points).ToArray();
+            lasers=outcomes.OrderBy(o=>o.Time).ToArray();
+            // The CSV rounds judge times. Preserve the exported tick order for ties instead
+            // of moving every ERROR before the other judgements on that frame.
+            var ordered=results.OrderBy(r=>r.Time).ThenBy(r=>r.Order<0?r.Points:r.Order).ToArray();
             times=new double[ordered.Length];totals=new ChainTally[ordered.Length+1];
             long earned=0;
             for(int i=0;i<ordered.Length;i++){
@@ -69,6 +101,11 @@ namespace VoltexScope {
                 tally.Score=(int)(earned*10000000L/(2L*possible));
                 totals[i+1]=tally;
             }
+        }
+        internal IEnumerable<LaserOutcome> LasersBetween(double from,double to){
+            int lo=0,hi=lasers.Length;
+            while(lo<hi){int mid=lo+(hi-lo)/2;if(lasers[mid].Time<from)lo=mid+1;else hi=mid;}
+            for(int i=lo;i<lasers.Length && lasers[i].Time<=to;i++)yield return lasers[i];
         }
         internal ChainTally At(double time){
             int lo=0,hi=times.Length;

@@ -30,15 +30,18 @@ namespace VoltexScope {
         public KeySpan[] Presses=new KeySpan[0];
         public KeyAction[] InputEdges=new KeyAction[0];
         public LaserMiss[] LaserMisses=new LaserMiss[0];
+        public LaserOutcome[] LaserOutcomes=new LaserOutcome[0];
         public readonly HashSet<Note> MissedHeads=new HashSet<Note>();
         public double CaptureStart,CaptureEnd;
         public bool HasKeys,Recording;
         public InputSide Side;
         public void ReadInputTrack(Chart chart,bool recording){
             Recording=recording;HasKeys=chart.Keys.Count>0;
-            if(recording || Review)
-                LaserMisses=chart.LaserMisses(Time-Math.Max(1.5,Behind)-.15,Time+Ahead+.15,
-                    recording?Time:chart.KnobRecordingEnd).ToArray();
+            double begin=Time-Math.Max(1.5,Behind)-.15,end=Time+Ahead+.15;
+            if(Review && !recording){
+                LaserOutcomes=chart.ReplayChain.LasersBetween(begin,end).ToArray();
+                LaserMisses=LaserOutcomes.Where(o=>!o.Hit).Select(o=>new LaserMiss{Lane=o.Lane,Time=o.Target,X=o.X}).ToArray();
+            }else if(recording)LaserMisses=chart.LaserMisses(begin,end,Time).ToArray();
             if(!HasKeys)return;
             CaptureStart=chart.Keys[0].Time;
             CaptureEnd=recording?Time:chart.EndOfTake>0?chart.EndOfTake:chart.Keys[chart.Keys.Count-1].Time;
@@ -90,7 +93,14 @@ namespace VoltexScope {
                 foreach(var m in LaserMisses){b.Write((byte)m.Lane);b.Write(m.Time);b.Write(m.X);}
                 foreach(var a in InputEdges)b.Write(a.TimingOffset??double.NaN);
                 b.Write(Perspective);b.Write(ClockRate);
-                if(Scroll!=null){b.Write(Scroll.Points.Length);foreach(var p in Scroll.Points){b.Write(p.Time);b.Write(p.Bpm);}}
+                // Legacy readers expect a positive scroll map before any optional trailing data.
+                if(Scroll==null && LaserOutcomes.Length==0)return ms.ToArray();
+                var rates=Scroll!=null?Scroll.Points:Tempo!=null?Tempo.Points:new[]{new TempoPoint{Bpm=120}};
+                b.Write(rates.Length);
+                foreach(var p in rates){b.Write(p.Time);b.Write(p.Bpm);}
+                b.Write(Scroll!=null);
+                b.Write(LaserOutcomes.Length);
+                foreach(var o in LaserOutcomes){b.Write((byte)o.Lane);b.Write(o.Time);b.Write(o.Hit);}
                 return ms.ToArray();
             }
         }
@@ -150,6 +160,16 @@ namespace VoltexScope {
                             int size=b.ReadInt32();if(size<=0 || size>30000 || size>(b.BaseStream.Length-b.BaseStream.Position)/16)throw new InvalidDataException();
                             var rates=new TempoPoint[size];for(int i=0;i<size;i++)rates[i]=new TempoPoint{Time=b.ReadDouble(),Bpm=b.ReadDouble()};
                             f.Scroll=new TempoMap(true,rates);
+                            if(b.BaseStream.Position<b.BaseStream.Length){
+                                if(!b.ReadBoolean())f.Scroll=null;
+                                int countLasers=b.ReadInt32();
+                                if(countLasers<0 || countLasers>(b.BaseStream.Length-b.BaseStream.Position)/10)throw new InvalidDataException();
+                                f.LaserOutcomes=new LaserOutcome[countLasers];
+                                for(int i=0;i<countLasers;i++){
+                                    int lane=b.ReadByte();if(lane!=6 && lane!=7)throw new InvalidDataException();
+                                    f.LaserOutcomes[i]=new LaserOutcome{Lane=lane,Time=b.ReadDouble(),Hit=b.ReadBoolean()};
+                                }
+                            }
                         }
                     }
                 }
@@ -359,13 +379,13 @@ namespace VoltexScope {
                     string grade=f.MissedHeads.Contains(n)?"MISS":n.Hit.HasValue?n.Feedback(f.Strict):"";
                     if(grade=="")continue;
                     float x=left+w/2+(head.Left-left-w/2)*camera.ScaleAt(py);
-                    Color ink=grade=="MISS"?Palette.Pink:grade=="S-CRITICAL"?Color.Gold:grade=="CRITICAL"?Color.PaleGoldenrod:Palette.Amber;
-                    float tagWidth=grade=="S-CRITICAL"?78:grade=="CRITICAL"?65:35;
+                    Color ink=grade=="MISS"?Palette.Pink:grade=="CRITICAL"?Color.PaleGoldenrod:Palette.Amber;
+                    float tagWidth=grade=="CRITICAL"?65:grade=="MISS"?46:35;
                     float tx=Math.Max(mainClip.Left,Math.Min(mainClip.Right-tagWidth,x)),ty=py+2;
                     var box=new RectangleF(tx,ty,tagWidth,16);
                     if(labels.Exists(box.IntersectsWith)){box.Y=py-18;ty=box.Y;}
                     if(box.Top>=top && box.Bottom<=bottom && !labels.Exists(box.IntersectsWith)){
-                        labels.Add(box);DrawTag(g,grade,small,ink,tx,ty,mainClip.Left,mainClip.Right);
+                        labels.Add(box);DrawTag(g,grade=="MISS"?"ERROR":grade,small,ink,tx,ty,mainClip.Left,mainClip.Right);
                     }
                     using(var mark=new SolidBrush(ink))g.FillRectangle(mark,x,py-2,4,4);
                     noteAreas.Add(new KeyValuePair<RectangleF,Note>(new RectangleF(x,py-4,Math.Max(34,head.Width),22),n));
@@ -373,8 +393,11 @@ namespace VoltexScope {
                 g.DrawLine(mint,left,judge,right,judge);
                 DrawLaserMisses(g,track,mainClip,f,y,camera);
                 g.Restore(old);
-                if(f.Review && f.ReplayChart!=null)
-                    DrawTag(g,"CHAIN "+f.ReplayChart.ReplayChain.At(now).Chain,mono,Palette.Text,left+3,top+4,left,right);
+                if(f.Review && f.ReplayChart!=null){
+                    var chart=f.ReplayChart;
+                    string count=chart.Estimated && chart.AutoTiming=="scene"?"—":chart.ReplayChain.At(now).Chain.ToString();
+                    DrawTag(g,(chart.Estimated?"估算 CHAIN ":"CHAIN ")+count,mono,Palette.Text,left+3,top+4,left,right);
+                }
                 if(showInput){
                     track.X=inputLeft;track.Width=sideWidth;
                     old=g.Save();g.SetClip(track,CombineMode.Intersect);
@@ -382,8 +405,6 @@ namespace VoltexScope {
                     DrawGrid(g,track,f,now,sideRow);
                     DrawInputTrack(g,track,f,now,sideRow);
                     g.DrawLine(mint,track.Left,judge,track.Right,judge);
-                    if(knobs.Left.Direction!=0)Arrow(g,track.Left+13,judge-12,knobs.Left.Direction,11);
-                    if(knobs.Right.Direction!=0)Arrow(g,track.Right-13,judge-12,knobs.Right.Direction,11);
                     g.Restore(old);
                 }
                 float pitch=keySize*1.26f,deckLeft=(canvasWidth-4*pitch)/2-mainOffset;
@@ -445,6 +466,40 @@ namespace VoltexScope {
             return new RectangleF(cx-width/2,y-height/2,width,height);
         }
         void DrawInputTrack(Graphics g,RectangleF track,Frame f,double now,Func<double,float> y){
+            DrawButtonInputs(g,track,f,now,y);
+            if(!f.Review || f.LaserOutcomes.Length==0)return;
+            // Put each dial on its own outside edge and keep the four button columns legible.
+            for(int lane=6;lane<=7;lane++){
+                bool left=lane==6;
+                float x=left?track.Left+5:track.Right-6;
+                Color hit=left?Palette.Blue:Palette.Pink,miss=Color.FromArgb(255,92,84);
+                double lastHit=double.NegativeInfinity,lastMiss=double.NegativeInfinity;
+                float lastMissLabel=float.PositiveInfinity;
+                using(var dot=new SolidBrush(hit))using(var cross=new Pen(miss,2)){
+                    foreach(var o in f.LaserOutcomes){
+                        if(o.Lane!=lane)continue;
+                        if(o.Time<=now){if(o.Hit)lastHit=o.Time;else lastMiss=o.Time;}
+                        float py=y(o.Time);
+                        if(py<track.Top || py>track.Bottom)continue;
+                        if(o.Hit)g.FillEllipse(dot,x-2,py-2,5,5);
+                        else{
+                            g.DrawLine(cross,x-3,py-3,x+3,py+3);g.DrawLine(cross,x-3,py+3,x+3,py-3);
+                            if(Math.Abs(py-lastMissLabel)>=18){
+                                DrawTag(g,"MISS",small,miss,left?x+5:x-40,py-8,track.Left,track.Right);lastMissLabel=py;
+                            }
+                        }
+                    }
+                }
+                // A short MISS remains readable after the next successful tick.
+                bool missed=now-lastMiss<=.45;
+                if(!missed && now-lastHit>.28)continue;
+                string label=(left?"L ":"R ")+(missed?"MISS":"命中");
+                float cy=Math.Min(track.Bottom-17,y(now)+5);
+                float lx=left?track.Left+1:track.Right-g.MeasureString(label,small).Width-2;
+                DrawTag(g,label,small,missed?miss:hit,lx,cy,track.Left,track.Right);
+            }
+        }
+        void DrawButtonInputs(Graphics g,RectangleF track,Frame f,double now,Func<double,float> y){
             if(!f.HasKeys){
                 string hint=f.Recording?"等候手台输入":f.Review?"此记录没有原始按键":"试打时显示实际按键";
                 DrawTag(g,hint,small,Palette.Muted,track.Left+4,track.Top+7,track.Left,track.Right);

@@ -67,7 +67,7 @@ namespace VoltexScope {
             }
             if(d.Error>0)d.Judged=true;
             if(timed>0)d.MeanOffset=sum/timed;
-            foreach(var m in chart.LaserMisses(double.MinValue,double.MaxValue,chart.KnobRecordingEnd)){
+            foreach(var m in chart.ReplayChain.LasersBetween(double.MinValue,double.MaxValue).Where(o=>!o.Hit)){
                 d.Error++;d.Judged=true;d.ErrorTimes.Add(m.Time);
                 d.Errors.Add(new ReviewRow{Time=m.Time,Lane=m.Lane,Kind="ERROR",Note="激光漏扭",KindColor=Red,NoteColor=UiSkin.Muted});
             }

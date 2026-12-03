@@ -230,18 +230,22 @@ namespace VoltexScope {
                 float u=LaneU(n.Lane),half=n.Lane<4?.5f:1f,v=vOf(n.Time);
                 if(v<-.04f || v>.95f)continue;
                 var p=Floor(u+half,v);float sc=scaleAt(v);
-                var box=new RectangleF(p.X,p.Y-22*sc,190*sc,40*sc);
+                float labelWidth=(grade=="NEAR" && n.Offset.HasValue?250:190)*sc;
+                p.X=Math.Min(p.X,W-labelWidth);
+                var box=new RectangleF(p.X,p.Y-22*sc,labelWidth,40*sc);
                 if(used.Any(box.IntersectsWith))continue;used.Add(box);
-                if(grade=="CRITICAL" || grade=="S-CRITICAL"){Text(grade,UiSkin.Latin,(float)Math.Round(23*sc),grade=="CRITICAL"?Color.PaleGoldenrod:Color.Gold,p.X+5*sc,p.Y-4*sc);continue;}
+                if(grade=="CRITICAL"){Text(grade,UiSkin.Latin,(float)Math.Round(23*sc),Color.PaleGoldenrod,p.X+5*sc,p.Y-4*sc);continue;}
                 if(grade=="MISS"){Fill(p.X+4*sc,p.Y-19*sc,136*sc,32*sc,0,0,0,.62f);Sprite(Tex(Effect+"ef_error"),p.X+70*sc,p.Y-4*sc,140*sc,29*sc);continue;}
-                double ms=n.Offset??0;var c=ms<0?early:late;
-                Fill(p.X+4*sc,p.Y-19*sc,182*sc,32*sc,0,0,0,.62f);
+                if(!n.Offset.HasValue){Text("NEAR",UiSkin.Latin,(float)Math.Round(21*sc),Color.White,p.X+7*sc,p.Y-4*sc);continue;}
+                double ms=n.Offset.Value;var c=ms<0?early:late;
+                Fill(p.X+4*sc,p.Y-19*sc,245*sc,32*sc,0,0,0,.62f);
+                Text("NEAR",UiSkin.Latin,(float)Math.Round(21*sc),c,p.X+7*sc,p.Y-4*sc);
                 var word=Tex(Hud+(ms<0?"font_early":"font_late"));
                 // EARLY/LATE glyphs occupy rows 13-27 of the 42 px texture; the number shares that centre line
                 float wordCentre=p.Y-4*sc,wordHeight=38*sc;
-                Sprite(word,p.X+52*sc,wordCentre,92*sc,wordHeight);
+                Sprite(word,p.X+115*sc,wordCentre,92*sc,wordHeight);
                 float glyphMid=wordCentre-wordHeight/2+wordHeight*20f/42;
-                Text((ms>0?"+":"")+Math.Round(ms)+"ms","Continuum Medium",(float)Math.Round(20*sc),c,p.X+100*sc,glyphMid);
+                Text((ms>0?"+":"")+Math.Round(ms)+"ms","Continuum Medium",(float)Math.Round(20*sc),c,p.X+163*sc,glyphMid);
             }
             foreach(var m in f.LaserMisses){
                 float v=vOf(m.Time);if(v<-.04f || v>.95f)continue;
@@ -278,7 +282,7 @@ namespace VoltexScope {
                 if(f.Review && grade=="")continue;
                 var p=Floor(LaneU(n.Lane),0);if(used.Any(x=>Math.Abs(x-p.X)<200))continue;used.Add(p.X);
                 int frame=Math.Min(34,(int)((now-at)*60));
-                if(grade=="CRITICAL" || grade=="S-CRITICAL"){Alpha();Text(grade,UiSkin.Latin,30,grade=="CRITICAL"?Color.PaleGoldenrod:Color.Gold,p.X,p.Y-128,1);Add();continue;}
+                if(grade=="CRITICAL"){Alpha();Text(grade,UiSkin.Latin,30,Color.PaleGoldenrod,p.X,p.Y-128,1);Add();continue;}
                 if(grade=="MISS"){Alpha();Sprite(Tex(Effect+"ef_error"),p.X,p.Y-128,170,36,1-frame/40f);Add();continue;}
                 Sprite(Tex(Effect+(grade=="NEAR"?"ef_near_":"ef_critical_")+frame.ToString("00")),p.X,p.Y-20,250,188);
                 if(grade=="NEAR" && n.Offset.HasValue){Alpha();Sprite(Tex(Hud+(n.Offset.Value<0?"font_early":"font_late")),p.X,p.Y-150,110,45);Add();}
@@ -288,7 +292,10 @@ namespace VoltexScope {
         void DrawHud(Frame f,HudInfo info,double now,ChainTally tally){
             Color white=Color.White,soft=Color.FromArgb(210,220,230);
             Sprite(Tex(Hud+"font_chain"),W/2,1098,102,22);
-            Counter(tally.Chain,64,Color.FromArgb(240,190,60),W/2,1150,true,true,Color.FromArgb(255,250,200));
+            bool rawOnly=f.Review && f.ReplayChart!=null && f.ReplayChart.AutoTiming=="scene" && f.ReplayChart.Estimated;
+            if(f.Review && f.ReplayChart!=null && f.ReplayChart.Estimated)Text(rawOnly?"未对时":"估算",UiSkin.Cjk,20,soft,W/2+59,1098);
+            if(rawOnly)Text("—",UiSkin.Latin,56,soft,W/2,1150,1);
+            else Counter(tally.Chain,64,Color.FromArgb(240,190,60),W/2,1150,true,true,Color.FromArgb(255,250,200));
             Rect(Tex(Hud+"gamehud_top"),-1,-60,1082,322);
             Rect(Tex(Hud+"gamehud_top_logo"),-1,8,1082,202);
             Rect(Tex(Hud+"waku_trackname"),178,254,746,46);
@@ -316,6 +323,10 @@ namespace VoltexScope {
                 Text(info.Level,"Atilla Wide",17,white,164,388+25f*178/202,2);
             }
             Rect(Tex(Hud+"hud_score_base"),690,388,392,142);
+            if(rawOnly){
+                Text("—",UiSkin.Latin,44,soft,1016,448,2);
+                Text("—",UiSkin.Latin,18,soft,890,515,2);return;
+            }
             Counter(tally.Score/10000,58,white,912,446);
             Counter(tally.Score%10000,40,white,1068,452);
             Counter(tally.MaxChain,18,white,890,515);

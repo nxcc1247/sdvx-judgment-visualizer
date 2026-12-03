@@ -46,14 +46,14 @@ namespace VoltexScope {
             }
             double from=time-Grace,to=time+Grace;
             if(n.End-n.Time>2*Grace){from=Math.Max(from,n.Time);to=Math.Min(to,n.End);}
-            return to>through?null:TurnInWindow(n.Lane,direction,from,to);
+            var follows=TurnInWindow(n.Lane,direction,from,Math.Min(to,through));
+            return follows==false && to>through?null:follows;
         }
         bool? TurnInWindow(int lane,int direction,double from,double to){
             int i=chart.KnobsThrough(from);
-            if(i==0)return null;
-            bool unknown=false;
+            bool unknown=i==0;
             // An unknown or disconnected axis cannot establish a miss.
-            for(int index=i-1;index<chart.KnobTrace.Count;index++){
+            for(int index=Math.Max(0,i-1);index<chart.KnobTrace.Count;index++){
                 var sample=chart.KnobTrace[index];if(sample.Time>to)break;
                 var k=lane==6?sample.State.Left:sample.State.Right;
                 if(!k.Known)unknown=true;

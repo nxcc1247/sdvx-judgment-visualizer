@@ -631,13 +631,20 @@ namespace VoltexScope {
             var frame=new Frame{Review=true,Time=.9};frame.ReadInputTrack(game,false);
             var remote=Frame.Decode(frame.Encode());
             Check(!remote.HasKeys && remote.LaserMisses.Length==1 && remote.LaserMisses[0].Lane==6 &&
-                remote.LaserMisses[0].Time==.8,"recorded game laser MISS reaches overlay without raw data");
+                remote.LaserMisses[0].Time==.8 && remote.LaserOutcomes.Length==2 && !remote.LaserOutcomes[0].Hit && remote.LaserOutcomes[1].Hit,"both laser outcomes reach the side track without button samples");
+            using(var view=new Highway{InputOnly=true,InputJudge=160,Size=new Size(130,210)})
+            using(var image=new Bitmap(130,210)){
+                frame.Time=.75;frame.FixedLane=480;frame.ReadInputTrack(game,false);view.Current=frame;view.DrawToBitmap(image,view.ClientRectangle);
+                int missY=(int)(160*frame.ScrollDepth(.8,frame.Units(.75))),hitY=(int)(160*frame.ScrollDepth(1,frame.Units(.75)));
+                var cross=image.GetPixel(5,missY);var dot=image.GetPixel(125,hitY);
+                Check(cross.R>200 && cross.G<150 && dot.R>150 && dot.B>100,"independent side track paints VOL-L miss and VOL-R hit without raw buttons");
+            }
             foreach(bool strict in new[]{false,true}){
                 foreach(string grade in new[]{"对时","NONE"})
                     Check(new Note{Grade=grade,Offset=3}.Feedback(strict)=="","quiet successful or unjudged notes");
                 Check(new Note{Grade="估算",Offset=34}.Feedback(strict)==(strict?"CRITICAL":"") &&
                     new Note{Grade="CRITICAL (LATE)"}.Feedback(strict)==(strict?"CRITICAL":"") &&
-                    new Note{Grade="估算",Offset=12}.Feedback(strict)==(strict?"S-CRITICAL":"") && new Note{Grade="估算",Offset=-52}.Feedback(strict)=="NEAR" &&
+                    new Note{Grade="估算",Offset=12}.Feedback(strict)=="" && new Note{Grade="S-CRITICAL (EARLY)"}.Feedback(strict)=="" && new Note{Grade="估算",Offset=-52}.Feedback(strict)=="NEAR" &&
                     new Note{Grade="ERROR (LATE)",Offset=160}.Feedback(strict)=="MISS","strict inner and outer CRITICAL and independent NEAR/MISS");
             }
         }
@@ -650,6 +657,23 @@ namespace VoltexScope {
                 Check(index.At(.125).Chain==2 && index.At(.25).Chain==0 && index.At(.5).Chain==2 &&
                     index.At(2).Chain==2 && index.At(.125).Chain==2,"held BT/FX ticks, release, regrab, seek and partial take");
             }
+            var late=new Chart("accepted hold",new List<Note>{new Note{Lane=2,Time=.5,End=.5,Grade="CRITICAL",Hit=.5},new Note{Lane=0,Time=1,End=2}},true){Tempo=tempo,Estimated=true,EndOfTake=2};
+            late.RecordKeys(0,0,true);late.RecordKeys(1.03,1,false);
+            Check(late.ReplayChain.At(1).Chain==1 && late.ReplayChain.At(1.03).Chain==2 && late.ReplayChain.At(1.125).Chain==3,
+                "an accepted late hold head counts on the press and does not break the previous chain");
+            var delayed=new Chart("regrab",new List<Note>{new Note{Lane=0,Time=1,End=2,TickBeats=.125}},true){Tempo=tempo,Estimated=true,EndOfTake=2};
+            delayed.RecordKeys(0,0,true);delayed.RecordKeys(1.10,1,false);
+            Check(delayed.ReplayChain.At(1.10).Chain==0 && delayed.ReplayChain.At(1.125).Chain==1,"a missed earlier subdivision is not backdated");
+            const string exported="TickIdx,NoteID,NoteTickIdx,TargetTimeSec,JudgeTimeSec,Lane,NoteType,GradeId,GradeName,OffsetMs\n"+
+                "0,1,0,1,1,BT-B,Chip,3,CRITICAL (LATE),0\n1,2,0,1,1,VOL-R,HoldOrLaser,10,ERROR (MISS),0\n2,3,0,1,1,BT-A,Chip,3,CRITICAL (LATE),0\n";
+            using(var input=new MemoryStream(Encoding.UTF8.GetBytes(exported)))using(var saved=new MemoryStream()){
+                var tied=Readers.ReadCsv(input,"export",false);Readers.WriteRecord(tied,saved);saved.Position=0;
+                var reopened=Readers.ReadCsv(saved,"reopen",true);
+                foreach(var record in new[]{tied,reopened}){
+                    var tally=record.ReplayChain.At(1);
+                    Check(tally.Chain==1 && tally.MaxChain==1,"simultaneous export rows retain tick order across local saves");
+                }
+            }
             var curve=new Note{Lane=6,Segment=true,End=1,X=.1f,EndX=.9f};
             var chart=new Chart("laser",new List<Note>{curve},true){Tempo=tempo,Estimated=true,EndOfTake=1};
             chart.RecordKnobs(-.1,new Knobs{Left=new KnobState(.99f,1)});
@@ -657,6 +681,9 @@ namespace VoltexScope {
             chart.RecordKnobs(.55,new Knobs{Left=new KnobState(.8f,1)});
             Check(chart.ReplayChain.At(.125).Chain==2 && chart.ReplayChain.At(.375).Chain==0 &&
                 chart.ReplayChain.At(.875).Chain==4,"relative laser ticks, wrong direction and recovery");
+            var partial=new Chart("partial laser",new List<Note>{new Note{Lane=7,Time=.5,End=.5,Segment=true,X=0,EndX=1}},true){Tempo=tempo,EndOfTake=.55};
+            partial.RecordKnobs(.48,new Knobs{Right=new KnobState(null,1)});
+            Check(partial.ReplayChain.At(.5).Chain==1 && partial.ReplayChain.LasersBetween(.5,.5).Single().Hit,"matching turn observed inside partial capture");
             var unknown=new Chart("unknown",chart.Notes,true){Tempo=tempo,EndOfTake=1};
             Check(unknown.ReplayChain.At(1).Chain==0,"no laser input gives no inferred chain");
             var csv=new Chart("game grades",new List<Note>{

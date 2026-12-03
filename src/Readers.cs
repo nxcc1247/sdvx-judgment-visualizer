@@ -92,6 +92,7 @@ namespace VoltexScope {
                     var n=new Note {Lane=lane,Time=t,End=t,Tick=!chip,Grade=label};
                     if(local){
                         string type=row[cols["NoteType"]];
+                        if(cols.ContainsKey("TickIdx"))n.ExportOrder=Int(row[cols["TickIdx"]]);
                         if(cols.ContainsKey("TickBeats")){
                             n.TickBeats=Number(row[cols["TickBeats"]]);
                             if(n.TickBeats!=0 && (n.TickBeats<1.0/100000 || n.TickBeats>int.MaxValue))throw new FormatException("持续判定间隔无效。");
@@ -103,6 +104,7 @@ namespace VoltexScope {
                         if(row[cols["OffsetMs"]].Length>0)n.Offset=Number(row[cols["OffsetMs"]]);
                         notes.Add(n);continue;
                     }
+                    n.ExportOrder=cols.ContainsKey("TickIdx")?Int(row[cols["TickIdx"]]):notes.Count;
                     int grade=Int(row[cols["GradeId"]]);
                     if(grade!=0) {
                         double hit=Number(row[cols["JudgeTimeSec"]]);
@@ -145,12 +147,12 @@ namespace VoltexScope {
                 if(chart.Scroll!=null)foreach(var p in chart.Scroll.Points)w.WriteLine("ScrollRate,"+p.Time.ToString("R",Inv)+","+p.Bpm.ToString("R",Inv));
                 foreach(double t in chart.Measures)w.WriteLine("Measure,"+t.ToString("R",Inv));
                 foreach(var k in chart.Keys)w.WriteLine("Keys,"+k.Time.ToString("R",Inv)+","+k.Mask.ToString(Inv)+","+(k.Baseline?"1":"0"));
-                w.WriteLine("ScopeEstimate,TargetTimeSec,EndSec,JudgeTimeSec,Lane,NoteType,GradeName,OffsetMs,X,EndX,TickBeats");
+                w.WriteLine("ScopeEstimate,TargetTimeSec,EndSec,JudgeTimeSec,Lane,NoteType,GradeName,OffsetMs,X,EndX,TickBeats,TickIdx");
                 foreach(var n in chart.Notes)
                     w.WriteLine(string.Join(",",new[]{"1",n.Time.ToString("R",Inv),n.End.ToString("R",Inv),
                         n.Hit.HasValue?n.Hit.Value.ToString("R",Inv):"",Chart.Lanes[n.Lane],
                         n.Segment?"Laser":n.Tick?"Tick":n.Chip?"Chip":"Hold",n.Grade.Replace(","," "),
-                        n.Offset.HasValue?n.Offset.Value.ToString("R",Inv):"",n.X.ToString("R",Inv),n.EndX.ToString("R",Inv),n.TickBeats.ToString("R",Inv)}));
+                        n.Offset.HasValue?n.Offset.Value.ToString("R",Inv):"",n.X.ToString("R",Inv),n.EndX.ToString("R",Inv),n.TickBeats.ToString("R",Inv),n.ExportOrder.ToString(Inv)}));
                 if(chart.KnobTrace.Count>0){
                     w.WriteLine("KnobTimeSec,LeftPosition,LeftDirection,RightPosition,RightDirection");
                     foreach(var k in chart.KnobTrace)w.WriteLine(k.Time.ToString("R",Inv)+","+KnobFields(k.State.Left)+","+KnobFields(k.State.Right));
