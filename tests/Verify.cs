@@ -51,26 +51,35 @@ namespace VoltexScope {
                 Console.WriteLine("Cropped {0}/{1} indexed charts",passed,all.Length);Check(failures.IsEmpty,"practice corpus");return;
             }
             if(args.Length==2 && args[0]=="--practice-slot"){CheckPracticeSlot(args[1]);return;}
-            if(args.Length==2 && args[0]=="--game-fixture"){
+            if(args.Length==2 && (args[0]=="--game-fixture" || args[0]=="--grade-fixture")){
                 string log=Path.Combine(args[1],"log.txt");
                 Action<string> scene=line=>File.AppendAllText(log,"["+DateTime.Now.ToString("yyyy/MM/dd HH:mm:ss")+"] I:"+line+"\r\n");
                 Thread.Sleep(1500);
                 string vox=Directory.GetFiles(Path.Combine(args[1],"data","music"),"*.vox",SearchOption.AllDirectories).Single();
+                using(var map=args[0]=="--grade-fixture"?System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(
+                    @"Local\VoltexStudio.Judgments.1."+Process.GetCurrentProcess().Id,2097152):null)
                 for(int i=0;i<2;i++){
+                    long begin=Stopwatch.GetTimestamp();
                     using(var stream=File.OpenRead(vox))stream.ReadByte();
                     scene("Attach: in ALTERNATIVE_GAME_SCENE");Thread.Sleep(7200);
+                    if(map!=null)using(var view=map.CreateViewAccessor()){
+                        var bytes=GradeFixtureBytes(vox,begin,Stopwatch.GetTimestamp(),6);
+                        view.WriteArray(0,bytes,0,bytes.Length);
+                    }
                     scene("Detach: in ALTERNATIVE_GAME_SCENE");scene("Attach: in RESULT_SCENE");Thread.Sleep(2700);
                 }
                 return;
             }
-            if(args.Length==2 && args[0]=="--auto-game"){
+            if(args.Length==2 && (args[0]=="--auto-game" || args[0]=="--auto-grades")){
+                bool native=args[0]=="--auto-grades";
                 string bindingPath=ControllerBindings.FindFile();
                 string root=args[1],music=Path.Combine(root,"data","music","0001_fixture");
                 Directory.CreateDirectory(music);Directory.CreateDirectory(Path.Combine(root,"lazy"));
-                File.Copy(bindingPath,Path.Combine(root,"lazy","spicetools.xml"));
+                if(!native)File.Copy(bindingPath,Path.Combine(root,"lazy","spicetools.xml"));
+                else File.WriteAllText(Path.Combine(root,"lazy","spicetools.xml"),"<games/>");
                 File.WriteAllText(Path.Combine(music,"0001_fixture_3e.vox"),"#FORMAT VERSION\n12\n#END\n#BEAT INFO\n001,01,00 4 4\n#END\n#BPM INFO\n001,01,00 120 4\n#END\n#TRACK3\n001,02,00 0 0\n005,01,00 0 0\n#END\n");
                 Environment.SetEnvironmentVariable("VOLTEX_REPLAY_DIR",root);
-                using(var process=Process.Start(new ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location,"--game-fixture \""+root+"\""){UseShellExecute=false,CreateNoWindow=true}))
+                using(var process=Process.Start(new ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location,(native?"--grade-fixture":"--game-fixture")+" \""+root+"\""){UseShellExecute=false,CreateNoWindow=true}))
                 using(var recorder=new GameRecorder(false)){
                     recorder.Watch(process,root);Check(process.ExitCode==0,"game fixture exit");
                 }
@@ -78,10 +87,16 @@ namespace VoltexScope {
                 Check(files.Length==2,"two same-chart stages, exactly once each: "+File.ReadAllText(GameRecorder.StatusFile));
                 foreach(var path in files){
                     var take=LocalTakes.Open(path);
+                    if(native){
+                        Check(take.AutoTiming=="game" && !take.Estimated && take.Keys.Count==0 && take.SongId==1 &&
+                            take.Notes.Any(n=>n.Lane==6 && n.Grade=="ERROR (MISS)"),"two private takes use game grades with no hand input");
+                        continue;
+                    }
                     Check(take.SongId==1 && take.Difficulty=="EXH" && take.KnobTrace.Count>0 && take.Keys.Count>0,"ETW chart, real HID and encrypted save");
                     Check(take.AutoTiming=="scene" && !take.Notes.Any(n=>n.Hit.HasValue),"no false timed misses when insufficient strikes");
                 }
-                Console.WriteLine("PASS two automatic game stages, exact file identification, repeat, real HID, encrypted reload");return;
+                Console.WriteLine(native?"PASS two automatic same-song native grade stages without a controller, encrypted reload":
+                    "PASS two automatic game stages, exact file identification, repeat, real HID, encrypted reload");return;
             }
             if(args.Length>0 && args[0]=="--library"){
                 var songs=Library.Read(args[1]);var charts=songs.SelectMany(s=>s.Charts).ToArray();
@@ -133,6 +148,8 @@ namespace VoltexScope {
             CheckChartScroll(dir);
             CheckPreviewChain(dir);
             CheckReplayChain();
+            CheckGameGradeSnapshot();
+            CheckRecordedKnobTrace();
             var ix=new Song{Title="IX",Id=393,SearchKey="IX TAKA"};
             var mix=new Song{Title="Powerless Mix",Id=1,SearchKey="POWERLESS MIX"};
             ix.Charts.Add(new SongChart{Kind="MXM",Level=20});ix.Charts.Add(new SongChart{Kind="NOV",Level=6});
@@ -636,8 +653,8 @@ namespace VoltexScope {
             using(var image=new Bitmap(130,210)){
                 frame.Time=.75;frame.FixedLane=480;frame.ReadInputTrack(game,false);view.Current=frame;view.DrawToBitmap(image,view.ClientRectangle);
                 int missY=(int)(160*frame.ScrollDepth(.8,frame.Units(.75))),hitY=(int)(160*frame.ScrollDepth(1,frame.Units(.75)));
-                var cross=image.GetPixel(5,missY);var dot=image.GetPixel(125,hitY);
-                Check(cross.R>200 && cross.G<150 && dot.R>150 && dot.B>100,"independent side track paints VOL-L miss and VOL-R hit without raw buttons");
+                var cross=image.GetPixel(5,missY);var empty=image.GetPixel(125,hitY);
+                Check(cross.R>200 && cross.G<150 && empty.R<150,"grade-only side track shows the miss without inventing a dotted encoder path");
             }
             foreach(bool strict in new[]{false,true}){
                 foreach(string grade in new[]{"对时","NONE"})
@@ -646,6 +663,64 @@ namespace VoltexScope {
                     new Note{Grade="CRITICAL (LATE)"}.Feedback(strict)==(strict?"CRITICAL":"") &&
                     new Note{Grade="估算",Offset=12}.Feedback(strict)=="" && new Note{Grade="S-CRITICAL (EARLY)"}.Feedback(strict)=="" && new Note{Grade="估算",Offset=-52}.Feedback(strict)=="NEAR" &&
                     new Note{Grade="ERROR (LATE)",Offset=160}.Feedback(strict)=="MISS","strict inner and outer CRITICAL and independent NEAR/MISS");
+            }
+        }
+        static void CheckRecordedKnobTrace(){
+            var slide=new Note{Lane=6,Time=1,End=2,Segment=true,X=0,EndX=1};
+            var trace=new Chart("旋钮轨迹",new List<Note>{slide},true){EndOfTake=2.8};
+            Action<double,float?,int> sample=(time,pos,dir)=>trace.RecordKnobs(time,new Knobs{
+                Left=pos.HasValue?new KnobState(pos,dir):new KnobState(),Right=new KnobState(.3f,0)});
+            sample(0,.2f,0);sample(1.12,.4f,1);sample(1.16,.49f,1);
+            sample(1.2,.55f,0);sample(1.6,.98f,1);sample(1.63,.03f,1);
+            sample(1.66,null,0);sample(1.8,.7f,0);
+            var path=trace.KnobStrokes(0,3).ToArray();
+            Check(path.Any(s=>s.Start==1 && s.X==.2f && s.EndX==.2f) &&
+                !path.Any(s=>s.Start<1 || s.Lane==7),"resting traces are confined to active laser intervals");
+            Check(path.Any(s=>s.Start==1.12 && s.EndX==.49f) && path.Any(s=>s.EndX==1) &&
+                path.Any(s=>s.X==0) && !path.Any(s=>s.Start<1.8 && s.End>1.66),"moving axis, wrap and disconnected intervals");
+            var frame=new Frame{Review=true,ReplayChart=trace,FixedLane=480,Time=1.14,Notes=trace.Notes};
+            frame.ReadInputTrack(trace,false);
+            using(var view=new Highway{InputOnly=true,InputJudge=160,Size=new Size(130,210)})
+            using(var bitmap=new Bitmap(130,210)){
+                view.Current=frame;view.DrawToBitmap(bitmap,view.ClientRectangle);
+                var p=bitmap.GetPixel(63,157);
+                Check(p.B>125,"recorded movement is drawn inside the lane between two encoder samples");
+            }
+        }
+        static byte[] GradeFixtureBytes(string chart,long stage,long clock,float at){
+            using(var ms=new MemoryStream())using(var w=new BinaryWriter(ms)){
+                var path=System.Text.Encoding.UTF8.GetBytes(chart);
+                w.Write(2);w.Write(0x314a5356);w.Write(stage);w.Write(clock);w.Write(at);
+                w.Write(path.Length);w.Write(3);w.Write(path);
+                for(int i=0;i<3;i++){
+                    w.Write((byte)(i==2?6:1));w.Write((byte)(i==0?1:0));w.Write((byte)(i==0?2:i==1?0:10));w.Write((byte)0);
+                    w.Write(1f+i);w.Write(i==0?.95f:1f+i);w.Write(i==0?-50f:0f);
+                }
+                return ms.ToArray();
+            }
+        }
+        static void CheckGameGradeSnapshot(){
+            long hz=System.Diagnostics.Stopwatch.Frequency,begin=100*hz,end=120*hz;
+            var bytes=GradeFixtureBytes("/data/music/test/test_4m.vox",begin+hz,begin+12*hz,10);
+            const string pathOnDisk=@"D:\game\data\music\test\test_4m.vox";
+            var grades=GameGrades.Decode(bytes,pathOnDisk,begin,end);
+            Check(grades!=null && grades.AudioOrigin==2 && grades.Notes.Count==3 &&
+                grades.Notes[0].Feedback(false)=="NEAR" && grades.Notes[0].Offset==-50 &&
+                !grades.Notes[1].Hit.HasValue && grades.Notes[2].Feedback(false)=="MISS","native grades and audio clock");
+            Check(GameGrades.Decode(bytes,pathOnDisk.Replace("4m","3m"),begin,end)==null &&
+                GameGrades.Decode(bytes,pathOnDisk,end,end+hz)==null,"other difficulty or stage cannot consume a result");
+            using(var map=System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(@"Local\VoltexStudio.Judgments.1."+Process.GetCurrentProcess().Id,2097152))
+            using(var view=map.CreateViewAccessor()){
+                view.WriteArray(0,bytes,0,bytes.Length);
+                Check(GameGrades.Read(Process.GetCurrentProcess().Id,pathOnDisk,begin,end)!=null,"completed native snapshot read through the recorder transport");
+                view.Write(0,3);Check(GameGrades.Read(Process.GetCurrentProcess().Id,pathOnDisk,begin,end)==null,"unpublished snapshot ignored");
+            }
+            var chart=new AutoTake(begin).Build(new Chart("test",new List<Note>{new Note{Lane=6,Time=2,End=4,Segment=true,X=0,EndX=1}},false),end,grades);
+            Check(!chart.Estimated && chart.AutoTiming=="game" && chart.Keys.Count==0 && chart.ReplayChain.LasersBetween(0,4).Count()==1,
+                "native grades work without raw inputs and never generate extra laser grades");
+            using(var ms=new MemoryStream()){
+                Readers.WriteRecord(chart,ms);ms.Position=0;var saved=Readers.ReadCsv(ms,"test",true);
+                Check(saved.AutoTiming=="game" && !saved.Estimated && saved.ReplayChain.LasersBetween(0,4).Single().Hit==false,"native origin round trips");
             }
         }
         static void CheckReplayChain(){

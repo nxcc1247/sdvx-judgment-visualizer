@@ -386,8 +386,6 @@ namespace VoltexScope {
                     try{music.Open(selection.Audio);}catch(Exception e){audioIssue=e.Message;}
                     CloseLibrary();
                     if(practiceInGame)OpenPractice(song,selection);else TogglePlay();
-                    if((!practiceInGame || running) && next.CatalogChain.HasValue && next.CatalogChain.Value!=next.PreviewChain.Total)
-                        message="逐拍 CHAIN 为估算值。曲库最大 CHAIN "+next.CatalogChain.Value+"，演示合计 "+next.PreviewChain.Total+"。";
                     if(audioIssue.Length>0)message=audioIssue;
                     UpdateView();
                 };
@@ -432,7 +430,7 @@ namespace VoltexScope {
                     }catch(IOException){}catch(UnauthorizedAccessException){}catch(FormatException){}
                     if(c.PracticeSound=="")c.CatalogChain=PreviewChain.CatalogChain(c,difficulty.MaxExScore);
                 }
-                CloseLibrary();SetChart(c,c.AutoTiming=="scene"?"游戏回放（场景粗对时）":c.AutoTiming=="matched"?"游戏回放（打击估算对时）":c.Estimated?"估算回放":c.Replay?"判定记录":"谱面预览",false);
+                CloseLibrary();SetChart(c,c.AutoTiming=="game"?"游戏逐拍判定":c.AutoTiming=="scene"?"游戏回放（场景粗对时）":c.AutoTiming=="matched"?"游戏回放（打击估算对时）":c.Estimated?"估算回放":c.Replay?"判定记录":"谱面预览",false);
                 stored=privateTake;lastGameTake=privateTake?file:null;
                 if(c.PracticeSound!=""){string track=LocalTakes.PracticeAudioPath(c.PracticeSound);if(File.Exists(track))music.Open(track);else message="本机缺少这次练习的音轨。";}
                 else if(c.SongId!=0){
@@ -553,7 +551,7 @@ namespace VoltexScope {
             var visible=chart.Visible(now-Math.Max(1.5,frame.Behind),now+frame.Ahead+.15).Take(4096).ToList();
             if(frame.KnobTargets)frame.Knobs=chart.TargetKnobsAt(now);
             frame.Notes=visible;
-            if(!review)frame.PreviewChain=chart.PreviewChain;
+            if(!review && chart.PreviewChain.CatalogVerified)frame.PreviewChain=chart.PreviewChain;
             frame.Review=review;frame.ReplayChart=review?chart:null;var actions=chart.RecentActions(now,128);
             if(running)foreach(var a in actions)if(a.Down && a.Time>=now-.09)frame.TapMask|=1<<a.Lane;
             frame.ReadInputTrack(chart,false);

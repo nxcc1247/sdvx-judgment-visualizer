@@ -25,7 +25,7 @@ namespace VoltexScope {
             var outcomes=new List<LaserOutcome>();
             double keysEnd=chart.EndOfTake>0?chart.EndOfTake:chart.Keys.Count>0?chart.Keys[chart.Keys.Count-1].Time:0;
             var laser=chart.LaserJudge;
-            var ticks=chart.PreviewChain.Ticks;
+            var ticks=chart.AutoTiming=="game"?chart.Notes.Where(n=>n.Chip || n.Tick).Select(n=>new ChainTick(n.Time,n)).ToArray():chart.PreviewChain.Ticks;
             var exported=chart.Notes.Where(n=>n.Tick).GroupBy(n=>n.Lane).ToDictionary(g=>g.Key,g=>g.Select(n=>n.Time).ToArray());
             var measured=new HashSet<Note>();
             foreach(var note in chart.Notes.Where(n=>!n.Tick && !n.Chip)){
@@ -84,8 +84,11 @@ namespace VoltexScope {
                     points=hit.Value?2:0;
                 }
                 results.Add(new Result{Time=at,Points=points,Order=n.ExportOrder});
-                if(n.Lane>=6)outcomes.Add(new LaserOutcome{Lane=n.Lane,Time=at,Target=tick.Time,Hit=points>0,
-                    X=n.Segment?PreviewHighway.PositionAt(chart.Tempo,n,tick.Time,n.EndX):n.Lane==6?.08f:.92f});
+                if(n.Lane>=6){
+                    var segment=n.Segment?n:chart.Visible(tick.Time-.001,tick.Time+.001).FirstOrDefault(s=>s.Segment && s.Lane==n.Lane);
+                    outcomes.Add(new LaserOutcome{Lane=n.Lane,Time=at,Target=tick.Time,Hit=points>0,
+                        X=segment!=null?PreviewHighway.PositionAt(chart.Tempo,segment,tick.Time,segment.EndX):n.Lane==6?.08f:.92f});
+                }
             }
             lasers=outcomes.OrderBy(o=>o.Time).ToArray();
             // The CSV rounds judge times. Preserve the exported tick order for ties instead

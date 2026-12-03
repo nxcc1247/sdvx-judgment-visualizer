@@ -76,7 +76,7 @@ namespace VoltexScope {
             string devicePrefix=device.ToString()+"\\";
             var opened=new Queue<Opened>();
             var tail=new SceneLog(Path.Combine(root,"log.txt"),(DateTime.Now-game.StartTime).TotalSeconds>8);
-            Opened latest=new Opened();AutoTake take=null;
+            Opened latest=new Opened();AutoTake take=null;GameGrades finalGrades=null;
             long end=0,finishAt=0;
             Task<double?> speedProbe=null;string probedPath=null;double? observedSpeed=null;
             IInputReader reader=null;
@@ -94,7 +94,9 @@ namespace VoltexScope {
                 var done=take;take=null;
                 try{
                     if(done.Path==null)throw new IOException("本局未观察到游戏打开的独立 VOX 谱面。");
-                    var chart=done.Build(Readers.Load(done.Path),end==0?Stopwatch.GetTimestamp():end);
+                    long stopStamp=end==0?Stopwatch.GetTimestamp():end;
+                    var grades=GameGrades.Read(game.Id,done.Path,done.Start,stopStamp)??finalGrades;
+                    var chart=done.Build(Readers.Load(done.Path),stopStamp,grades);
                     var last=observedSpeed.HasValue?null:GameSpeed.Last(root);
                     var lane=observedSpeed??last??GameSpeed.Read(root);
                     if(lane.HasValue){chart.SpeedMode=3;chart.SpeedValue=lane.Value;chart.SpeedOrigin=observedSpeed.HasValue?"hud":last.HasValue?"previous":"profile";}
@@ -129,7 +131,7 @@ namespace VoltexScope {
                     if(!start){if(take!=null && end==0){end=stamp;finishAt=Stopwatch.GetTimestamp()+2*Stopwatch.Frequency;}return;}
                     if(take!=null && end==0 && Math.Abs(stamp-take.Start)<Stopwatch.Frequency)return;
                     if(take!=null){if(end==0)end=stamp;finish();}
-                    take=new AutoTake(stamp);
+                    take=new AutoTake(stamp);finalGrades=null;
                     probedPath=null;speedProbe=null;observedSpeed=null;
                     if(latest.Path!=null && Math.Abs(stamp-latest.Stamp)<25*Stopwatch.Frequency)take.Path=latest.Path;
                     guard();
@@ -152,6 +154,8 @@ namespace VoltexScope {
                                 if(observedSpeed.HasValue)GameSpeed.Remember(root,observedSpeed.Value);
                             }
                         }
+                        if(end!=0 && take!=null && take.Path!=null && finalGrades==null)
+                            finalGrades=GameGrades.Read(game.Id,take.Path,take.Start,end);
                         if(finishAt!=0 && Stopwatch.GetTimestamp()>=finishAt)finish();
                         if(game.HasExited)break;
                     }while(!stop.WaitOne(take==null?350:120));

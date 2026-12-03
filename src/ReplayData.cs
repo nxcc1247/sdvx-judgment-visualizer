@@ -44,7 +44,7 @@ namespace VoltexScope {
             d.HasKeys=chart.Keys.Count>0;
             double captureEnd=!d.HasKeys?0:chart.EndOfTake>0?chart.EndOfTake:chart.Keys[chart.Keys.Count-1].Time;
             double sum=0;int timed=0;
-            foreach(var n in chart.Notes.Where(n=>n.Lane<6 && !n.Segment && !n.Tick).OrderBy(n=>n.Time)){
+            foreach(var n in chart.Notes.Where(n=>!n.Segment && (chart.AutoTiming=="game"?(n.Chip || n.Tick):n.Lane<6 && !n.Tick)).OrderBy(n=>n.Time)){
                 bool missed=d.HasKeys && chart.MissedHead(n,captureEnd);
                 string grade=n.DisplayGrade(strict);
                 if(missed || grade.StartsWith("ERROR")){
@@ -67,7 +67,7 @@ namespace VoltexScope {
             }
             if(d.Error>0)d.Judged=true;
             if(timed>0)d.MeanOffset=sum/timed;
-            foreach(var m in chart.ReplayChain.LasersBetween(double.MinValue,double.MaxValue).Where(o=>!o.Hit)){
+            if(chart.AutoTiming!="game")foreach(var m in chart.ReplayChain.LasersBetween(double.MinValue,double.MaxValue).Where(o=>!o.Hit)){
                 d.Error++;d.Judged=true;d.ErrorTimes.Add(m.Time);
                 d.Errors.Add(new ReviewRow{Time=m.Time,Lane=m.Lane,Kind="ERROR",Note="激光漏扭",KindColor=Red,NoteColor=UiSkin.Muted});
             }

@@ -58,11 +58,11 @@ namespace VoltexScope {
         static void Slam(GlTexture t,float l,float r,float v0,float v1){
             Bind(t);GL.glBegin(GL.QUADS);V(Floor(l,v0),.5f,1);V(Floor(r,v0),.5f,1);V(Floor(r,v1),.5f,0);V(Floor(l,v1),.5f,0);GL.glEnd();
         }
-        static void Rect(GlTexture t,float x,float y,float w,float h,float alpha=1){
+        static void Rect(GlTexture t,float x,float y,float w,float h,float alpha=1,float bottom=1){
             if(t==null)return;
             Bind(t);GL.glColor4f(1,1,1,alpha);
             GL.glBegin(GL.QUADS);GL.glTexCoord2f(0,0);GL.glVertex2f(x,y);GL.glTexCoord2f(1,0);GL.glVertex2f(x+w,y);
-            GL.glTexCoord2f(1,1);GL.glVertex2f(x+w,y+h);GL.glTexCoord2f(0,1);GL.glVertex2f(x,y+h);GL.glEnd();GL.glColor4f(1,1,1,1);
+            GL.glTexCoord2f(1,bottom);GL.glVertex2f(x+w,y+h*bottom);GL.glTexCoord2f(0,bottom);GL.glVertex2f(x,y+h*bottom);GL.glEnd();GL.glColor4f(1,1,1,1);
         }
         static void Sprite(GlTexture t,float cx,float cy,float w,float h,float alpha=1){Rect(t,cx-w/2,cy-h/2,w,h,alpha);}
         static void Fill(float x,float y,float w,float h,float r,float g,float b,float a){
@@ -224,7 +224,7 @@ namespace VoltexScope {
             Color early=Color.FromArgb(255,96,150),late=Color.FromArgb(80,205,255);
             var used=new List<RectangleF>();
             Func<float,float> scaleAt=v=>Math.Max(.8f,(float)Math.Pow(1/(1+A*Math.Max(0,v)),.45));
-            foreach(var n in f.Notes.Where(n=>n.Lane<6 && !n.Segment && !n.Tick)){
+            foreach(var n in f.Notes.Where(n=>n.Lane<6 && !n.Segment)){
                 bool error=f.MissedHeads.Contains(n);string grade=error?"MISS":n.Hit.HasValue?n.Feedback(f.Strict):"";
                 if(grade=="")continue;
                 float u=LaneU(n.Lane),half=n.Lane<4?.5f:1f,v=vOf(n.Time);
@@ -276,7 +276,7 @@ namespace VoltexScope {
         }
         void DrawJudgements(Frame f,double now){
             Add();var used=new List<float>();
-            foreach(var n in f.Notes.Where(n=>n.Lane<6 && !n.Segment && !n.Tick && n.Time<=now && n.Time>now-.5).OrderByDescending(n=>n.Time)){
+            foreach(var n in f.Notes.Where(n=>n.Lane<6 && !n.Segment && (!n.Tick || f.Review) && n.Time<=now && n.Time>now-.5).OrderByDescending(n=>n.Time)){
                 double at=n.Hit??n.Time;if(at>now || at<now-.55)continue;
                 bool miss=f.MissedHeads.Contains(n);string grade=miss?"MISS":f.Review?n.Feedback(f.Strict):"";
                 if(f.Review && grade=="")continue;
@@ -291,11 +291,12 @@ namespace VoltexScope {
         }
         void DrawHud(Frame f,HudInfo info,double now,ChainTally tally){
             Color white=Color.White,soft=Color.FromArgb(210,220,230);
-            Sprite(Tex(Hud+"font_chain"),W/2,1098,102,22);
+            bool showChain=!f.Review && f.PreviewChain!=null;
+            if(showChain){
+                Sprite(Tex(Hud+"font_chain"),W/2,1098,102,22);
+                Counter(tally.Chain,64,Color.FromArgb(240,190,60),W/2,1150,true,true,Color.FromArgb(255,250,200));
+            }
             bool rawOnly=f.Review && f.ReplayChart!=null && f.ReplayChart.AutoTiming=="scene" && f.ReplayChart.Estimated;
-            if(f.Review && f.ReplayChart!=null && f.ReplayChart.Estimated)Text(rawOnly?"未对时":"估算",UiSkin.Cjk,20,soft,W/2+59,1098);
-            if(rawOnly)Text("—",UiSkin.Latin,56,soft,W/2,1150,1);
-            else Counter(tally.Chain,64,Color.FromArgb(240,190,60),W/2,1150,true,true,Color.FromArgb(255,250,200));
             Rect(Tex(Hud+"gamehud_top"),-1,-60,1082,322);
             Rect(Tex(Hud+"gamehud_top_logo"),-1,8,1082,202);
             Rect(Tex(Hud+"waku_trackname"),178,254,746,46);
@@ -322,14 +323,14 @@ namespace VoltexScope {
                 // EXH-style captions sit on rows 21-29 of the 52 px plate; the level shares that centre line
                 Text(info.Level,"Atilla Wide",17,white,164,388+25f*178/202,2);
             }
-            Rect(Tex(Hud+"hud_score_base"),690,388,392,142);
+            Rect(Tex(Hud+"hud_score_base"),690,388,392,142,1,showChain?1:.79f);
             if(rawOnly){
                 Text("—",UiSkin.Latin,44,soft,1016,448,2);
-                Text("—",UiSkin.Latin,18,soft,890,515,2);return;
+                return;
             }
             Counter(tally.Score/10000,58,white,912,446);
             Counter(tally.Score%10000,40,white,1068,452);
-            Counter(tally.MaxChain,18,white,890,515);
+            if(showChain)Counter(tally.MaxChain,18,white,890,515);
         }
         public void Dispose(){
             foreach(var t in textures.Values.Concat(labels.Values))if(t!=null){int id=t.Id;GL.glDeleteTextures(1,ref id);}

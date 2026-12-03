@@ -55,7 +55,7 @@ namespace VoltexScope {
                             measures.Add(time);continue;
                         }
                         if(privateRecord && row[0]=="GameGrades"){gameGrades=true;continue;}
-                        if(privateRecord && row[0]=="AutoTiming" && row.Length==2 && (row[1]=="scene" || row[1]=="matched")){autoTiming=row[1];continue;}
+                        if(privateRecord && row[0]=="AutoTiming" && row.Length==2 && (row[1]=="scene" || row[1]=="matched" || row[1]=="game")){autoTiming=row[1];continue;}
                         if(privateRecord && row[0]=="PracticeSound" && row.Length==2 && System.Text.RegularExpressions.Regex.IsMatch(row[1],@"\A[0-9a-f]{64}\z")){practiceSound=row[1];continue;}
                         if(row[0]=="ScopeTake" && row.Length==7 && row[1]=="2"){
                             songId=Int(row[2]);difficulty=row[3];hi=Number(row[4]);fixedLane=Number(row[5]);endOfTake=Number(row[6]);

@@ -28,6 +28,16 @@ namespace VoltexScope {
         public double Time;
         public Knobs State;
     }
+    // One portion of the recorded encoder trace; X is the physical axis phase, in [0,1].
+    internal struct KnobStroke {
+        public int Lane;
+        public double Start,End;
+        public float X,EndX;
+        public KnobStroke(int lane,double start,double end,float x,float endX){
+            Lane=lane;Start=start;End=end;X=x;EndX=endX;
+        }
+        public float Position(double at){return End<=Start?EndX:X+(EndX-X)*(float)((at-Start)/(End-Start));}
+    }
     internal struct TempoPoint {public double Time,Beat,Bpm;}
     internal sealed class TempoMap {
         public readonly TempoPoint[] Points;
@@ -180,7 +190,7 @@ namespace VoltexScope {
             return lo;
         }
         public bool MissedHead(Note n,double recordedThrough){
-            return !n.Hit.HasValue && AutoTiming!="scene" && Keys.Count>0 && n.Lane<6 && !n.Tick && !n.Segment && n.Time>=Keys[0].Time &&
+            return !n.Hit.HasValue && AutoTiming!="game" && AutoTiming!="scene" && Keys.Count>0 && n.Lane<6 && !n.Tick && !n.Segment && n.Time>=Keys[0].Time &&
                 n.Time+MatchWindow<=recordedThrough && !consumed.Contains(n);
         }
         public int MaskAt(double t){
@@ -241,6 +251,53 @@ namespace VoltexScope {
         public IEnumerable<LaserMiss> LaserMisses(double start,double end,double through){
             if(AutoTiming=="scene")return Enumerable.Empty<LaserMiss>();
             return LaserJudge.Misses(start,end,through);
+        }
+        internal IEnumerable<KnobStroke> KnobStrokes(double from,double until){
+            if(KnobTrace.Count==0)yield break;
+            until=Math.Min(until,KnobRecordingEnd);
+            if(until<=from)yield break;
+            // A resting axis is relevant during a chart laser. Extra turns outside those
+            // intervals are also retained. Both sides share the frame's time window.
+            var active=Visible(from,until).Where(n=>n.Segment).GroupBy(n=>n.Lane)
+                .ToDictionary(group=>group.Key,group=>group.OrderBy(n=>n.Time).ToArray());
+            for(int lane=6;lane<=7;lane++){
+                Note[] runs;
+                if(!active.TryGetValue(lane,out runs))runs=new Note[0];
+                int run=0;
+                for(int i=Math.Max(0,KnobsThrough(from)-1);i<KnobTrace.Count;i++){
+                    var sample=KnobTrace[i];
+                    if(sample.Time>=until)break;
+                    var state=lane==6?sample.State.Left:sample.State.Right;
+                    if(!state.Position.HasValue)continue;
+                    bool next=i+1<KnobTrace.Count;
+                    double finish=next?KnobTrace[i+1].Time:until;
+                    if(finish<=from || finish<=sample.Time)continue;
+                    var following=next?(lane==6?KnobTrace[i+1].State.Left:KnobTrace[i+1].State.Right):state;
+                    float x=state.Position.Value,to=following.Position??x;
+                    // Samples are change-driven. A new turn after a long stationary period
+                    // belongs at the new sample, not spread across the entire pause.
+                    double turn=x==to?finish:Math.Max(sample.Time,finish-.05);
+                    double a=Math.Max(from,sample.Time),b=Math.Min(until,turn);
+                    while(run<runs.Length && runs[run].End<a)run++;
+                    if(b>a){
+                        if(state.Direction!=0)yield return new KnobStroke(lane,a,b,x,x);
+                        else for(int j=run;j<runs.Length && runs[j].Time<b;j++){
+                            double s=Math.Max(a,runs[j].Time),e=Math.Min(b,runs[j].End);
+                            if(e>s)yield return new KnobStroke(lane,s,e,x,x);
+                        }
+                    }
+                    if(x==to || turn>=until)continue;
+                    float delta=to-x;
+                    if(Math.Abs(delta)<=.5f)yield return new KnobStroke(lane,turn,finish,x,to);
+                    else{
+                        // The encoder wraps at one revolution. Split the strip at the edge.
+                        float edge=delta<0?1:0,step=1-Math.Abs(delta);
+                        double split=step>0?turn+(finish-turn)*Math.Abs(edge-x)/step:turn;
+                        if(split>turn)yield return new KnobStroke(lane,turn,split,x,edge);
+                        if(finish>split)yield return new KnobStroke(lane,split,finish,1-edge,to);
+                    }
+                }
+            }
         }
         public double KnobRecordingEnd {get{return EndOfTake>0?EndOfTake:KnobTrace.Count==0?0:KnobTrace[KnobTrace.Count-1].Time;}}
         internal static readonly Chart Empty=new Chart();

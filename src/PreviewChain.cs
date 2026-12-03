@@ -13,6 +13,7 @@ namespace VoltexScope {
     internal sealed class PreviewChain {
         const double Epsilon=0.0000001;
         internal readonly ChainTick[] Ticks;
+        internal readonly bool CatalogVerified;
         internal int Total {get{return Ticks.Length;}}
         internal static int? CatalogChain(Chart chart,int maxExScore){
             if(maxExScore<=0)return null;
@@ -28,13 +29,14 @@ namespace VoltexScope {
         internal PreviewChain(Chart chart){
             var tempo=chart.Tempo??new TempoMap(new TempoPoint{Bpm=120});
             Ticks=Build(chart,tempo,null);
-            if(!chart.CatalogChain.HasValue || Ticks.Length==chart.CatalogChain.Value)return;
+            CatalogVerified=chart.CatalogChain.HasValue && Ticks.Length==chart.CatalogChain.Value;
+            if(!chart.CatalogChain.HasValue || CatalogVerified)return;
             // On charts with irregular bars or tempo changes, a subdivision may straddle a
             // timing boundary. Only adopt a restarted grid when the game's EX total confirms it.
             foreach(var boundaries in TimingBoundaries(chart,tempo)){
                 if(boundaries.Length==0)continue;
                 var candidate=Build(chart,tempo,boundaries);
-                if(candidate.Length==chart.CatalogChain.Value){Ticks=candidate;break;}
+                if(candidate.Length==chart.CatalogChain.Value){Ticks=candidate;CatalogVerified=true;break;}
             }
         }
         static IEnumerable<double[]> TimingBoundaries(Chart chart,TempoMap tempo){

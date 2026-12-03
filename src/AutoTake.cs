@@ -66,10 +66,12 @@ namespace VoltexScope {
             if(!matched)return 6;
             votesNear.Sort();return votesNear[votesNear.Count/2];
         }
-        public Chart Build(Chart chart,long end){
-            if(Samples.Count==0)throw new IOException("本局没有收到手台输入。");
-            bool matched;double origin=MusicStart(chart,out matched);
-            chart.AutoTiming=matched?"matched":"scene";chart.Estimated=true;
+        public Chart Build(Chart chart,long end,GameGrades grades=null){
+            if(grades==null && Samples.Count==0)throw new IOException("本局没有收到手台输入。");
+            bool matched=false;
+            double origin=grades==null?MusicStart(chart,out matched):grades.AudioOrigin;
+            if(grades!=null)chart=grades.WithGeometry(chart);
+            else{chart.AutoTiming=matched?"matched":"scene";chart.Estimated=true;}
             long stop=interrupted?Math.Min(end,lastGood):end;
             double length=(stop-Start)/(double)Stopwatch.Frequency-origin;
             chart.EndOfTake=Math.Max(.001,Math.Min(chart.Duration,length));
@@ -80,7 +82,7 @@ namespace VoltexScope {
                 chart.RecordKeys(at,s.Mask,first || s.Baseline,matched);
                 chart.RecordKnobs(at,s.Knobs);first=false;
             }
-            if(chart.Keys.Count==0)throw new IOException("手台采样未覆盖游玩时段。");
+            if(grades==null && chart.Keys.Count==0)throw new IOException("手台采样未覆盖游玩时段。");
             if(matched)chart.MarkMisses(chart.EndOfTake);
             return chart;
         }
