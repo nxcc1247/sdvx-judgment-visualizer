@@ -194,6 +194,39 @@ namespace VoltexScope {
             return !n.Hit.HasValue && AutoTiming!="game" && AutoTiming!="scene" && Keys.Count>0 && n.Lane<6 && !n.Tick && !n.Segment && n.Time>=Keys[0].Time &&
                 n.Time+MatchWindow<=recordedThrough && !consumed.Contains(n);
         }
+        double[][] previewKeyEdges;
+        // Alternating press/release times for the visual controller. Shorten a chip
+        // flash before the next head on its lane so rapid repeats remain distinct.
+        double[][] BuildPreviewKeyEdges(){
+            var edges=new double[6][];
+            foreach(var lane in Notes.Where(n=>n.Lane>=0 && n.Lane<6 && !n.Segment && !n.Tick).GroupBy(n=>n.Lane)){
+                var heads=lane.GroupBy(n=>n.Time).Select(g=>new {Start=g.Key,End=g.Max(n=>n.End)}).ToArray();
+                var times=new List<double>();
+                for(int i=0;i<heads.Length;i++){
+                    double start=heads[i].Start,end=heads[i].End;
+                    if(end==start){
+                        double pulse=i+1<heads.Length?Math.Min(.06,(heads[i+1].Start-start)*.6):.06;
+                        end=start+pulse;
+                    }
+                    int last=times.Count-1;
+                    if(last>=0 && times[last]>=start)times[last]=Math.Max(times[last],end);
+                    else{times.Add(start);times.Add(end);}
+                }
+                edges[lane.Key]=times.ToArray();
+            }
+            return edges;
+        }
+        internal int PreviewMaskAt(double time){
+            if(previewKeyEdges==null)previewKeyEdges=BuildPreviewKeyEdges();
+            int mask=0;
+            for(int lane=0;lane<previewKeyEdges.Length;lane++){
+                var edges=previewKeyEdges[lane];if(edges==null)continue;
+                int i=Array.BinarySearch(edges,time);
+                int through=i<0?~i:i+1;
+                if((through&1)!=0)mask|=1<<lane;
+            }
+            return mask;
+        }
         public int MaskAt(double t){
             int index=KeysThrough(t);
             return index==0 || EndOfTake>0 && t>EndOfTake?0:Keys[index-1].Mask;

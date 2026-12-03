@@ -356,7 +356,7 @@ namespace VoltexScope {
             string module=Path.Combine(root,"modules","ifs_hook.dll");
             File.Delete(module); // Only the placeholder in the temporary test installation.
             Exception failure=null;
-            using(var box=new PracticeDialog(root,song,item,chart,SystemFonts.MessageBoxFont)){
+            using(var box=new PracticeDialog(root,song,item,chart,SystemFonts.MessageBoxFont,true)){
                 box.Opacity=0;box.ShowInTaskbar=false;box.StartPosition=System.Windows.Forms.FormStartPosition.Manual;
                 box.Location=new Point(-10000,-10000);
                 box.Shown+=async delegate{
@@ -415,8 +415,34 @@ namespace VoltexScope {
                 }
                 Check(knobPixels.All(n=>n>18) && squareRow>480 && fxRow>squareRow,"two distinct turn indicators above four BT and two FX");
                 for(int i=0;i<4;i++)Check(image.GetPixel(134+i*51,squareRow-3).ToArgb()==Palette.Text.ToArgb(),"four lit BT squares");
+                var litFx=image.GetPixel(143,fxRow-4);
                 frame.Mask=0;view.Current=frame;view.DrawToBitmap(image,view.ClientRectangle);
                 Check(image.GetPixel(134,squareRow-3).ToArgb()!=Palette.Text.ToArgb(),"button releases clear the deck");
+                var song=new Chart("Automatic controller",new List<Note>{
+                    new Note{Lane=0,Time=1,End=1},new Note{Lane=0,Time=1.05,End=1.05},
+                    new Note{Lane=1,Time=1,End=1.6},new Note{Lane=4,Time=1,End=1.3},
+                    new Note{Lane=5,Time=1,End=1},new Note{Lane=3,Time=1.2,End=1.2,Tick=true},
+                    new Note{Lane=6,Time=1,End=1.6,X=.9f,EndX=.2f,Segment=true},
+                    new Note{Lane=7,Time=1,End=1.6,X=.2f,EndX=.9f,Segment=true}},false);
+                var demo=new Frame{PreviewChart=song,KnobTargets=true,Notes=song.Notes};
+                Check(demo.ButtonMaskAt(.99)==0 && demo.ButtonMaskAt(1)==51 && demo.ButtonMaskAt(1.04)==50 &&
+                    demo.ButtonMaskAt(1.05)==51 && demo.ButtonMaskAt(1.2)==18 && demo.ButtonMaskAt(1.3)==2 &&
+                    demo.ButtonMaskAt(1.6)==0 && demo.ButtonMaskAt(1.2)==18,"chords, distinct repeated chips, hold and seek");
+                demo.Time=1.2;view.Current=demo;view.DrawToBitmap(image,view.ClientRectangle);
+                Check(image.GetPixel(185,squareRow-3).ToArgb()==Palette.Text.ToArgb() &&
+                    image.GetPixel(134,squareRow-3).ToArgb()!=Palette.Text.ToArgb() &&
+                    image.GetPixel(143,fxRow-4)==litFx &&
+                    image.GetPixel(246,fxRow-4)!=litFx,"automatic BT and FX on the rendered deck");
+                Check(Enumerable.Range(440,squareRow-440).Any(y=>Enumerable.Range(135,50).Any(x=>
+                    image.GetPixel(x,y).ToArgb()==Palette.TurnLeft.ToArgb())) &&
+                    Enumerable.Range(440,squareRow-440).Any(y=>Enumerable.Range(238,50).Any(x=>
+                    image.GetPixel(x,y).ToArgb()==Palette.TurnRight.ToArgb())),"both automatic knob directions on the rendered deck");
+                demo.Time=.99;view.DrawToBitmap(image,view.ClientRectangle);
+                Check(image.GetPixel(185,squareRow-3).ToArgb()!=Palette.Text.ToArgb() &&
+                    image.GetPixel(143,fxRow-4)!=litFx,"seek before hold clears the deck");
+                Check(song.Keys.Count==0 && song.Actions.Count==0,"preview never records its simulated presses");
+                song.RecordKeys(1,8,true);
+                Check(new Frame{ReplayChart=song}.ButtonMaskAt(1.2)==8,"replay deck uses recorded inputs");
             }
         }
         static void CheckComparison(){
@@ -544,31 +570,24 @@ namespace VoltexScope {
             var flat=new TrackProjection(60,800,925,false);var inclined=new TrackProjection(60,800,925,true);
             Check(Math.Abs(flat.Row(.9f)-flat.Row(.8f)-74)<.001 && Math.Abs(flat.Row(.2f)-flat.Row(.1f)-74)<.001 &&
                 inclined.Row(1)-inclined.Row(.9f)<95 && inclined.Row(.1f)>116,"straight linear, gentle perspective near judge");
-            var frame=new Frame{FixedLane=480,Notes=new List<Note>{
-                new Note{Lane=0,Time=1,End=1},
-                new Note{Lane=6,Time=1,End=1,X=.55f,EndX=.95f,Segment=true}}};
-            using(var image=new Bitmap(480,930))
-            using(var g=Graphics.FromImage(image)){
+            var chart=new Chart("Shared track",new List<Note>{new Note{Lane=0,Time=1,End=1},
+                new Note{Lane=6,Time=1,End=1,X=.55f,EndX=.95f,Segment=true}},false);
+            var preview=new Frame{FixedLane=480,Notes=chart.Notes,KnobTargets=true,PreviewChart=chart};
+            var replay=new Frame{FixedLane=480,Notes=chart.Notes,Review=true,Side=InputSide.Hidden};
+            using(var view=new Highway{WorkbenchCanvas=true,Size=new Size(696,655)})
+            using(var demoImage=new Bitmap(view.Width,view.Height))
+            using(var replayImage=new Bitmap(view.Width,view.Height)){
+                float judge=Highway.WorkbenchJudgeFraction*view.Height;
                 foreach(double time in new[]{.1,.2,.7,.8,.9}){
-                    frame.Time=time;g.Clear(Color.Black);
-                    PreviewHighway.Draw(g,frame,SystemFonts.DefaultFont,time,240,300,60,800,800,false);
-                    var c=image.GetPixel(128,(int)Math.Round(60+740*time));
-                    Check(c.R>150 && c.G>150 && c.B>150,"straight preview advances the same pixels in every 100 ms");
-                }
-                {
-                    for(int i=1;i<=59;i++){
-                        frame.Time=i/60.0;
-                        g.Clear(Color.Black);
-                        PreviewHighway.Draw(g,frame,SystemFonts.DefaultFont,frame.Time,240,300,60,800,800);
-                        double horizon=60-740*.78/.22;
-                        double y=horizon+1/((1-frame.Time)/(60-horizon)+frame.Time/(800-horizon));
-                        float width=(float)(300*(.14+.86*(y-60)/740));
-                        int px=(int)(240-.375f*width),py=(int)Math.Round(y);
-                        var chip=image.GetPixel(px,py);
-                        Check(chip.R>150 && chip.G>150 && chip.B>150,"chip advances uniformly on the chart plane");
-                        var laser=image.GetPixel((int)(240+.25f*width),i==60?py-3:py);
-                        Check(laser.B>105 && laser.B>laser.R+25,"slam arrives at the same projected row as the chip");
-                    }
+                    preview.Time=replay.Time=time;
+                    view.Current=preview;view.DrawToBitmap(demoImage,view.ClientRectangle);
+                    view.Current=replay;view.DrawToBitmap(replayImage,view.ClientRectangle);
+                    int row=(int)Math.Round(31+(judge-31)*time);
+                    Check(demoImage.GetPixel(270,row).ToArgb()==Palette.Text.ToArgb(),
+                        "straight demo chip travels equal pixels per 100 ms");
+                    for(int y=31;y<(int)judge+12;y+=3)for(int x=220;x<450;x+=3)
+                        Check(demoImage.GetPixel(x,y)==replayImage.GetPixel(x,y),
+                            "preview and replay share the straight track, note heads, laser and judgment line");
                 }
             }
         }

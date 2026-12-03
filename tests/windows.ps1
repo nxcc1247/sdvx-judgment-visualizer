@@ -84,7 +84,8 @@ if($StudioId){$studio=Get-Process -Id $StudioId}else{
     $oldProfile=$env:VOLTEX_REPLAY_DIR
     $null=New-Item -ItemType Directory -Path $testProfile
     $savedReplayView=if($TestGameView){1}else{0}
-    [IO.File]::WriteAllText((Join-Path $testProfile 'workspace-options.txt'),"0`n$savedReplayView")
+    $savedPreviewView=if($TestGameView){1}else{0} # Legacy workbench perspective or straight.
+    [IO.File]::WriteAllText((Join-Path $testProfile 'workspace-options.txt'),"0`n$savedReplayView`n$savedPreviewView")
     [IO.File]::WriteAllText((Join-Path $testProfile 'judgment.txt'),'strict')
     try{$env:VOLTEX_REPLAY_DIR=$testProfile;$studio=Start-Process -FilePath (Join-Path $project 'VoltexStudio.exe') -ArgumentList ('"'+(Join-Path $PSScriptRoot 'fixtures/judgments.csv')+'"') -PassThru}
     finally{$env:VOLTEX_REPLAY_DIR=$oldProfile}
@@ -123,7 +124,9 @@ function CheckTrackFullscreen([bool]$side) {
     $point={param([double]$f) [intptr](([int]($bounds.Height*.6) -shl 16) -bor [int]($bounds.Width*$f))}
     $a=&$point .24;$b=&$point .67
     $null=[VoltexWindowTest]::SendMessage($barHandle,0x201,1,$a)
+    $null=[VoltexWindowTest]::SendMessage($barHandle,0x202,0,$a)
     $clicked=[VoltexWindowTest]::SendMessage($barHandle,0x400,0,0).ToInt32()
+    $null=[VoltexWindowTest]::SendMessage($barHandle,0x201,1,$a)
     $null=[VoltexWindowTest]::SendMessage($barHandle,0x200,1,$b)
     $null=[VoltexWindowTest]::SendMessage($barHandle,0x202,0,$b)
     Start-Sleep -Milliseconds 250
@@ -275,7 +278,7 @@ try {
         $null=[VoltexWindowTest]::SendMessage($levels,0x101,[intptr]35,[intptr]1)
         if(!(FindControl 'Lv. 20') -or (Description (FindControl '演示谱面')) -notmatch 'MXM\s+20'){throw 'Lv. 20 did not select MXM'}
         Press 'NOV  7'
-        if((Description (FindControl '游戏内练习')) -notmatch 'NOV\s+7' -or (Description (FindControl '演示谱面')) -notmatch 'NOV\s+7'){throw 'Lower difficulty did not reach preview and practice'}
+        if((FindControl '游戏内练习') -or (Description (FindControl '片段演示')) -notmatch 'NOV\s+7' -or (Description (FindControl '演示谱面')) -notmatch 'NOV\s+7'){throw 'Expected only whole-chart and section preview for the selected lower difficulty'}
         $null=[VoltexWindowTest]::SendMessage($levels,0x100,[intptr]36,[intptr]1)
         $null=[VoltexWindowTest]::SendMessage($levels,0x101,[intptr]36,[intptr]1)
         $null=[VoltexWindowTest]::SetText($editHandle,12,[intptr]::Zero,'Powerless 0001')
@@ -312,27 +315,27 @@ try {
             Press '设置'
             if(!(FindControl '谱面演示设置') -or (FindControl '回放轨道') -or (FindControl '显示 S-CRITICAL') -or (FindControl '不显示 S-CRITICAL') -or (FindControl '打开悬浮窗')){throw 'Unexpected preview settings'}
             if((Get-Content -LiteralPath (Join-Path $testProfile 'replay-speed.txt'))[0] -ne 'manual' -or (Test-Path (Join-Path $testProfile 'preview-speed.txt'))){throw 'Replay speed leaked into preview'}
+            if(FindControl '工作台斜轨'){throw 'Retired perspective preview is still selectable'}
             StepView '演示轨道' 38
-            StepView '演示轨道' 38
+            if((Get-Content -LiteralPath (Join-Path $testProfile 'workspace-options.txt'))[2] -ne '0'){throw 'Straight preview was not persisted'}
             if((FindControl '游戏画面回放') -or !(FindControl '谱面与实际按键双轨')){throw 'Straight preview did not select the workbench renderer'}
             StepView '演示轨道' 40
-            StepView '演示轨道' 40
+            if(!(FindControl '游戏画面回放') -or (Get-Content -LiteralPath (Join-Path $testProfile 'workspace-options.txt'))[2] -ne '2'){throw 'Game preview did not return directly from straight view'}
             Press '收起设置'
         }
         Press '本地选曲';WaitForShutter
         AssertWindowButtons 'song select after replay'
         if($TestPreview){
-            $pick=FindControl '游戏内练习'
-            if(!$pick -or (FindControl '手台试打')){throw 'Unexpected gameplay entry in library'}
+            $pick=FindControl '片段演示'
+            if(!$pick -or (FindControl '游戏内练习') -or (FindControl '手台试打')){throw 'Unexpected gameplay entry in library'}
             $null=[VoltexWindowTest]::PostMessage([intptr]$pick.Current.NativeWindowHandle,0xf5,0,0)
             $dialog=$null
             for($i=0;$i -lt 40 -and !$dialog;$i++){
                 Start-Sleep -Milliseconds 100
-                $dialog=FindControl '游戏内片段练习'
+                $dialog=FindControl '演示此段'
             }
-            if(!$dialog){throw 'Missing native game practice range picker'}
-            $demo=$dialog.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'演示此段'))
-            $null=[VoltexWindowTest]::PostMessage([intptr]$demo.Current.NativeWindowHandle,0xf5,0,0)
+            if(!$dialog -or (FindControl '游戏内片段练习') -or (FindControl '应用到游戏') -or (FindControl '切到游戏')){throw 'Expected a local-only preview range picker'}
+            $null=[VoltexWindowTest]::PostMessage([intptr]$dialog.Current.NativeWindowHandle,0xf5,0,0)
             Start-Sleep -Milliseconds 450
             if(!(FindControl '暂停')){throw 'Segment preview did not start'}
             Press '暂停';Press '本地选曲';WaitForShutter

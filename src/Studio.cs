@@ -40,7 +40,7 @@ namespace VoltexScope {
         bool stored;
         readonly ChoiceStrip judgment=new ChoiceStrip("判定显示",new[]{"不显示 S-CRITICAL","显示 S-CRITICAL"}),inputSide=new ChoiceStrip("副轨位置",new[]{"右侧","左侧","隐藏"});
         static readonly string[] TrackViews={"俯视直轨","游戏视角"};
-        readonly ChoiceStrip replayView=new ChoiceStrip("回放轨道",TrackViews),previewView=new ChoiceStrip("演示轨道",new[]{"俯视直轨","工作台斜轨","游戏视角"});
+        readonly ChoiceStrip replayView=new ChoiceStrip("回放轨道",TrackViews),previewView=new ChoiceStrip("演示轨道",TrackViews);
         readonly CheckBox lockInput=new ToggleSwitch("锁定手台"){AccessibleDescription="进入工作台时锁定手台"};
         readonly CheckBox muteGame=new ToggleSwitch("静音游戏"){AccessibleDescription="进入工作台时静音游戏"};
         readonly Label liveGuardStatus=new Label{AutoSize=true,Margin=new Padding(7,11,7,0),ForeColor=Palette.Muted};
@@ -52,7 +52,7 @@ namespace VoltexScope {
         }
         void SaveOptions(){
             GuardState();
-            try{Directory.CreateDirectory(LocalTakes.Root);File.WriteAllLines(OptionsFile,new[]{GuardOptions.ToString(),(replayView.SelectedIndex==0?"0":"2"),previewView.SelectedIndex.ToString()});}
+            try{Directory.CreateDirectory(LocalTakes.Root);File.WriteAllLines(OptionsFile,new[]{GuardOptions.ToString(),(replayView.SelectedIndex==0?"0":"2"),(previewView.SelectedIndex==0?"0":"2")});}
             catch(IOException e){message=e.Message;}
             UpdateView();
         }
@@ -198,13 +198,13 @@ namespace VoltexScope {
                 try{Directory.CreateDirectory(LocalTakes.Root);File.WriteAllText(SideFile,((InputSide)inputSide.SelectedIndex).ToString());}
                 catch(IOException e){message=e.Message;}UpdateView();
             };
-            previewView.SelectedIndex=2;
+            previewView.SelectedIndex=1;
             int flags=3;bool savedView=false;
             try{if(File.Exists(OptionsFile)){
                 var lines=File.ReadAllLines(OptionsFile);int value;
                 if(lines.Length>0 && int.TryParse(lines[0],out value) && value>=0 && value<=3)flags=value;
                 if(lines.Length>1 && int.TryParse(lines[1],out value) && value>=0 && value<=2){savedView=true;replayView.SelectedIndex=value==0?0:1;}
-                if(lines.Length>2 && int.TryParse(lines[2],out value) && value>=0 && value<=2)previewView.SelectedIndex=value;
+                if(lines.Length>2 && int.TryParse(lines[2],out value) && value>=0 && value<=2)previewView.SelectedIndex=value==0?0:1;
             }}catch(IOException){}
             if(!savedView)replayView.SelectedIndex=1;
             lockInput.Checked=(flags&1)!=0;muteGame.Checked=(flags&2)!=0;
@@ -385,7 +385,7 @@ namespace VoltexScope {
             if(animate && root.Visible)Transition(null,change);else change();
         }
         void CloseLibrary(){browser.LeaveLibrary();root.Visible=true;}
-        void PickSong(Song song,SongChart selection,bool practiceInGame){
+        void PickSong(Song song,SongChart selection,bool sectionOnly){
             try{
                 var next=Readers.Load(selection.Path);
                 next.CatalogChain=PreviewChain.CatalogChain(next,selection.MaxExScore);
@@ -396,17 +396,16 @@ namespace VoltexScope {
                     string audioIssue="";
                     try{music.Open(selection.Audio);}catch(Exception e){audioIssue=e.Message;}
                     CloseLibrary();
-                    if(practiceInGame)OpenPractice(song,selection);else TogglePlay();
+                    if(sectionOnly)OpenSectionPreview(song,selection);else TogglePlay();
                     if(audioIssue.Length>0)message=audioIssue;
                     UpdateView();
                 };
-                // the practice range picker opens straight over the library, so it gets no shutter
-                if(practiceInGame)open();
+                if(sectionOnly)open();
                 else Transition(new ShutterCard{Title=song.Title,Artist=song.Artist??"",Kind=selection.Kind,
                     Level=selection.Level>0?selection.Level.ToString("0.#",System.Globalization.CultureInfo.InvariantCulture):""},open);
             }catch(Exception e){MessageBox.Show(this,e.Message,"载入曲目失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
         }
-        void OpenPractice(Song song,SongChart selection){
+        void OpenSectionPreview(Song song,SongChart selection){
             if(chart.Measures.Length<2){message="这份谱面缺少小节时间。";return;}
             using(var box=new PracticeDialog(browser.LibraryRoot,song,selection,chart,Font)){
                 practiceDialog=box;
@@ -415,11 +414,7 @@ namespace VoltexScope {
                     if(result==DialogResult.Retry){
                         previewFrom=chart.Measures[box.First-1];previewUntil=Math.Min(Duration,chart.Measures[box.Last]);
                         mode="片段演示";running=true;Seek(previewFrom);
-                    }else if(result==DialogResult.Yes){
-                        if(gameDesk){WindowState=FormWindowState.Minimized;GameWorkspace.FocusGame(browser.LibraryRoot);}
-                        else if(GameWorkspace.FocusGame(browser.LibraryRoot))WindowState=FormWindowState.Minimized;
-                        else message="片段已写入，请点击 SDVX 主窗口。";
-                    }else if(box.Summary!=null)message=box.Summary;
+                    }
                 }finally{practiceDialog=null;}
             }
         }
@@ -570,13 +565,15 @@ namespace VoltexScope {
             double lane=hi*(chart.Scroll==null?bpm:chart.Scroll.BpmAt(now));
             if(fixedRecordedLane>0){hi=fixedRecordedLane/bpm;lane=fixedRecordedLane;}
             bool review=Reviewing;
-            bool game=(review?replayView.SelectedIndex==1:previewView.SelectedIndex==2) && gameView!=null && !gameView.Failed;
+            bool game=(review?replayView:previewView).SelectedIndex==1 && gameView!=null && !gameView.Failed;
             var frame=new Frame{Time=now,Stamp=frameStamp,ClockRate=clockRate,Moving=running,Tempo=chart.Tempo,Scroll=chart.Scroll,HiSpeed=hi,Side=(InputSide)inputSide.SelectedIndex,
-                Perspective=!review && previewView.SelectedIndex!=0,Strict=judgment.SelectedIndex==1,KnobTargets=!chart.Replay && !chart.Estimated,
+                Strict=judgment.SelectedIndex==1,KnobTargets=!chart.Replay && !chart.Estimated,
                 FixedLane=fixedRecordedLane>0 || chart.Tempo==null?lane:0,Source=mode,
                 Knobs=chart.KnobsAt(now),Mask=chart.MaskAt(now),Corner=corner.SelectedIndex,Monitor=monitor.SelectedIndex};
             var visible=chart.Visible(now-Math.Max(1.5,frame.Behind),now+frame.Ahead+.15).Take(4096).ToList();
-            if(frame.KnobTargets)frame.Knobs=chart.TargetKnobsAt(now);
+            if(frame.KnobTargets){
+                frame.PreviewChart=chart;frame.Mask=chart.PreviewMaskAt(now);frame.Knobs=chart.TargetKnobsAt(now);
+            }
             frame.Notes=visible;
             if(!review && chart.PreviewChain.CatalogVerified)frame.PreviewChain=chart.PreviewChain;
             frame.Review=review;frame.ReplayChart=review?chart:null;var actions=chart.RecentActions(now,128);
