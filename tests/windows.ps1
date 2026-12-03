@@ -74,6 +74,7 @@ if($StudioId){$studio=Get-Process -Id $StudioId}else{
     $oldProfile=$env:VOLTEX_REPLAY_DIR
     $null=New-Item -ItemType Directory -Path $testProfile
     [IO.File]::WriteAllText((Join-Path $testProfile 'workspace-options.txt'),"0`n0")
+    [IO.File]::WriteAllText((Join-Path $testProfile 'judgment.txt'),'strict')
     try{$env:VOLTEX_REPLAY_DIR=$testProfile;$studio=Start-Process -FilePath (Join-Path $project 'VoltexStudio.exe') -ArgumentList ('"'+(Join-Path $PSScriptRoot 'fixtures/judgments.csv')+'"') -PassThru}
     finally{$env:VOLTEX_REPLAY_DIR=$oldProfile}
 }
@@ -144,14 +145,22 @@ try {
     $drawer=FindControl '设置'
     if(!$drawer -or (FindControl '跟随游戏')){throw 'Settings should be hidden until opened'}
     Press '设置';Start-Sleep -Milliseconds 300
-    $judge=FindControl '普通判定'
-    if(!$judge){throw 'Missing judgment mode'}
+    $judge=FindControl '不显示 S-CRITICAL'
+    if(!$judge -or !(FindControl '显示 S-CRITICAL')){throw 'Missing S-CRITICAL display options'}
+    if($testProfile){
+        $summary=FindControl '本局概览'
+        if(!$summary){$summary=FindControl '本局判定'}
+        if((Description $summary) -notmatch 'S-CRITICAL 2，CRITICAL 1'){throw 'Existing display preference was not restored'}
+        $null=[VoltexWindowTest]::SendMessage([intptr]$judge.Current.NativeWindowHandle,0x100,[intptr]38,[intptr]1)
+        $null=[VoltexWindowTest]::SendMessage([intptr]$judge.Current.NativeWindowHandle,0x101,[intptr]38,[intptr]1)
+        $counts=Description $summary
+        if($counts -match 'S-CRITICAL' -or $counts -notmatch 'CRITICAL 3，NEAR 1，ERROR 1'){throw 'Hidden S-CRITICAL counts did not combine'}
+        if((Get-Content -LiteralPath (Join-Path $testProfile 'judgment.txt')) -ne 'normal'){throw 'Hidden setting did not persist'}
+    }
     $null=[VoltexWindowTest]::SendMessage([intptr]$judge.Current.NativeWindowHandle,0x100,[intptr]40,[intptr]1)
     $null=[VoltexWindowTest]::SendMessage([intptr]$judge.Current.NativeWindowHandle,0x101,[intptr]40,[intptr]1)
     if($testProfile -and (Get-Content -LiteralPath (Join-Path $testProfile 'judgment.txt')) -ne 'strict'){throw 'Strict setting did not persist'}
     if($testProfile){
-        $summary=FindControl '本局概览'
-        if(!$summary){$summary=FindControl '本局判定'}
         if(!$summary -or (Description $summary) -notmatch 'S-CRITICAL 2，CRITICAL 1，NEAR 1，ERROR 1'){throw 'Strict recap did not separate both CRITICAL rings'}
         if($TestGameView){
             StepView '回放轨道' 40
@@ -237,7 +246,7 @@ try {
             $inputPreview=FindControl '独立实际按键副轨'
             if(!$gamePreview -or $inputPreview){throw "Expected game preview without an input track. Game=$([bool]$gamePreview) Input=$([bool]$inputPreview) Workbench=$([bool](FindControl '谱面与实际按键双轨'))"}
             Press '设置'
-            if(!(FindControl '谱面演示设置') -or (FindControl '回放轨道') -or (FindControl '严判') -or (FindControl '打开悬浮窗')){throw 'Unexpected preview settings'}
+            if(!(FindControl '谱面演示设置') -or (FindControl '回放轨道') -or (FindControl '显示 S-CRITICAL') -or (FindControl '不显示 S-CRITICAL') -or (FindControl '打开悬浮窗')){throw 'Unexpected preview settings'}
             if((Get-Content -LiteralPath (Join-Path $testProfile 'replay-speed.txt'))[0] -ne 'manual' -or (Test-Path (Join-Path $testProfile 'preview-speed.txt'))){throw 'Replay speed leaked into preview'}
             StepView '演示轨道' 38
             StepView '演示轨道' 38

@@ -38,7 +38,7 @@ namespace VoltexScope {
         bool loadingSpeed;
         readonly Button eventsButton=new GameButton("");
         bool stored;
-        readonly ChoiceStrip judgment=new ChoiceStrip("判定显示",new[]{"普通判定","严判"}),inputSide=new ChoiceStrip("副轨位置",new[]{"右侧","左侧","隐藏"});
+        readonly ChoiceStrip judgment=new ChoiceStrip("判定显示",new[]{"不显示 S-CRITICAL","显示 S-CRITICAL"}),inputSide=new ChoiceStrip("副轨位置",new[]{"右侧","左侧","隐藏"});
         static readonly string[] TrackViews={"俯视直轨","等速斜轨","游戏视角"};
         readonly ChoiceStrip replayView=new ChoiceStrip("回放轨道",TrackViews),previewView=new ChoiceStrip("演示轨道",new[]{"俯视直轨","工作台斜轨","游戏视角"});
         readonly CheckBox lockInput=new ToggleSwitch("锁定手台"){AccessibleDescription="进入工作台时锁定手台"};
