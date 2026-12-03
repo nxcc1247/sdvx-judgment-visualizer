@@ -146,6 +146,7 @@ namespace VoltexScope {
             CheckComparison();
             CheckScrollSpeed();
             CheckChartScroll(dir);
+            CheckLaneCamera(dir);
             CheckPreviewChain(dir);
             CheckReplayChain();
             CheckGameGradeSnapshot();
@@ -568,6 +569,34 @@ namespace VoltexScope {
             File.AppendAllText(save,"\n"+row.Replace("\"a\"","\"b\""));Check(GameSpeed.Read(game)==null,"ambiguous players");
             File.AppendAllText(save,"\n{\"_id\":\"b\",\"$$deleted\":true}");Check(GameSpeed.Read(game)==7.93,"deleted profile");
             File.WriteAllText(save,row.Replace("793","0"));Check(GameSpeed.Read(game)==null,"unknown speed");
+        }
+        // Camera rows, tilt modes and laser widths from a VOX chart, and the roll the lasers produce (measured rules:
+        // amplitude*(left+right-1) for lasers in progress, one amplitude per beat while following, a quarter of that
+        // when returning to level).
+        static void CheckLaneCamera(string dir){
+            string path=Path.Combine(dir,"camera.vox");
+            File.WriteAllText(path,"#FORMAT VERSION\n13\n#END\n#BEAT INFO\n001,01,00\t4\t4\n#END\n#BPM INFO\n001,01,00\t120.0000\t4\n#END\n"+
+                "#TILT MODE INFO\n001,01,00\t0\n003,01,00\t1\n#END\n#SPCONTROLER\n"+
+                "001,01,00\tRealize\t3\t0\t36.12\t60.12\t110.12\t0.00\n001,01,00\tRealize\t4\t0\t0.62\t0.72\t1.03\t0.00\n"+
+                "002,01,00\tCAM_RotX\t2\t192\t0.00\t0.50\t0.00\t0.00\n002,01,00\tCAM_Radi\t2\t0\t0.00\t-0.25\t0.00\t0.00\n"+
+                "002,03,00\tCAM_Radi\t2\tbad\t0.00\t0.75\t0.00\t0.00\n#END\n"+
+                "#TRACK1\n001,01,00\t0.000000\t1\t0\t0\t1\t0\t0\t0\t0\n001,03,00\t1.000000\t2\t0\t0\t1\t0\t0\t0\t0\n#END\n"+
+                "#TRACK8\n004,01,00\t1.000000\t1\t0\t0\t2\t0\t0\t0\t0\n004,02,00\t0.000000\t2\t0\t0\t2\t0\t0\t0\t0\n#END\n"+
+                "#TRACK3\n001,01,00\t0\t0\n006,01,00\t0\t0\n#END\n");
+            var c=Readers.Load(path);var camera=c.Camera;
+            Check(camera.PitchAt(1)==0 && Math.Abs(camera.PitchAt(3)-.25)<1e-6 && camera.PitchAt(5)==.5f &&
+                camera.ZoomAt(1.9)==0 && camera.ZoomAt(2)==-.25f && camera.ZoomAt(9)==-.25f,"lane pitch ramps and zoom steps; a malformed row is skipped");
+            var lasers=c.Notes.Where(n=>n.Segment).ToList();
+            Check(lasers.Any(n=>n.Lane==6 && !n.Wide) && lasers.Any(n=>n.Lane==7 && n.Wide),"wide laser flag");
+            Check(Math.Abs(camera.RollAt(.5)-5)<.3 && Math.Abs(camera.RollAt(1)-10)<.3,"left laser rolls the lane right side down");
+            Check(Math.Abs(camera.RollAt(2)-5)<.3 && camera.RollAt(3.5)==0,"lane levels at one amplitude per four beats");
+            Check(camera.RollAt(6.5)<-16 && camera.RollAt(6.5)>-17,"tilt mode 1 takes the second Realize amplitude");
+            var copy=c.CopyForInput();
+            Check(copy.Camera==camera && copy.Notes.Count(n=>n.Wide)==1,"input copy keeps the camera and laser widths");
+            using(var stream=new MemoryStream()){
+                Readers.WriteRecord(c,stream);stream.Position=0;var take=Readers.ReadCsv(stream,"take",true);
+                Check(take.Camera.PitchAt(5)==0 && Math.Abs(take.Camera.RollAt(1)-10)<.3,"a take without its chart still rolls with its lasers");
+            }
         }
         static void CheckLaserRibbon(){
             foreach(int lane in new[]{6,7}){

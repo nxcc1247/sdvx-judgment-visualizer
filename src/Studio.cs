@@ -418,18 +418,23 @@ namespace VoltexScope {
                 if(c.SongId!=0)try{song=browser.FindSong(c.SongId);}
                 catch(IOException){}catch(UnauthorizedAccessException){}catch(FormatException){}catch(System.Xml.XmlException){}
                 var difficulty=song==null?null:song.Charts.FirstOrDefault(x=>x.Kind==c.Difficulty);
-                if(privateTake && c.Estimated && difficulty!=null){
+                // A take keeps the play times of the installed chart, so its lane camera and laser widths apply as they are.
+                // Practice takes play a cut of the chart and keep the camera traced from their own lasers.
+                Chart source=null;
+                if(c.Replay && c.PracticeSound=="" && difficulty!=null)try{
+                    source=Readers.Load(difficulty.Path);
+                    c.Camera=source.Camera;
+                    MarkWideLasers(c,source);
+                }catch(IOException){}catch(UnauthorizedAccessException){}catch(FormatException){} // the take still plays with the default camera
+                if(privateTake && c.Estimated && source!=null){
                     // Older takes lack the VOX judgement grid. Only restore it from an identical chart.
-                    if(c.Measures.Length==0)try{
-                        var source=Readers.Load(difficulty.Path);
-                        if(c.Notes.Count==source.Notes.Count && c.Notes.Zip(source.Notes,(a,b)=>a.Lane==b.Lane && a.Time==b.Time && a.End==b.End && a.X==b.X && a.EndX==b.EndX).All(same=>same)){
-                            c.Measures=source.Measures;
-                            for(int i=0;i<c.Notes.Count;i++)c.Notes[i].TickBeats=source.Notes[i].TickBeats;
-                            if(c.ReferenceBpm==0){c.Scroll=source.Scroll;c.ReferenceBpm=source.ReferenceBpm;}
-                        }
-                    }catch(IOException){}catch(UnauthorizedAccessException){}catch(FormatException){}
-                    if(c.PracticeSound=="")c.CatalogChain=PreviewChain.CatalogChain(c,difficulty.MaxExScore);
+                    if(c.Measures.Length==0 && c.Notes.Count==source.Notes.Count && c.Notes.Zip(source.Notes,(a,b)=>a.Lane==b.Lane && a.Time==b.Time && a.End==b.End && a.X==b.X && a.EndX==b.EndX).All(same=>same)){
+                        c.Measures=source.Measures;
+                        for(int i=0;i<c.Notes.Count;i++)c.Notes[i].TickBeats=source.Notes[i].TickBeats;
+                        if(c.ReferenceBpm==0){c.Scroll=source.Scroll;c.ReferenceBpm=source.ReferenceBpm;}
+                    }
                 }
+                if(privateTake && c.Estimated && difficulty!=null && c.PracticeSound=="")c.CatalogChain=PreviewChain.CatalogChain(c,difficulty.MaxExScore);
                 CloseLibrary();SetChart(c,c.AutoTiming=="game"?"游戏逐拍判定":c.AutoTiming=="scene"?"游戏回放（场景粗对时）":c.AutoTiming=="matched"?"游戏回放（打击估算对时）":c.Estimated?"估算回放":c.Replay?"判定记录":"谱面预览",false);
                 stored=privateTake;lastGameTake=privateTake?file:null;
                 if(c.PracticeSound!=""){string track=LocalTakes.PracticeAudioPath(c.PracticeSound);if(File.Exists(track))music.Open(track);else message="本机缺少这次练习的音轨。";}
@@ -440,6 +445,15 @@ namespace VoltexScope {
                     }else message="本局回放已载入，本机曲库未找到对应音轨。";}
             }
             catch(Exception e){MessageBox.Show(this,e.Message,"打开失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+        }
+        // Recorded takes do not say which lasers are wide; take it from the installed chart by lane and start time
+        // (within 2 ms). A slam and the segment after it start together and belong to the same laser.
+        static void MarkWideLasers(Chart take,Chart source){
+            var wide=new HashSet<long>();
+            Func<int,long,long> key=(lane,ms)=>lane*1000000000L+ms;
+            foreach(var n in source.Notes.Where(n=>n.Segment && n.Wide))
+                for(long d=-2;d<=2;d++)wide.Add(key(n.Lane,(long)Math.Round(n.Time*1000)+d));
+            foreach(var n in take.Notes.Where(n=>n.Segment))n.Wide=wide.Contains(key(n.Lane,(long)Math.Round(n.Time*1000)));
         }
         void SetChart(Chart value,string name,bool autoPlay){
             ClosePicture();ShowSettings(false);

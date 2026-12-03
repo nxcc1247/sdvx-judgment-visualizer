@@ -90,6 +90,7 @@ namespace VoltexScope {
         public double TickBeats {get;set;} // Optional VOX judgement spacing for a chart preview.
         public float X, EndX;
         public bool Segment, Tick;
+        public bool Wide; // a VOX laser drawn across twice the usual range
         public double? Hit, Offset;
         public string Grade = "";
         public bool Chip { get { return Lane < 6 && !Tick && !Segment && End == Time; } }
@@ -135,6 +136,12 @@ namespace VoltexScope {
         internal ReplayChain ReplayChain {get{return replayChain??(replayChain=new ReplayChain(this));}}
         PreviewChain previewChain;
         internal PreviewChain PreviewChain {get{return previewChain??(previewChain=new PreviewChain(this));}}
+        LaneCamera camera;
+        // VOX charts carry their own camera; any other chart still rolls with its lasers.
+        internal LaneCamera Camera {
+            get{if(camera==null){camera=new LaneCamera();camera.TraceRoll(Notes,Tempo);}return camera;}
+            set{camera=value;}
+        }
         public int SongId;
         public string Difficulty="";
         public double HiSpeed=3,FixedLane,EndOfTake=0;
@@ -331,7 +338,7 @@ namespace VoltexScope {
         }}
         public Chart CopyForInput() {
             return new Chart(Title,Notes.Select(n=>new Note{Lane=n.Lane,Time=n.Time,End=n.End,X=n.X,EndX=n.EndX,
-                Segment=n.Segment,Tick=n.Tick,TickBeats=n.TickBeats}).ToList(),false){Estimated=true,Measures=Measures,CatalogChain=CatalogChain,Tempo=Tempo,Scroll=Scroll,ReferenceBpm=ReferenceBpm,SongId=SongId,Difficulty=Difficulty,HiSpeed=HiSpeed,FixedLane=FixedLane,SpeedMode=SpeedMode,SpeedValue=SpeedValue};
+                Segment=n.Segment,Tick=n.Tick,Wide=n.Wide,TickBeats=n.TickBeats}).ToList(),false){Estimated=true,camera=camera,Measures=Measures,CatalogChain=CatalogChain,Tempo=Tempo,Scroll=Scroll,ReferenceBpm=ReferenceBpm,SongId=SongId,Difficulty=Difficulty,HiSpeed=HiSpeed,FixedLane=FixedLane,SpeedMode=SpeedMode,SpeedValue=SpeedValue};
         }
         int missCursor;
         public void MarkMisses(double now){

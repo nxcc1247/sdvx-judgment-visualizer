@@ -171,7 +171,7 @@ namespace VoltexScope {
         }
         static Chart ReadVox(string path) {
             var rows=new List<Row>(); string section=""; int maxMeasure=1, format=0, resolution=48;
-            bool constantScroll=false;double referenceBpm=0;var speedChanges=new List<Row>();
+            bool constantScroll=false;double referenceBpm=0;var speedChanges=new List<Row>();var cameraRows=new List<Row>();
             foreach(var raw in File.ReadLines(path)) {
                 var line=raw.Split(new[]{"//"},2,StringSplitOptions.None)[0].Trim();
                 if(line.Length==0) continue;
@@ -202,12 +202,22 @@ namespace VoltexScope {
                     if(option.Length==2 && option[0]=="RepresentativeBpm"){referenceBpm=Number(option[1]);if(referenceBpm<=0 || referenceBpm>10000)throw new FormatException("基准 BPM 无效。");}
                     continue;
                 }
-                bool control=section=="#SPCONTROLER" || section=="#LOCKED_SPCONTROLER";
-                if(!control && section!="#BEAT INFO" && section!="#BPM INFO" &&
+                bool control=section=="#SPCONTROLER" || section=="#LOCKED_SPCONTROLER",tiltMode=section=="#TILT MODE INFO";
+                if(!control && !tiltMode && section!="#BEAT INFO" && section!="#BPM INFO" &&
                     !(section.Length==7 && section.StartsWith("#TRACK") && section[6]>='1' && section[6]<='8')) continue;
                 var fields=line.Split((char[])null,StringSplitOptions.RemoveEmptyEntries);
-                if(control && (fields.Length<5 || fields[1]!="ManualSpeed" || fields[2]!="0" || fields[3]!="0"))continue;
+                bool lens=control && fields.Length>=7 && (fields[1]=="CAM_RotX" || fields[1]=="CAM_Radi" || fields[1]=="Realize" && fields[2]=="3");
+                if(control && !lens && (fields.Length<5 || fields[1]!="ManualSpeed" || fields[2]!="0" || fields[3]!="0"))continue;
+                if(tiltMode && fields.Length<2)continue;
                 var ts=fields[0].Split(',');
+                if(lens || tiltMode){
+                    // camera rows are optional; one with an unusable position is dropped rather than refusing the chart
+                    int m,beat,sub;
+                    if(ts.Length==3 && int.TryParse(ts[0],NumberStyles.Integer,Inv,out m) && int.TryParse(ts[1],NumberStyles.Integer,Inv,out beat) &&
+                        int.TryParse(ts[2],NumberStyles.Integer,Inv,out sub) && m>=1 && m<=10000 && beat>=1 && beat<=192 && sub>=0 && sub<=100000)
+                        cameraRows.Add(new Row{Section=section,Fields=fields,M=m,Beat=beat,Sub=sub});
+                    continue;
+                }
                 if(ts.Length!=3 || fields.Length<2) throw new FormatException("VOX 行格式错误 " + line);
                 var row=new Row {Section=section,Fields=fields,M=Int(ts[0]),Beat=Int(ts[1]),Sub=Int(ts[2])};
                 if(row.M<1 || row.M>10000 || row.Beat<1 || row.Beat>192 || row.Sub<0 || row.Sub>100000)
@@ -238,7 +248,7 @@ namespace VoltexScope {
             };
             int[] lanes={6,4,0,1,2,3,5,7}; var notes=new List<Note>();
             foreach(var group in rows.Where(r=>r.Section.StartsWith("#TRACK")).GroupBy(r=>r.Section[6]-'1')) {
-                int lane=lanes[group.Key]; Row prev=null; float prevX=0;
+                int lane=lanes[group.Key]; Row prev=null; float prevX=0; bool prevWide=false;
                 bool normalized=format>=12 || group.Any(r=>r.Fields[1].Contains(".") && Number(r.Fields[1])<=1)
                     && group.All(r=>Number(r.Fields[1])<=1);
                 foreach(var r in group.OrderBy(tick)) {
@@ -251,8 +261,8 @@ namespace VoltexScope {
                         if(r.Fields.Length<3)throw new FormatException("激光节点缺少类型。");
                         int flag=Int(r.Fields[2]); float x=(float)(Number(r.Fields[1])/(normalized?1:127));
                         if(prev!=null && flag!=1)notes.Add(new Note{Lane=lane,Time=seconds(tick(prev)),End=t,
-                            X=prevX,EndX=x,Segment=true,TickBeats=TickBeats(prev,format>=13?10:9,resolution)});
-                        prev=(flag==2)?null:r; prevX=x;
+                            X=prevX,EndX=x,Segment=true,Wide=prevWide,TickBeats=TickBeats(prev,format>=13?10:9,resolution)});
+                        prev=(flag==2)?null:r; prevX=x; prevWide=r.Fields.Length>5 && r.Fields[5]=="2";
                     }
                 }
             }
@@ -275,7 +285,37 @@ namespace VoltexScope {
                 }
                 chart.Scroll=new TempoMap(true,rates.ToArray());
             }
+            chart.Camera=ReadCamera(cameraRows.Where(r=>r.M<=maxMeasure),tick,seconds);
+            chart.Camera.TraceRoll(chart.Notes,chart.Tempo);
             return chart;
+        }
+        // The lane camera only changes how the play screen looks, so a malformed row is skipped instead of
+        // refusing the chart.
+        static LaneCamera ReadCamera(IEnumerable<Row> rows,Func<Row,double> tick,Func<double,double> seconds){
+            var pitch=new List<LaneCamera.Ramp>();var zoom=new List<LaneCamera.Ramp>();
+            var modes=new List<KeyValuePair<double,int>>();float[] amplitudes=null;
+            Func<string,double,double,double?> read=(s,low,high)=>{
+                double v;
+                return double.TryParse(s,NumberStyles.Float,Inv,out v) && v>=low && v<=high?v:(double?)null;
+            };
+            foreach(var r in rows){
+                double at=tick(r);
+                if(r.Section=="#TILT MODE INFO"){
+                    var mode=read(r.Fields[1],0,2);
+                    if(mode.HasValue && mode.Value==Math.Floor(mode.Value))modes.Add(new KeyValuePair<double,int>(seconds(at),(int)mode.Value));
+                    continue;
+                }
+                if(r.Fields[1]=="Realize"){
+                    var values=r.Fields.Skip(4).Take(3).Select(s=>read(s,0,1000)).ToArray();
+                    if(values.Length==3 && values.All(v=>v.HasValue))amplitudes=values.Select(v=>(float)v.Value).ToArray();
+                    continue;
+                }
+                var length=read(r.Fields[3],0,1000000);var from=read(r.Fields[4],-10,10);var to=read(r.Fields[5],-10,10);
+                if(!length.HasValue || !from.HasValue || !to.HasValue)continue;
+                var ramp=new LaneCamera.Ramp(seconds(at),seconds(at+length.Value),(float)from.Value,(float)to.Value);
+                (r.Fields[1]=="CAM_RotX"?pitch:zoom).Add(ramp);
+            }
+            return new LaneCamera(pitch,zoom,modes,amplitudes);
         }
     }
 }

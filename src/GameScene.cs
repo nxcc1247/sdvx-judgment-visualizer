@@ -10,12 +10,18 @@ namespace VoltexScope {
     }
 
     // Draws the play screen in the game's 1080x1920 portrait coordinates from the locally installed game's textures.
-    // Track geometry was measured from a direct capture: lane width grows linearly with y, L(y)=0.2365*(y-598.4).
+    // Track geometry was measured from a direct capture at CAM_RotX 0 and CAM_Radi -0.25: lane width grows linearly
+    // with y, L(y)=0.2365*(y-598.4). The chart's camera moves that lane; see LaneCamera and SetLens.
     internal sealed class GameScene : IDisposable {
         internal const float W=1080,H=1920;
-        internal const float CritY=1355,FarY=662;
-        const float Horizon=598.4f,Margin=.69f;
+        internal const float CritY=1355,FarY=662; // the far end at the reference camera, also used to place the side track
+        const float Horizon=598.4f,Margin=.69f,ReferenceZoom=-.25f;
         static readonly float LaneAtCrit=.2365f*(CritY-Horizon),A=(CritY-Horizon)/(FarY-Horizon)-1;
+        // A pinhole camera with its principal point at the screen centre fits the measured horizons for every pitch.
+        const double Focal=1663,CentreY=960;
+        static readonly double CritRay=Math.Atan((CritY-CentreY)/Focal),RestAngle=CritRay-Math.Atan((Horizon-CentreY)/Focal);
+        // Lens of the frame being drawn: horizon line, lane width at the judgement line, depth factor, and roll.
+        float horizon=Horizon,laneAtCrit=LaneAtCrit,depth=A,near=-.06f,rollCos=1,rollSin=0;
         const string Notes="ver06/game_notes:",Lane="ver06/game_lane:",Effect="ver06/game_effect:",Hud="ver07/game_hud:",
             Line="ver07/game_nemsys:",Level="ver07/psd_level:",Stage="game_bg/gmbg_0103_space:";
         readonly GameSkin skin;
@@ -26,10 +32,31 @@ namespace VoltexScope {
         internal GameScene(GameSkin skin){this.skin=skin;}
 
         struct P {public float X,Y,Wc;}
-        static P Floor(float u,float v){float w=1+A*v,r=1/w;return new P{X=W/2+u*LaneAtCrit*r,Y=Horizon+(CritY-Horizon)*r,Wc=w};}
+        // Lane position u (lane widths from the centre) and depth v (0 at the judgement line, 1 at the far end) on screen.
+        // Roll turns the picture about the screen centre; it is applied before the homogeneous divide, so textures stay
+        // perspective correct.
+        P Floor(float u,float v){
+            float w=1+depth*v,r=1/w,x=u*laneAtCrit*r,y=horizon+(CritY-horizon)*r-(float)CentreY;
+            return new P{X=W/2+x*rollCos-y*rollSin,Y=(float)CentreY+x*rollSin+y*rollCos,Wc=w};
+        }
+        // CAM_RotX below zero closes the angle between the lane and the line of sight until the lane is edge-on at -1;
+        // above zero it opens 14 degrees per unit. CAM_Radi moves the camera along the ray to the judgement line, which
+        // scales the lane by exp(-0.611 per unit) and leaves the horizon in place. The depth factor carries an extra
+        // exp(-0.55*pitch) seen in the captures.
+        void SetLens(float pitch,float zoom,float roll){
+            double angle=pitch<0?RestAngle*(1+Math.Max(-.995,pitch)):RestAngle+pitch*14*Math.PI/180;
+            double ray=Math.Max(-80*Math.PI/180,CritRay-angle);
+            horizon=(float)(CentreY+Focal*Math.Tan(ray));
+            float scale=(float)Math.Exp(-.611*(zoom-ReferenceZoom));
+            laneAtCrit=LaneAtCrit*scale;
+            depth=(float)(A*scale*Math.Cos(ray)/Math.Cos(CritRay-RestAngle)*Math.Exp(-.55*pitch));
+            near=-Math.Min(.06f,.65f/depth); // keep the near edge in front of the camera when it moves in close
+            rollCos=(float)Math.Cos(roll*Math.PI/180);rollSin=(float)Math.Sin(roll*Math.PI/180);
+        }
         static void V(P p,float s,float t){GL.glTexCoord2f(s,t);GL.glVertex4f(p.X*p.Wc,p.Y*p.Wc,0,p.Wc);}
         static float LaneU(int lane){return lane<4?lane-1.5f:lane==4?-1:1;}
-        static float KnobU(float x){return (x-.5f)*2*(2+Margin/2);}
+        // A wide laser spans twice the usual range, past the lane edges.
+        static float KnobU(float x,bool wide){return (x-.5f)*2*(2+Margin/2)*(wide?2:1);}
         static void Alpha(){GL.glBlendFunc(GL.SRC_ALPHA,GL.ONE_MINUS_SRC_ALPHA);}
         static void Add(){GL.glBlendFunc(GL.SRC_ALPHA,GL.ONE);}
 
@@ -49,13 +76,13 @@ namespace VoltexScope {
             textures[path]=t;return t;
         }
         static void Bind(GlTexture t){if(t==null){GL.glDisable(GL.TEXTURE_2D);return;}GL.glEnable(GL.TEXTURE_2D);GL.glBindTexture(GL.TEXTURE_2D,t.Id);}
-        static void FloorQuad(GlTexture t,float u0,float u1,float v0,float v1){
+        void FloorQuad(GlTexture t,float u0,float u1,float v0,float v1){
             Bind(t);GL.glBegin(GL.QUADS);V(Floor(u0,v0),0,1);V(Floor(u1,v0),1,1);V(Floor(u1,v1),1,0);V(Floor(u0,v1),0,0);GL.glEnd();
         }
-        static void Ribbon(GlTexture t,float x0,float x1,float v0,float v1,float half){
+        void Ribbon(GlTexture t,float x0,float x1,float v0,float v1,float half){
             Bind(t);GL.glBegin(GL.QUADS);V(Floor(x0-half,v0),0,.5f);V(Floor(x0+half,v0),1,.5f);V(Floor(x1+half,v1),1,.5f);V(Floor(x1-half,v1),0,.5f);GL.glEnd();
         }
-        static void Slam(GlTexture t,float l,float r,float v0,float v1){
+        void Slam(GlTexture t,float l,float r,float v0,float v1){
             Bind(t);GL.glBegin(GL.QUADS);V(Floor(l,v0),.5f,1);V(Floor(r,v0),.5f,1);V(Floor(r,v1),.5f,0);V(Floor(l,v1),.5f,0);GL.glEnd();
         }
         static void Rect(GlTexture t,float x,float y,float w,float h,float alpha=1,float bottom=1){
@@ -120,6 +147,9 @@ namespace VoltexScope {
             if(Math.Abs(scale-pixelScale)>.01f){foreach(var l in labels.Values){int id=l.Id;GL.glDeleteTextures(1,ref id);}labels.Clear();pixelScale=scale;}
             double now=f.ScreenTime;float origin=(float)f.Units(now);
             Func<double,float> vOf=t=>(float)((f.Units(t)-origin)/8);
+            var source=chart??f.ReplayChart;
+            if(source==null)SetLens(0,ReferenceZoom,0);
+            else{var camera=source.Camera;SetLens(camera.PitchAt(now),camera.ZoomAt(now),camera.RollAt(now));}
             DrawStage(now);
             DrawTrack();
             var pressed=f.ReplayChart==null?f.Mask:f.ReplayChart.MaskAt(now);
@@ -151,14 +181,14 @@ namespace VoltexScope {
         }
         void DrawTrack(){
             float edge=2+Margin;
-            GL.glColor4f(0,0,0,.82f);FloorQuad(null,-edge,edge,-.06f,1);
-            GL.glColor4f(.02f,.09f,.16f,.55f);FloorQuad(null,-edge,-2,-.06f,1);
-            GL.glColor4f(.16f,.02f,.10f,.55f);FloorQuad(null,2,edge,-.06f,1);
-            for(int i=-1;i<=1;i++){float c=i==0?.42f:.36f;GL.glColor4f(c,c,c,.9f);FloorQuad(null,i-.011f,i+.011f,-.06f,1);}
-            GL.glColor4f(.15f,.55f,.85f,1);FloorQuad(null,-2.012f,-1.988f,-.06f,1);
-            GL.glColor4f(.85f,.25f,.6f,1);FloorQuad(null,1.988f,2.012f,-.06f,1);
-            Add();GL.glColor4f(.2f,.75f,1,1);FloorQuad(null,-edge-.03f,-edge+.035f,-.06f,1);
-            GL.glColor4f(1,.3f,.8f,1);FloorQuad(null,edge-.035f,edge+.03f,-.06f,1);GL.glColor4f(1,1,1,1);Alpha();
+            GL.glColor4f(0,0,0,.82f);FloorQuad(null,-edge,edge,near,1);
+            GL.glColor4f(.02f,.09f,.16f,.55f);FloorQuad(null,-edge,-2,near,1);
+            GL.glColor4f(.16f,.02f,.10f,.55f);FloorQuad(null,2,edge,near,1);
+            for(int i=-1;i<=1;i++){float c=i==0?.42f:.36f;GL.glColor4f(c,c,c,.9f);FloorQuad(null,i-.011f,i+.011f,near,1);}
+            GL.glColor4f(.15f,.55f,.85f,1);FloorQuad(null,-2.012f,-1.988f,near,1);
+            GL.glColor4f(.85f,.25f,.6f,1);FloorQuad(null,1.988f,2.012f,near,1);
+            Add();GL.glColor4f(.2f,.75f,1,1);FloorQuad(null,-edge-.03f,-edge+.035f,near,1);
+            GL.glColor4f(1,.3f,.8f,1);FloorQuad(null,edge-.035f,edge+.03f,near,1);GL.glColor4f(1,1,1,1);Alpha();
             GL.glDisable(GL.TEXTURE_2D);
             var a=Floor(-edge-.1f,.55f);var b=Floor(edge+.1f,.55f);var c2=Floor(edge+.1f,1.01f);var d=Floor(-edge-.1f,1.01f);
             GL.glBegin(GL.QUADS);GL.glColor4f(.01f,.015f,.04f,0);GL.glVertex2f(a.X,a.Y);GL.glVertex2f(b.X,b.Y);
@@ -167,15 +197,15 @@ namespace VoltexScope {
         void DrawNotes(Frame f,double now,Func<double,float> vOf){
             foreach(var fx in new[]{true,false}){
                 foreach(var n in f.Notes.Where(n=>!n.Segment && !n.Tick && n.Lane<6 && (n.Lane>=4)==fx).OrderByDescending(n=>n.Time)){
-                    float u=LaneU(n.Lane),half=fx?1f:.5f,v0=Math.Max(-.06f,vOf(n.Time)),v1=Math.Min(1f,vOf(n.End));
-                    if(v1<-.06f || v0>1)continue;
+                    float u=LaneU(n.Lane),half=fx?1f:.5f,v0=Math.Max(near,vOf(n.Time)),v1=Math.Min(1f,vOf(n.End));
+                    if(v1<near || v0>1)continue;
                     if(n.End>n.Time && !f.Review){
                         bool holding=n.Time<now && n.End>now;
                         var body=Tex(Notes+(fx?(holding?"notes_FX_long_onlp":"notes_FX_long_lp"):(holding?"notes_BT_long_onlp":"notes_BT_long_lp")));
                         float bw=fx?.98f:.46f;GL.glColor4f(1,1,1,fx?.7f:.9f);FloorQuad(body,u-bw,u+bw,Math.Max(0,v0),v1);GL.glColor4f(1,1,1,1);
                     }else if(n.Time>=now-.01 || f.Review){
                         float cv=vOf(n.Time);
-                        if(cv<-.06f || cv>1)continue;
+                        if(cv<near || cv>1)continue;
                         FloorQuad(Tex(Notes+(fx?"notes_FX_chip":"notes_BT_chip")),u-half*.97f,u+half*.97f,cv-.0042f,cv+.0042f);
                     }
                 }
@@ -189,12 +219,12 @@ namespace VoltexScope {
                 foreach(var s in f.Lasers){
                     if(s.Lane!=lane || s.End<now || vOf(s.Time)>1)continue;
                     if(s.End==s.Time){
-                        float v=vOf(s.Time),x0=KnobU(s.X),x1=KnobU(s.EndX);
+                        float v=vOf(s.Time),x0=KnobU(s.X,s.Wide),x1=KnobU(s.EndX,s.Wide);
                         Slam(slam,Math.Min(x0,x1)-half,Math.Max(x0,x1)+half,v,v+.012f);
                         continue;
                     }
                     double start=Math.Max(now,s.Time);
-                    float x=KnobU(PreviewHighway.PositionAt(f.Tempo,s,start,s.X)),depth=vOf(start);
+                    float x=KnobU(PreviewHighway.PositionAt(f.Tempo,s,start,s.X),s.Wide),depth=vOf(start);
                     // Split at timing changes so the ribbon and the cursor use the same position
                     // at the line even across a BPM change or a visual scroll stop.
                     IEnumerable<double> ends=new[]{s.End};
@@ -204,7 +234,7 @@ namespace VoltexScope {
                         ends=changes.Concat(ends);
                     }
                     foreach(double end in ends){
-                        float nextDepth=vOf(end),nextX=KnobU(PreviewHighway.PositionAt(f.Tempo,s,end,s.EndX));
+                        float nextDepth=vOf(end),nextX=KnobU(PreviewHighway.PositionAt(f.Tempo,s,end,s.EndX),s.Wide);
                         if(nextDepth>depth){
                             float far=Math.Min(1,nextDepth);
                             Ribbon(body,x,x+(nextX-x)*(far-depth)/(nextDepth-depth),depth,far,half);
@@ -223,7 +253,7 @@ namespace VoltexScope {
         void DrawReview(Frame f,Func<double,float> vOf){
             Color early=Color.FromArgb(255,96,150),late=Color.FromArgb(80,205,255);
             var used=new List<RectangleF>();
-            Func<float,float> scaleAt=v=>Math.Max(.8f,(float)Math.Pow(1/(1+A*Math.Max(0,v)),.45));
+            Func<float,float> scaleAt=v=>Math.Max(.8f,(float)Math.Pow(1/(1+depth*Math.Max(0,v)),.45));
             foreach(var n in f.Notes.Where(n=>n.Lane<6 && !n.Segment)){
                 bool error=f.MissedHeads.Contains(n);string grade=error?"MISS":n.Hit.HasValue?n.Feedback(f.Strict):"";
                 if(grade=="")continue;
@@ -249,24 +279,42 @@ namespace VoltexScope {
             }
             foreach(var m in f.LaserMisses){
                 float v=vOf(m.Time);if(v<-.04f || v>.95f)continue;
-                var p=Floor(KnobU(m.X)+Margin/2,v);float sc=scaleAt(v);
+                var p=Floor(KnobU(m.X,false)+Margin/2,v);float sc=scaleAt(v);
                 var box=new RectangleF(p.X,p.Y-22*sc,150*sc,40*sc);if(used.Any(box.IntersectsWith))continue;used.Add(box);
                 Fill(p.X+4*sc,p.Y-19*sc,136*sc,32*sc,0,0,0,.62f);Sprite(Tex(Effect+"ef_error"),p.X+70*sc,p.Y-4*sc,140*sc,29*sc);
             }
         }
+        // The judgement line rolls with the lane; the controller below it is part of the cabinet and stays level.
         void DrawLine(){
-            float edge=2+Margin,left=Floor(-edge-.25f,0).X,right=Floor(edge+.25f,0).X;
-            Add();Rect(Tex(Line+"hantei_line02"),left,CritY-16,right-left,32,.95f);
-            Fill(left,CritY-2,right-left,4,1,.97f,.9f,.95f);
-            Rect(Tex(Line+"hantei_line01"),left+40,CritY+5,right-left-80,9,.9f);Alpha();
+            float edge=2+Margin;
+            var left=Floor(-edge-.25f,0);var right=Floor(edge+.25f,0);
+            var line=new Frame2(left,right);
+            Add();line.Quad(Tex(Line+"hantei_line02"),0,line.Length,-16,16,.95f);
+            line.Quad(null,0,line.Length,-2,2,.95f,1,.97f,.9f);
+            line.Quad(Tex(Line+"hantei_line01"),40,line.Length-40,5,14,.9f);Alpha();
             var pad=Tex(Controller);
             if(pad!=null){float pw=1250,ph=pw*pad.H/pad.W;Rect(pad,W/2-pw/2,CritY-48,pw,ph);}
+        }
+        // Screen axes anchored at a point: x runs along a projected direction, y is the perpendicular pointing down
+        // when x points right. Parts drawn in this frame turn with the lane's roll.
+        struct Frame2 {
+            public float Ox,Oy,Ax,Ay,Nx,Ny,Length;
+            public Frame2(P from,P to){
+                Ox=from.X;Oy=from.Y;float dx=to.X-from.X,dy=to.Y-from.Y;Length=(float)Math.Sqrt(dx*dx+dy*dy);
+                Ax=dx/Length;Ay=dy/Length;Nx=-Ay;Ny=Ax;
+            }
+            void Corner(float x,float y,float s,float t){GL.glTexCoord2f(s,t);GL.glVertex2f(Ox+Ax*x+Nx*y,Oy+Ay*x+Ny*y);}
+            // Texture over x0..x1 along the axis and y0..y1 across it; x1<x0 mirrors the texture.
+            public void Quad(GlTexture t,float x0,float x1,float y0,float y1,float alpha,float r=1,float g=1,float b=1){
+                Bind(t);GL.glColor4f(r,g,b,alpha);GL.glBegin(GL.QUADS);
+                Corner(x0,y0,0,0);Corner(x1,y0,1,0);Corner(x1,y1,1,1);Corner(x0,y1,0,1);GL.glEnd();GL.glColor4f(1,1,1,1);
+            }
         }
         void DrawCursors(Knobs knobs){
             foreach(var side in new[]{0,1}){
                 var k=side==0?knobs.Left:knobs.Right;
                 if(!k.Position.HasValue)continue;
-                var p=Floor(KnobU(k.Position.Value),0);
+                var p=Floor(KnobU(k.Position.Value,false),0);
                 Add();Sprite(Tex(Effect+(side==0?"ef_cursor_sb":"ef_cursor_sr")),p.X,p.Y-72,182,152,.6f);
                 Sprite(Tex(Effect+(side==0?"cursor_color_blue":"cursor_color_red")),p.X,p.Y-12,98,98);
                 // The native arrow texture is the left half of the marker. Mirror it about the laser centre.
