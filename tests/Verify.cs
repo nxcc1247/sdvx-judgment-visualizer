@@ -130,9 +130,9 @@ namespace VoltexScope {
             CheckDeck();
             CheckComparison();
             CheckScrollSpeed();
-            CheckReplayLayout();
             CheckChartScroll(dir);
             CheckPreviewChain(dir);
+            CheckReplayChain();
             var ix=new Song{Title="IX",Id=393,SearchKey="IX TAKA"};
             var mix=new Song{Title="Powerless Mix",Id=1,SearchKey="POWERLESS MIX"};
             ix.Charts.Add(new SongChart{Kind="MXM",Level=20});ix.Charts.Add(new SongChart{Kind="NOV",Level=6});
@@ -484,44 +484,12 @@ namespace VoltexScope {
                         Check(changed,"side track reflects actual input in both projections");
                     }
                 }
-                view.Current=new Frame{Review=true,Perspective=true};
-                view.DrawToBitmap(image,view.ClientRectangle);
-                judge=Enumerable.Range(view.Height/3,view.Height/2).OrderByDescending(y=>image.GetPixel(view.Width/2+5,y).G).First();
-                Func<int,int> rightRail=y=>Enumerable.Range(view.Width/2,view.Width/3).First(x=>{
-                    var color=image.GetPixel(x,y);
-                    return color.R>150 && color.R>color.G+35 && color.B>135;
-                });
-                int before=rightRail(judge-50),after=rightRail(judge+5),foot=rightRail(judge+60);
-                Check(foot-after>3 && Math.Abs((after-before)-(foot-after))<=2,
-                    "perspective rail keeps the same slope across and below the judgment line");
-                var above=image.GetPixel(view.Width/2+12,judge-4);
-                var below=image.GetPixel(view.Width/2+12,judge+4);
-                Check(Math.Abs(above.R-below.R)<=2,"floor gradient is continuous across the judgment line");
-            }
-        }
-        static void CheckReplayLayout(){
-            foreach(var size in new[]{new Size(600,640),new Size(450,850),new Size(1050,430),new Size(752,707)}){
-                bool workbench=size.Width==752;
-                using(var view=new Highway{WorkbenchCanvas=workbench,Size=size})
-                using(var image=new Bitmap(size.Width,size.Height)){
-                    int center=size.Width/2-(workbench?15:0);
-                    int[] first=null;
-                    foreach(var side in new[]{InputSide.Right,InputSide.Left,InputSide.Hidden}){
-                        view.Current=new Frame{Review=true,Perspective=true,Side=side};
-                        view.DrawToBitmap(image,view.ClientRectangle);
-                        int judge=Enumerable.Range(32,size.Height-100).First(y=>{
-                            var p=image.GetPixel(center+3,y);
-                            return p.G>105 && Math.Abs(p.R-p.G)<9 && Math.Abs(p.B-p.G)<9 &&
-                                Math.Abs(image.GetPixel(center-9,y).G-p.G)<8;
-                        });
-                        Func<int,int> rail=y=>Enumerable.Range(center,size.Width-center).First(x=>{
-                            var p=image.GetPixel(x,y);return p.R>150 && p.R>p.G+35 && p.B>135;
-                        });
-                        var sizes=new[]{judge,rail(judge-18),rail(judge-98)};
-                        Check(Math.Abs(sizes[1]-sizes[2]-16)<=1,"replay rail angle is constant across aspect ratios");
-                        Check(first==null || first.SequenceEqual(sizes),"moving or hiding the side track preserves main geometry");
-                        first=sizes;
-                    }
+                // Legacy wire frames can still carry the retired view flag. Render them as straight replays.
+                f.Side=InputSide.Hidden;f.Perspective=true;view.Current=f;view.DrawToBitmap(image,view.ClientRectangle);
+                using(var flat=new Bitmap(view.Width,view.Height)){
+                    f.Perspective=false;view.DrawToBitmap(flat,view.ClientRectangle);
+                    for(int y=32;y<judge+10;y+=5)for(int x=25;x<view.Width-25;x+=5)
+                        Check(flat.GetPixel(x,y)==image.GetPixel(x,y),"retired replay camera uses straight projection");
                 }
             }
         }
@@ -543,16 +511,13 @@ namespace VoltexScope {
                     var c=image.GetPixel(128,(int)Math.Round(60+740*time));
                     Check(c.R>150 && c.G>150 && c.B>150,"straight preview advances the same pixels in every 100 ms");
                 }
-                foreach(bool review in new[]{false,true}){
-                    frame.Review=review;
-                    // Track each 60 Hz frame, including the continuation below the line.
-                    for(int i=1;i<=(review?61:59);i++){
+                {
+                    for(int i=1;i<=59;i++){
                         frame.Time=i/60.0;
                         g.Clear(Color.Black);
-                        PreviewHighway.Draw(g,frame,SystemFonts.DefaultFont,frame.Time,240,300,60,800,review?925:800);
-                        // Both rails taper, while replay time maps linearly to screen rows.
+                        PreviewHighway.Draw(g,frame,SystemFonts.DefaultFont,frame.Time,240,300,60,800,800);
                         double horizon=60-740*.78/.22;
-                        double y=review?60+740*frame.Time:horizon+1/((1-frame.Time)/(60-horizon)+frame.Time/(800-horizon));
+                        double y=horizon+1/((1-frame.Time)/(60-horizon)+frame.Time/(800-horizon));
                         float width=(float)(300*(.14+.86*(y-60)/740));
                         int px=(int)(240-.375f*width),py=(int)Math.Round(y);
                         var chip=image.GetPixel(px,py);
@@ -588,7 +553,6 @@ namespace VoltexScope {
             File.WriteAllText(save,row.Replace("793","0"));Check(GameSpeed.Read(game)==null,"unknown speed");
         }
         static void CheckLaserRibbon(){
-            CheckReplayRibbon();
             foreach(int lane in new[]{6,7}){
                 Func<double,double,float,float,Note> segment=(a,b,x,endX)=>new Note{
                     Lane=lane,Time=a,End=b,X=x,EndX=endX,Segment=true};
@@ -631,27 +595,6 @@ namespace VoltexScope {
                           image.GetPixel(250,355).A<50 && image.GetPixel(250,450).A<50 &&
                           image.GetPixel(250,400).A>125 && image.GetPixel(250,400).A<235,
                           "isolated slam has a translucent face with distinct entry and exit in both directions");
-                }
-            }
-        }
-        static void CheckReplayRibbon(){
-            const float width=184,cx=152;
-            var camera=new TrackProjection(20,420,480,true,true);
-            using(var image=new Bitmap(304,500))using(var g=Graphics.FromImage(image)){
-                foreach(int lane in new[]{6,7})foreach(int y in new[]{85,230,360,445}){
-                    // Build three segments with known screen-space center and normal.
-                    foreach(var direction in new[]{new Point(0,1),new Point(1,1),new Point(1,0)}){
-                        int dx=direction.X*18,dy=direction.Y*18;
-                        float a=.5f-dx/(width*camera.ScaleAt(y+dy)),b=.5f+dx/(width*camera.ScaleAt(y-dy));
-                        var note=new Note{Lane=lane,Segment=true,Time=(420-y-dy)/400.0,End=(420-y+dy)/400.0,X=a,EndX=b};
-                        var f=new Frame{FixedLane=480,Review=true,Perspective=true,Notes=new List<Note>{note}};
-                        g.Clear(Color.Transparent);
-                        PreviewHighway.DrawLasers(g,f,cx,width,-.15,1,0,camera,20,480);
-                        double length=Math.Sqrt(dx*dx+dy*dy);
-                        int pixels=Enumerable.Range(-12,25).Count(d=>image.GetPixel(
-                            (int)Math.Round(cx+d*dy/length),(int)Math.Round(y+d*dx/length)).A>125);
-                        Check(Math.Abs(pixels-8)<=1,"replay ribbon has the same normal thickness across turns, depths and the judgment line");
-                    }
                 }
             }
         }
@@ -698,6 +641,42 @@ namespace VoltexScope {
                     new Note{Grade="ERROR (LATE)",Offset=160}.Feedback(strict)=="MISS","strict inner and outer CRITICAL and independent NEAR/MISS");
             }
         }
+        static void CheckReplayChain(){
+            var tempo=new TempoMap(new TempoPoint{Bpm=120});
+            foreach(int lane in new[]{0,4,5}){
+                var hold=new Chart("hold",new List<Note>{new Note{Lane=lane,End=1}},true){Tempo=tempo,Estimated=true,EndOfTake=.55};
+                hold.RecordKeys(0,1<<lane,true);hold.RecordKeys(.20,0,false);hold.RecordKeys(.36,1<<lane,false);
+                var index=hold.ReplayChain;
+                Check(index.At(.125).Chain==2 && index.At(.25).Chain==0 && index.At(.5).Chain==2 &&
+                    index.At(2).Chain==2 && index.At(.125).Chain==2,"held BT/FX ticks, release, regrab, seek and partial take");
+            }
+            var curve=new Note{Lane=6,Segment=true,End=1,X=.1f,EndX=.9f};
+            var chart=new Chart("laser",new List<Note>{curve},true){Tempo=tempo,Estimated=true,EndOfTake=1};
+            chart.RecordKnobs(-.1,new Knobs{Left=new KnobState(.99f,1)});
+            chart.RecordKnobs(.20,new Knobs{Left=new KnobState(.01f,-1)});
+            chart.RecordKnobs(.55,new Knobs{Left=new KnobState(.8f,1)});
+            Check(chart.ReplayChain.At(.125).Chain==2 && chart.ReplayChain.At(.375).Chain==0 &&
+                chart.ReplayChain.At(.875).Chain==4,"relative laser ticks, wrong direction and recovery");
+            var unknown=new Chart("unknown",chart.Notes,true){Tempo=tempo,EndOfTake=1};
+            Check(unknown.ReplayChain.At(1).Chain==0,"no laser input gives no inferred chain");
+            var csv=new Chart("game grades",new List<Note>{
+                new Note{Lane=6,Time=0,End=.8,Segment=true,X=0,EndX=1},
+                new Note{Lane=6,Tick=true,Hit=.02,Grade="S-CRITICAL (LASER)"},
+                new Note{Lane=1,Time=.1,End=.1,Tick=true,Hit=.11,Grade="CRITICAL (HOLD)"},
+                new Note{Lane=2,Time=.2,End=.2,Hit=.21,Grade="NEAR (LATE)"},
+                new Note{Lane=6,Time=.3,End=.3,Tick=true,Hit=.35,Grade="ERROR (MISS)"},
+                new Note{Lane=6,Time=.4,End=.4,Tick=true,Hit=.4,Grade="CRITICAL"},
+                new Note{Lane=6,Time=.5,End=.5,Tick=true,Grade="NONE"}
+            },true);
+            Check(csv.ReplayChain.At(.01).Chain==0 && csv.ReplayChain.At(.34).Chain==3 && csv.ReplayChain.At(.35).Chain==0 &&
+                csv.ReplayChain.At(1).Chain==1 && csv.ReplayChain.At(1).MaxChain==3 && csv.ReplayChain.At(1).Score==5833333,
+                "native tick grades at judgement time override inferred geometry");
+            var bpm=new TempoMap(new TempoPoint{Bpm=120},new TempoPoint{Time=.5,Bpm=240});
+            var notes=new List<Note>{curve,new Note{Lane=7,Segment=true,Time=.5,End=.5,X=0,EndX=.8f}};
+            var targets=Chart.TargetKnobsAt(notes,bpm,.5);
+            Check(Math.Abs(targets.Left.Position.Value-(.1+.8/3))<1e-5 && Math.Abs(targets.Right.Position.Value-.8)<1e-5 &&
+                !Chart.TargetKnobsAt(notes,bpm,1.5).Left.Known,"both cursors follow the ribbon at the line, including BPM changes and slams");
+        }
         static void CheckPreviewChain(string dir){
             var chart=new Chart("ticks",new List<Note>{
                 new Note{Lane=0,Time=0,End=1},new Note{Lane=4,Time=.25,End=.25},
@@ -724,6 +703,10 @@ namespace VoltexScope {
             var explicitTicks=Readers.Load(custom);
             Check(explicitTicks.PreviewChain.Total==14 && explicitTicks.PreviewChain.At(.0625)==4 &&
                 PreviewChain.CatalogChain(explicitTicks,28)==14 && !PreviewChain.CatalogChain(explicitTicks,0).HasValue,"VOX explicit hold and laser tick intervals");
+            using(var stream=new MemoryStream()){
+                Readers.WriteRecord(explicitTicks.CopyForInput(),stream);stream.Position=0;var restored=Readers.ReadCsv(stream,"grid",true);
+                Check(restored.Measures.SequenceEqual(explicitTicks.Measures) && restored.PreviewChain.Total==14,"sustained tick grid survives private take storage");
+            }
             var oddBar=new Chart("short bar",new List<Note>{new Note{Lane=6,Segment=true,Time=.0625,End=.3,X=.2f,EndX=.8f}},false){
                 Tempo=chart.Tempo,Measures=new[]{0,.0625}};
             Check(oddBar.PreviewChain.At(.0625)==1 && oddBar.PreviewChain.At(.186)==1 && oddBar.PreviewChain.Total==2,"odd meter resets grid origin");

@@ -120,6 +120,8 @@ namespace VoltexScope {
         public double ReferenceBpm;
         public double[] Measures=new double[0];
         internal int? CatalogChain {get;set;}
+        ReplayChain replayChain;
+        internal ReplayChain ReplayChain {get{return replayChain??(replayChain=new ReplayChain(this));}}
         PreviewChain previewChain;
         internal PreviewChain PreviewChain {get{return previewChain??(previewChain=new PreviewChain(this));}}
         public int SongId;
@@ -234,10 +236,10 @@ namespace VoltexScope {
             int i=KnobsThrough(time);return i==0?new Knobs():KnobTrace[i-1].State;
         }
         LaserJudgment laserJudgment;
+        internal LaserJudgment LaserJudge {get{return laserJudgment??(laserJudgment=new LaserJudgment(this));}}
         public IEnumerable<LaserMiss> LaserMisses(double start,double end,double through){
             if(AutoTiming=="scene")return Enumerable.Empty<LaserMiss>();
-            if(laserJudgment==null)laserJudgment=new LaserJudgment(this);
-            return laserJudgment.Misses(start,end,through);
+            return LaserJudge.Misses(start,end,through);
         }
         public double KnobRecordingEnd {get{return EndOfTake>0?EndOfTake:KnobTrace.Count==0?0:KnobTrace[KnobTrace.Count-1].Time;}}
         internal static readonly Chart Empty=new Chart();
@@ -271,7 +273,7 @@ namespace VoltexScope {
         }}
         public Chart CopyForInput() {
             return new Chart(Title,Notes.Select(n=>new Note{Lane=n.Lane,Time=n.Time,End=n.End,X=n.X,EndX=n.EndX,
-                Segment=n.Segment,Tick=n.Tick}).ToList(),false){Estimated=true,Tempo=Tempo,Scroll=Scroll,ReferenceBpm=ReferenceBpm,SongId=SongId,Difficulty=Difficulty,HiSpeed=HiSpeed,FixedLane=FixedLane,SpeedMode=SpeedMode,SpeedValue=SpeedValue};
+                Segment=n.Segment,Tick=n.Tick,TickBeats=n.TickBeats}).ToList(),false){Estimated=true,Measures=Measures,CatalogChain=CatalogChain,Tempo=Tempo,Scroll=Scroll,ReferenceBpm=ReferenceBpm,SongId=SongId,Difficulty=Difficulty,HiSpeed=HiSpeed,FixedLane=FixedLane,SpeedMode=SpeedMode,SpeedValue=SpeedValue};
         }
         int missCursor;
         public void MarkMisses(double now){
@@ -281,12 +283,13 @@ namespace VoltexScope {
                 if(n.Chip && !n.Hit.HasValue){n.Hit=n.Time+MatchWindow;n.Grade="ERROR (MISS)";}
             }
         }
-        public Knobs TargetKnobsAt(double now){
+        public Knobs TargetKnobsAt(double now){return TargetKnobsAt(Visible(now-.12,now),Tempo,now);}
+        internal static Knobs TargetKnobsAt(IEnumerable<Note> notes,TempoMap tempo,double now){
             var knobs=new Knobs();
-            foreach(var n in Visible(now-.12,now)){
-                if(!n.Segment || n.End>n.Time && n.End<now)continue;
-                double part=n.End==n.Time?1:Math.Min(1,(now-n.Time)/(n.End-n.Time));
-                var state=new KnobState((float)Math.Max(0,Math.Min(1,n.X+(n.EndX-n.X)*part)),Math.Sign(n.EndX-n.X));
+            foreach(var n in notes){
+                if(!n.Segment || n.Time>now || (n.Time==n.End?n.End<now-.12:n.End<now))continue;
+                float x=PreviewHighway.PositionAt(tempo,n,now,n.EndX);
+                var state=new KnobState(Math.Max(0,Math.Min(1,x)),Math.Sign(n.EndX-n.X));
                 if(n.Lane==6)knobs.Left=state;else knobs.Right=state;
             }
             return knobs;

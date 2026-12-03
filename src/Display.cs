@@ -315,22 +315,13 @@ namespace VoltexScope {
             float top=31,bottom=canvasHeight-deckHeight-24,h=bottom-top;
             if(h<45)return;
             bool sideVisible=CompareInputs && f.Review && f.Side!=InputSide.Hidden;
-            bool slope=f.Review && f.Perspective;
-            float judge,w,gap,margin,sideWidth;
-            if(slope){
-                float scale=ReplayFloor.Fit(h,canvasWidth/2f-mainOffset-5,CompareInputs);
-                h=scale*(ReplayFloor.Run+ReplayFloor.Tail);top=bottom-h;judge=bottom-scale*ReplayFloor.Tail;
-                w=scale*ReplayFloor.Width;sideWidth=scale*ReplayFloor.InputWidth;gap=scale*ReplayFloor.Gap;
-                margin=scale*(ReplayFloor.ClipWidth-ReplayFloor.Width)/2;
-            }else{
-                gap=(float)Math.Round(Math.Min(56,canvasWidth*.06f));
-                judge=top+h/(1+.55f/2.6f);
-                float footprint=1+PreviewHighway.LaserWidthRatio*1.4f;
-                float available=sideVisible?(canvasWidth-20-2*gap)/(2+footprint):(canvasWidth-20)/footprint;
-                w=sideWidth=(float)Math.Floor(Math.Min(available,Math.Min(290,h*.38f)));
-                margin=(float)Math.Ceiling((footprint-1)*w/2)+2;
-            }
-            var camera=new TrackProjection(top,judge,bottom,slope,f.Review);
+            float gap=(float)Math.Round(Math.Min(56,canvasWidth*.06f));
+            float judge=top+h/(1+.55f/2.6f);
+            float footprint=1+PreviewHighway.LaserWidthRatio*1.4f;
+            float available=sideVisible?(canvasWidth-20-2*gap)/(2+footprint):(canvasWidth-20)/footprint;
+            float w=(float)Math.Floor(Math.Min(available,Math.Min(290,h*.38f))),sideWidth=w;
+            float margin=(float)Math.Ceiling((footprint-1)*w/2)+2;
+            var camera=new TrackProjection(top,judge,bottom,false);
             float left=(float)Math.Round((canvasWidth-w)/2f-mainOffset),right=left+w;
             var mainClip=new RectangleF(left-margin,top,w+2*margin,h);
             float inputLeft=f.Side==InputSide.Left?Math.Max(4,mainClip.Left-gap-sideWidth):mainClip.Right+gap;
@@ -354,11 +345,8 @@ namespace VoltexScope {
                     g.DrawString(time,mono,white,canvasWidth-infoLeft-g.MeasureString(time,mono).Width,7);
                 }
                 var old=g.Save();g.SetClip(mainClip,CombineMode.Intersect);
-                if(slope)PreviewHighway.Draw(g,f,small,now,left+w/2,w,top,judge,bottom);
-                else{
-                    DrawGrid(g,track,f,now,y);
-                    PreviewHighway.DrawLasers(g,f,left+w/2,w,f.TimeAt(units+8*(1-camera.FootTravel)),f.TimeAt(units+8),units,camera,top,bottom);
-                }
+                DrawGrid(g,track,f,now,y);
+                PreviewHighway.DrawLasers(g,f,left+w/2,w,f.TimeAt(units+8*(1-camera.FootTravel)),f.TimeAt(units+8),units,camera,top,bottom);
                 var labels=new List<RectangleF>();
                 foreach(var n in f.Objects){
                     if(f.Review && (n.Tick || n.Lane>=6))continue;
@@ -366,10 +354,8 @@ namespace VoltexScope {
                     if(py<top-4 || py>bottom+4)continue;
                     var head=n.Lane<6?ButtonHead(left,unit,n.Lane,py):
                         new RectangleF(left+(n.Lane==6?.08f:.92f)*w-.11f*unit,py-2.5f,.22f*unit,5);
-                    if(!slope){
-                        var c=n.Lane>=6?(n.Lane==6?Palette.Blue:Palette.Pink):n.Lane>=4?Palette.FxOrange:Palette.Text;
-                        using(var b=new SolidBrush(c))g.FillRectangle(b,head);
-                    }
+                    var c=n.Lane>=6?(n.Lane==6?Palette.Blue:Palette.Pink):n.Lane>=4?Palette.FxOrange:Palette.Text;
+                    using(var b=new SolidBrush(c))g.FillRectangle(b,head);
                     string grade=f.MissedHeads.Contains(n)?"MISS":n.Hit.HasValue?n.Feedback(f.Strict):"";
                     if(grade=="")continue;
                     float x=left+w/2+(head.Left-left-w/2)*camera.ScaleAt(py);
@@ -384,9 +370,11 @@ namespace VoltexScope {
                     using(var mark=new SolidBrush(ink))g.FillRectangle(mark,x,py-2,4,4);
                     noteAreas.Add(new KeyValuePair<RectangleF,Note>(new RectangleF(x,py-4,Math.Max(34,head.Width),22),n));
                 }
-                if(!slope)g.DrawLine(mint,left,judge,right,judge);
+                g.DrawLine(mint,left,judge,right,judge);
                 DrawLaserMisses(g,track,mainClip,f,y,camera);
                 g.Restore(old);
+                if(f.Review && f.ReplayChart!=null)
+                    DrawTag(g,"CHAIN "+f.ReplayChart.ReplayChain.At(now).Chain,mono,Palette.Text,left+3,top+4,left,right);
                 if(showInput){
                     track.X=inputLeft;track.Width=sideWidth;
                     old=g.Save();g.SetClip(track,CombineMode.Intersect);

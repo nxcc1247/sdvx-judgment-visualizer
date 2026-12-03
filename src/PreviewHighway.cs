@@ -5,46 +5,30 @@ using System.Drawing.Drawing2D;
 using System.Linq;
 
 namespace VoltexScope {
-    // Logical lengths for the replay floor, including the portion past the line.
-    // The side-track slot is reserved on either side, independently of its visibility.
-    internal static class ReplayFloor {
-        internal const float Run=400, Tail=85, Width=184, InputWidth=180, Gap=34;
-        internal const float LaserWidth=8;
-        internal const float FootWidth=Width*(1+(1-TrackProjection.FarWidth)*Tail/Run);
-        internal const float ClipWidth=FootWidth+2*LaserWidth;
-        internal static float Fit(float availableHeight,float halfSpace,bool withSideSlot){
-            float reach=ClipWidth/2+(withSideSlot?Gap+InputWidth:0);
-            return Math.Min(availableHeight/(Run+Tail),halfSpace/reach);
-        }
-    }
     // Rail taper and longitudinal foreshortening are independent. Strongly tapered
     // rails can remain readable without making a chip rush through the last rows.
     internal struct TrackProjection {
         internal const float FarWidth=.14f;
         const float DepthRatio=.78f;
         readonly float top,height,foot,footTravel,depthRatio;
-        readonly bool perspective,replay;
-        internal TrackProjection(float top,float judge,float bottom,bool perspective,bool replay=false){
+        readonly bool perspective;
+        internal TrackProjection(float top,float judge,float bottom,bool perspective){
             this.top=top;height=judge-top;this.perspective=perspective;
-            this.replay=replay && perspective;depthRatio=perspective && !replay?DepthRatio:1;
+            depthRatio=perspective?DepthRatio:1;
             foot=(bottom-top)/height;
             footTravel=foot/(depthRatio+(1-depthRatio)*foot);
         }
         internal float FootTravel {get{return footTravel;}}
         // The slam has a short face along the floor. Projecting its four corners
         // makes the front edge wider than the back, just like the lane under it.
-        internal float RibbonAspect {get{return perspective && !replay?2.5f:1;}}
+        internal float RibbonAspect {get{return perspective?2.5f:1;}}
         internal float UnitsPerFloorPixel {get{return 8*depthRatio/height;}}
-        internal float RibbonWidth(float width){return width*(replay?ReplayFloor.LaserWidth/ReplayFloor.Width:PreviewHighway.LaserWidthRatio);}
-        // Replay ribbons are extruded after projecting their centerline. This
-        // gives a slam and a vertical segment the same perpendicular thickness.
+        internal float RibbonWidth(float width){return width*PreviewHighway.LaserWidthRatio;}
         internal PointF RibbonCenter(float cx,float width,float x,float travel){
             float offset=(x-.5f)*width;
-            if(replay){float row=Row(travel);return new PointF(cx+offset*ScaleAt(row),row);}
             return new PointF(offset,(travel-1)*height/(depthRatio*RibbonAspect));
         }
         internal PointF RibbonPoint(float center,float x,float y){
-            if(replay)return new PointF(x,y);
             float row=Row(1+y*RibbonAspect*depthRatio/height);
             return new PointF(center+x*ScaleAt(row),row);
         }
@@ -66,7 +50,7 @@ namespace VoltexScope {
             if(frame.PreviewChain!=null)g.DrawString("CHAIN  "+frame.PreviewChain.At(frame.ScreenTime),font,Brushes.White,8,25);
         }
         internal static void Draw(Graphics g,Frame frame,Font font,double now,float cx,float width,float top,float judge,float bottom,bool perspective=true){
-            var camera=new TrackProjection(top,judge,bottom,perspective,frame.Review);
+            var camera=new TrackProjection(top,judge,bottom,perspective);
             double origin=frame.Units(now),from=frame.Review?frame.TimeAt(origin+8*(1-camera.FootTravel)):now,until=frame.TimeAt(origin+8);
             Func<double,float> row=t=>camera.Row(frame.ScrollDepth(t,origin));
             Func<float,float,float,PointF> point=(x,y,dy)=>new PointF(cx+(x-.5f)*width*camera.ScaleAt(y),y+dy);
@@ -114,10 +98,11 @@ namespace VoltexScope {
                 }
                 g.DrawLine(highlight,point(0,judge,0),point(1,judge,0));
                 if(frame.Review)return;
+                var knobs=Chart.TargetKnobsAt(frame.Lasers,frame.Tempo,now);
                 for(int i=0;i<2;i++){
-                    var k=i==0?frame.Knobs.Left:frame.Knobs.Right;if(!k.Position.HasValue)continue;
+                    var k=i==0?knobs.Left:knobs.Right;if(!k.Position.HasValue)continue;
                     var p=point(k.Position.Value,judge,1);
-                    var cursor=new[]{p,new PointF(p.X-9,p.Y+13),new PointF(p.X+9,p.Y+13)};
+                    var cursor=new[]{new PointF(p.X,p.Y-12),new PointF(p.X-9,p.Y+2),new PointF(p.X+9,p.Y+2)};
                     g.FillPolygon(i==0?blue:pink,cursor);g.DrawPolygon(i==0?blueEdge:pinkEdge,cursor);
                 }
                 g.DrawString("谱面演示   "+Chart.Clock(now),font,bt,8,5);
@@ -171,7 +156,7 @@ namespace VoltexScope {
                 }
             }finally{g.Restore(state);}
         }
-        static float PositionAt(TempoMap tempo,Note n,double time,float instant){
+        internal static float PositionAt(TempoMap tempo,Note n,double time,float instant){
             if(n.End==n.Time)return instant;
             if(time==n.Time)return n.X;
             if(time==n.End)return n.EndX;

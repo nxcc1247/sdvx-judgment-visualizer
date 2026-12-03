@@ -37,16 +37,29 @@ namespace VoltexScope {
                 }
             }
         }
-        bool WrongDirection(int lane,int direction,double from,double to){
+        internal bool? Follows(Note n,double time,double through){
+            int direction=Math.Sign(n.EndX-n.X);
+            if(time>through)return null;
+            if(direction==0){
+                var state=chart.KnobsAt(time);
+                return (n.Lane==6?state.Left:state.Right).Known?(bool?)true:null;
+            }
+            double from=time-Grace,to=time+Grace;
+            if(n.End-n.Time>2*Grace){from=Math.Max(from,n.Time);to=Math.Min(to,n.End);}
+            return to>through?null:TurnInWindow(n.Lane,direction,from,to);
+        }
+        bool? TurnInWindow(int lane,int direction,double from,double to){
             int i=chart.KnobsThrough(from);
-            if(i==0)return false;
+            if(i==0)return null;
+            bool unknown=false;
             // An unknown or disconnected axis cannot establish a miss.
             for(int index=i-1;index<chart.KnobTrace.Count;index++){
                 var sample=chart.KnobTrace[index];if(sample.Time>to)break;
                 var k=lane==6?sample.State.Left:sample.State.Right;
-                if(!k.Known || k.Direction==direction)return false;
+                if(!k.Known)unknown=true;
+                else if(k.Direction==direction)return true;
             }
-            return true;
+            return unknown?(bool?)null:false;
         }
         public IEnumerable<LaserMiss> Misses(double start,double end,double through){
             foreach(var n in chart.Visible(start,end)){
@@ -64,7 +77,7 @@ namespace VoltexScope {
                     if(t>limit || g.Step>0 && t>=n.End)break;
                     double from=t-Grace,to=t+Grace;
                     if(g.End-g.Start>2*Grace){from=Math.Max(from,g.Start);to=Math.Min(to,g.End);}
-                    if(to<=through && WrongDirection(n.Lane,Math.Sign(n.EndX-n.X),from,to)){
+                    if(to<=through && TurnInWindow(n.Lane,Math.Sign(n.EndX-n.X),from,to)==false){
                         double part=n.End==n.Time?.5:(t-n.Time)/(n.End-n.Time);
                         yield return new LaserMiss{Lane=n.Lane,Time=t,X=(float)(n.X+part*(n.EndX-n.X))};
                     }

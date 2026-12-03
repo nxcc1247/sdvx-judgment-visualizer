@@ -25,6 +25,7 @@ namespace VoltexScope {
         internal static Chart ReadCsv(Stream stream,string title,bool privateRecord) {
             var notes = new List<Note>();
             var knobs = new List<KnobSample>();
+            var measures=new List<double>();
             var raw=new List<KeyPoint>();var tempos=new List<TempoPoint>();var scroll=new List<TempoPoint>();double reference=0;string speedOrigin="";
             int songId=0,speedMode=-1;string difficulty="",autoTiming="",practiceSound="";double hi=3,fixedLane=0,endOfTake=0,speedValue=3;
             Dictionary<string,int> cols=null;
@@ -48,6 +49,11 @@ namespace VoltexScope {
                     if (cols==null) {
                         if(!privateRecord && (row[0]=="ScopeTake" || row[0]=="Keys" || row.Contains("ScopeEstimate")))
                             throw new FormatException("工作台回放请在原电脑上从「我的回放」打开。");
+                        if(privateRecord && row[0]=="Measure" && row.Length==2){
+                            double time=Number(row[1]);
+                            if(time<0 || time>86400 || measures.Count>0 && time<=measures[measures.Count-1])throw new FormatException("小节时间无效。");
+                            measures.Add(time);continue;
+                        }
                         if(privateRecord && row[0]=="GameGrades"){gameGrades=true;continue;}
                         if(privateRecord && row[0]=="AutoTiming" && row.Length==2 && (row[1]=="scene" || row[1]=="matched")){autoTiming=row[1];continue;}
                         if(privateRecord && row[0]=="PracticeSound" && row.Length==2 && System.Text.RegularExpressions.Regex.IsMatch(row[1],@"\A[0-9a-f]{64}\z")){practiceSound=row[1];continue;}
@@ -86,6 +92,10 @@ namespace VoltexScope {
                     var n=new Note {Lane=lane,Time=t,End=t,Tick=!chip,Grade=label};
                     if(local){
                         string type=row[cols["NoteType"]];
+                        if(cols.ContainsKey("TickBeats")){
+                            n.TickBeats=Number(row[cols["TickBeats"]]);
+                            if(n.TickBeats!=0 && (n.TickBeats<1.0/100000 || n.TickBeats>int.MaxValue))throw new FormatException("持续判定间隔无效。");
+                        }
                         n.End=Number(row[cols["EndSec"]]); n.Segment=type=="Laser"; n.Tick=type=="Tick";
                         if(n.End<t || n.End>86400)throw new FormatException("记录结束时间无效。");
                         n.X=(float)Number(row[cols["X"]]);n.EndX=(float)Number(row[cols["EndX"]]);
@@ -108,7 +118,7 @@ namespace VoltexScope {
                 SongId=songId,Difficulty=difficulty,HiSpeed=hi,FixedLane=fixedLane,EndOfTake=endOfTake,SpeedMode=speedMode,SpeedValue=speedValue};
             if(tempos.Count>0)chart.Tempo=new TempoMap(tempos.ToArray());
             if(scroll.Count>0)chart.Scroll=new TempoMap(true,scroll.ToArray());
-            chart.ReferenceBpm=reference;chart.SpeedOrigin=speedOrigin;
+            chart.Measures=measures.ToArray();chart.ReferenceBpm=reference;chart.SpeedOrigin=speedOrigin;
             foreach(var k in raw)chart.RecordKeys(k.Time,k.Mask,k.Baseline);
             foreach(var k in knobs)chart.RecordKnobs(k.Time,k.State);
             if(chart.Estimated && raw.Count>0 && endOfTake>0)chart.MarkMisses(endOfTake);
@@ -133,13 +143,14 @@ namespace VoltexScope {
                 if(chart.Tempo!=null)foreach(var p in chart.Tempo.Points)w.WriteLine("Tempo,"+p.Time.ToString("R",Inv)+","+p.Bpm.ToString("R",Inv));
                 if(chart.ReferenceBpm>0)w.WriteLine("ReferenceBpm,"+chart.ReferenceBpm.ToString("R",Inv));
                 if(chart.Scroll!=null)foreach(var p in chart.Scroll.Points)w.WriteLine("ScrollRate,"+p.Time.ToString("R",Inv)+","+p.Bpm.ToString("R",Inv));
+                foreach(double t in chart.Measures)w.WriteLine("Measure,"+t.ToString("R",Inv));
                 foreach(var k in chart.Keys)w.WriteLine("Keys,"+k.Time.ToString("R",Inv)+","+k.Mask.ToString(Inv)+","+(k.Baseline?"1":"0"));
-                w.WriteLine("ScopeEstimate,TargetTimeSec,EndSec,JudgeTimeSec,Lane,NoteType,GradeName,OffsetMs,X,EndX");
+                w.WriteLine("ScopeEstimate,TargetTimeSec,EndSec,JudgeTimeSec,Lane,NoteType,GradeName,OffsetMs,X,EndX,TickBeats");
                 foreach(var n in chart.Notes)
                     w.WriteLine(string.Join(",",new[]{"1",n.Time.ToString("R",Inv),n.End.ToString("R",Inv),
                         n.Hit.HasValue?n.Hit.Value.ToString("R",Inv):"",Chart.Lanes[n.Lane],
                         n.Segment?"Laser":n.Tick?"Tick":n.Chip?"Chip":"Hold",n.Grade.Replace(","," "),
-                        n.Offset.HasValue?n.Offset.Value.ToString("R",Inv):"",n.X.ToString("R",Inv),n.EndX.ToString("R",Inv)}));
+                        n.Offset.HasValue?n.Offset.Value.ToString("R",Inv):"",n.X.ToString("R",Inv),n.EndX.ToString("R",Inv),n.TickBeats.ToString("R",Inv)}));
                 if(chart.KnobTrace.Count>0){
                     w.WriteLine("KnobTimeSec,LeftPosition,LeftDirection,RightPosition,RightDirection");
                     foreach(var k in chart.KnobTrace)w.WriteLine(k.Time.ToString("R",Inv)+","+KnobFields(k.State.Left)+","+KnobFields(k.State.Right));

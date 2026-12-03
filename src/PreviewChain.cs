@@ -3,11 +3,17 @@ using System.Collections.Generic;
 using System.Linq;
 
 namespace VoltexScope {
-    // Musical judgement times for an autoplay preview. Scroll speed and frame rate never enter this index.
+    internal struct ChainTick {
+        internal readonly double Time;
+        internal readonly Note Note;
+        internal ChainTick(double time,Note note){Time=time;Note=note;}
+    }
+
+    // Both autoplay and recorded input are evaluated on this musical grid.
     internal sealed class PreviewChain {
         const double Epsilon=0.0000001;
-        readonly double[] times;
-        internal int Total {get{return times.Length;}}
+        internal readonly ChainTick[] Ticks;
+        internal int Total {get{return Ticks.Length;}}
         internal static int? CatalogChain(Chart chart,int maxExScore){
             if(maxExScore<=0)return null;
             int chips=chart.Notes.Count(n=>n.Chip);
@@ -15,20 +21,20 @@ namespace VoltexScope {
             return sustained>=0 && sustained%2==0?(int?)(chips+sustained/2):null;
         }
         internal int At(double seconds){
-            int lo=0,hi=times.Length;
-            while(lo<hi){int mid=lo+(hi-lo)/2;if(times[mid]<=seconds+Epsilon)lo=mid+1;else hi=mid;}
+            int lo=0,hi=Ticks.Length;
+            while(lo<hi){int mid=lo+(hi-lo)/2;if(Ticks[mid].Time<=seconds+Epsilon)lo=mid+1;else hi=mid;}
             return lo;
         }
         internal PreviewChain(Chart chart){
             var tempo=chart.Tempo??new TempoMap(new TempoPoint{Bpm=120});
-            times=Build(chart,tempo,null);
-            if(!chart.CatalogChain.HasValue || times.Length==chart.CatalogChain.Value)return;
+            Ticks=Build(chart,tempo,null);
+            if(!chart.CatalogChain.HasValue || Ticks.Length==chart.CatalogChain.Value)return;
             // On charts with irregular bars or tempo changes, a subdivision may straddle a
             // timing boundary. Only adopt a restarted grid when the game's EX total confirms it.
             foreach(var boundaries in TimingBoundaries(chart,tempo)){
                 if(boundaries.Length==0)continue;
                 var candidate=Build(chart,tempo,boundaries);
-                if(candidate.Length==chart.CatalogChain.Value){times=candidate;break;}
+                if(candidate.Length==chart.CatalogChain.Value){Ticks=candidate;break;}
             }
         }
         static IEnumerable<double[]> TimingBoundaries(Chart chart,TempoMap tempo){
@@ -37,9 +43,9 @@ namespace VoltexScope {
             // High-BPM sections halve the tick rate. Check their bar lines independently.
             yield return chart.Measures.Skip(1).Where(t=>tempo.BpmAt(t+Epsilon)>=255).Select(tempo.BeatAt).ToArray();
         }
-        static double[] Build(Chart chart,TempoMap tempo,double[] boundaries){
-            var result=new List<double>();
-            foreach(var n in chart.Notes.Where(n=>n.Chip || n.Tick))result.Add(n.Time);
+        static ChainTick[] Build(Chart chart,TempoMap tempo,double[] boundaries){
+            var result=new List<ChainTick>();
+            foreach(var n in chart.Notes.Where(n=>n.Chip || n.Tick))result.Add(new ChainTick(n.Time,n));
             // Adjacent VOX rows on a button lane can change the FX of a single hold.
             // Apply release leniency only at the end of that physical hold.
             foreach(var lane in chart.Notes.Where(n=>n.Lane<6 && !n.Segment && !n.Tick && !n.Chip).GroupBy(n=>n.Lane)){
@@ -50,7 +56,11 @@ namespace VoltexScope {
                     var ticks=Grid(chart,tempo,holds,first,end,true,boundaries);
                     int count=ticks.Count;
                     int tail=count>=7?2:count>=6?1:0;
-                    for(int i=0;i<count-tail;i++)result.Add(ticks[i]);
+                    int hold=first;
+                    for(int i=0;i<count-tail;i++){
+                        while(hold+1<end && holds[hold+1].Time<=ticks[i]+Epsilon)hold++;
+                        result.Add(new ChainTick(ticks[i],holds[hold]));
+                    }
                     first=end;
                 }
             }
@@ -64,7 +74,7 @@ namespace VoltexScope {
                     for(int i=first;i<end;i++){
                         var n=segments[i];
                         if(n.Time!=n.End || n.X==n.EndX)continue;
-                        result.Add(n.Time);hasSlam=true;
+                        result.Add(new ChainTick(n.Time,n));hasSlam=true;
                         // A slam is one judgement and suppresses sustained ticks less than
                         // 50 ms away. Use chart time: the same musical spacing can cross
                         // that boundary at different BPMs.
@@ -78,12 +88,16 @@ namespace VoltexScope {
                         if(at<0)at=~at;
                         while(at<ticks.Count && ticks[at]<until)occupied.Add(at++);
                     }
-                    if(ticks.Count==0 && !hasSlam && segments[end-1].End>segments[first].Time)result.Add(segments[first].Time);
-                    for(int i=0;i<ticks.Count;i++)if(!occupied.Contains(i))result.Add(ticks[i]);
+                    if(ticks.Count==0 && !hasSlam && segments[end-1].End>segments[first].Time)result.Add(new ChainTick(segments[first].Time,segments[first]));
+                    int segment=first;
+                    for(int i=0;i<ticks.Count;i++){
+                        while(segment+1<end && segments[segment+1].Time<=ticks[i]+Epsilon)segment++;
+                        if(!occupied.Contains(i))result.Add(new ChainTick(ticks[i],segments[segment]));
+                    }
                     first=end;
                 }
             }
-            result.Sort();return result.ToArray();
+            return result.OrderBy(t=>t.Time).ThenBy(t=>t.Note.Lane).ToArray();
         }
         static double Interval(TempoMap tempo,double time){return tempo.BpmAt(time+Epsilon)<255?.25:.5;}
         static List<double> Grid(Chart chart,TempoMap tempo,Note[] notes,int first,int end,bool includeOffGridHead,double[] boundaries){

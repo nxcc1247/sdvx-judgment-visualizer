@@ -110,9 +110,15 @@ namespace VoltexScope {
                 PlaceDrawer(settingsPanel,R(W-dw,header,dw,dh),drawer==1,1);
                 PlaceDrawer(leftPanel,R(0,header,dw,dh),drawer==2,-1);
             }else{
-                float M=48,gutter=40,transportH=96,transportTop=H-16-transportH,top=header+16,bottom=transportTop-20,contentH=bottom-top,minSide=560;
-                float centerMax=Math.Max(200,W-2*M-2*gutter-2*minSide),cw=Math.Min(contentH*aspect,centerMax),ch=cw/aspect,side=(W-2*M-2*gutter-cw)/2;
-                trackHost.Bounds=R(M+side+gutter,top+(contentH-ch)/2,cw,ch);
+                float M=layoutGame?32:48,gutter=layoutGame?20:40,transportH=96,transportTop=H-16-transportH,top=header+16,bottom=transportTop-20,contentH=bottom-top;
+                // Reserve only the columns on screen. The game itself keeps its native 9:16 proportions.
+                bool twoColumns=layoutGame && drawer!=1;
+                float columns=twoColumns?1:2,minSide=layoutGame?424:560;
+                float centerMax=W-2*M-columns*(gutter+minSide),cw=Math.Min(contentH*aspect,centerMax),ch=cw/aspect;
+                float side=twoColumns?Math.Min(560,W-2*M-gutter-cw):(W-2*M-2*gutter-cw)/2;
+                float centerLeft=M+side+gutter;
+                if(twoColumns)centerLeft+=(W-M-centerLeft-cw)/2;
+                trackHost.Bounds=R(centerLeft,top+(contentH-ch)/2,cw,ch);
                 strip.Visible=false;problemsToggle.Visible=false;
                 foreach(var panel in new Control[]{leftPanel,settingsPanel})Motion.Stop(panel,false);
                 openDrawers.Clear();

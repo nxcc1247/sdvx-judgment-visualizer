@@ -98,38 +98,22 @@ namespace VoltexScope {
             return inner;
         }
 
-        struct Tally {public int Score,Chain,MaxChain;}
-        Chart tallyChart;bool tallyStrict;
-        double[] tallyTimes;
-        Tally[] totals;
-        // Index the complete take once so scrubbing and moving past a miss keep the same score.
-        Tally Count(Chart chart,Frame f,double now){
-            if(chart==null)return new Tally();
-            if(!f.Review){
-                var index=chart.PreviewChain;int count=index.At(now);
-                return new Tally{Score=index.Total==0?0:(int)(10000000L*count/index.Total),Chain=count,MaxChain=count};
+        // Reuse digit textures: sustained notes can change all three counters several times per beat.
+        void Counter(int number,float px,Color color,float x,float cy,bool centered=false,bool glow=false,Color? top=null){
+            string digits=number.ToString("0000");
+            float advance=Label("0","Atilla Wide",px,color,glow,top).W-12;
+            float left=x-digits.Length*advance*(centered?.5f:1);
+            foreach(char digit in digits){
+                var glyph=Label(digit.ToString(),"Atilla Wide",px,color,glow,top);
+                Rect(glyph,left+(advance-glyph.W)/2,cy-(glyph.GlyphTop+glyph.GlyphBottom)/2,glyph.W,glyph.H);
+                left+=advance;
             }
-            if(chart!=tallyChart || tallyStrict!=f.Strict){
-                var heads=chart.Notes.Where(n=>n.Lane<6 && !n.Segment && !n.Tick).OrderBy(n=>n.Time).ToArray();
-                tallyTimes=new double[heads.Length];totals=new Tally[heads.Length+1];
-                long points=0;
-                for(int i=0;i<heads.Length;i++){
-                    var n=heads[i];tallyTimes[i]=n.Time;
-                    var tally=totals[i];
-                    string grade=n.Feedback(f.Strict);
-                    bool missed=chart.MissedHead(n,f.CaptureEnd) || grade=="MISS";
-                    if(missed || n.Hit.HasValue){
-                        points+=missed?0:grade=="NEAR"?1:2;
-                        tally.Chain=missed?0:tally.Chain+1;tally.MaxChain=Math.Max(tally.MaxChain,tally.Chain);
-                        tally.Score=(int)(points*10000000L/(2L*heads.Length));
-                    }
-                    totals[i+1]=tally;
-                }
-                tallyChart=chart;tallyStrict=f.Strict;
-            }
-            int lo=0,hi=tallyTimes.Length;
-            while(lo<hi){int mid=lo+(hi-lo)/2;if(tallyTimes[mid]<=now)lo=mid+1;else hi=mid;}
-            return totals[lo];
+        }
+        static ChainTally Count(Chart chart,Frame f,double now){
+            if(chart==null)return new ChainTally();
+            if(f.Review)return chart.ReplayChain.At(now);
+            var index=chart.PreviewChain;int count=index.At(now);
+            return new ChainTally{Score=index.Total==0?0:(int)(10000000L*count/index.Total),Chain=count,MaxChain=count};
         }
 
         internal void Draw(Frame f,Chart chart,HudInfo info,float scale){
@@ -144,10 +128,10 @@ namespace VoltexScope {
                 GL.glColor4f(1,1,1,.55f);FloorQuad(Tex(Lane+"beam_gre"),u-half,u+half,0,.35f);}
             GL.glColor4f(1,1,1,1);Alpha();
             DrawNotes(f,now,vOf);
-            DrawLasers(f,vOf);
+            DrawLasers(f,now,vOf);
             if(f.Review)DrawReview(f,vOf);
             DrawLine();
-            DrawCursors(f);
+            DrawCursors(Chart.TargetKnobsAt(f.Lasers,f.Tempo,now));
             DrawJudgements(f,now);
             var tally=Count(chart??f.ReplayChart,f,now);
             DrawHud(f,info,now,tally);
@@ -197,17 +181,40 @@ namespace VoltexScope {
                 }
             }
         }
-        void DrawLasers(Frame f,Func<double,float> vOf){
+        void DrawLasers(Frame f,double now,Func<double,float> vOf){
             Add();
             foreach(int lane in new[]{6,7}){
                 string c=lane==6?"00":"01";
                 var body=Tex(Notes+"notes_AD_"+c+"_h_lp");var slam=Tex(Notes+"notes_AD_"+c+"_w_lp");float half=Margin/2;
-                foreach(var s in f.Notes.Where(n=>n.Lane==lane && n.Segment).OrderBy(n=>n.Time)){
-                    float v0=vOf(s.Time),v1=vOf(s.End),x0=KnobU(s.X),x1=KnobU(s.EndX);
-                    if(v1<-.06f || v0>1)continue;
-                    if(v1-v0<.002f){if(v0>-.06f)Slam(slam,Math.Min(x0,x1)-half,Math.Max(x0,x1)+half,v0,v0+.012f);continue;}
-                    float cv0=Math.Max(-.06f,v0),cv1=Math.Min(1f,v1);
-                    Ribbon(body,x0+(x1-x0)*(cv0-v0)/(v1-v0),x0+(x1-x0)*(cv1-v0)/(v1-v0),cv0,cv1,half);
+                foreach(var s in f.Lasers){
+                    if(s.Lane!=lane || s.End<now || vOf(s.Time)>1)continue;
+                    if(s.End==s.Time){
+                        float v=vOf(s.Time),x0=KnobU(s.X),x1=KnobU(s.EndX);
+                        Slam(slam,Math.Min(x0,x1)-half,Math.Max(x0,x1)+half,v,v+.012f);
+                        continue;
+                    }
+                    double start=Math.Max(now,s.Time);
+                    float x=KnobU(PreviewHighway.PositionAt(f.Tempo,s,start,s.X)),depth=vOf(start);
+                    // Split at timing changes so the ribbon and the cursor use the same position
+                    // at the line even across a BPM change or a visual scroll stop.
+                    IEnumerable<double> ends=new[]{s.End};
+                    if(s.X!=s.EndX && f.Tempo!=null && (f.Scroll!=null || f.FixedLane>0)){
+                        var changes=f.Tempo.ChangesBetween(start,s.End);
+                        if(f.Scroll!=null)changes=changes.Union(f.Scroll.ChangesBetween(start,s.End)).OrderBy(t=>t);
+                        ends=changes.Concat(ends);
+                    }
+                    foreach(double end in ends){
+                        float nextDepth=vOf(end),nextX=KnobU(PreviewHighway.PositionAt(f.Tempo,s,end,s.EndX));
+                        if(nextDepth>depth){
+                            float far=Math.Min(1,nextDepth);
+                            Ribbon(body,x,x+(nextX-x)*(far-depth)/(nextDepth-depth),depth,far,half);
+                        }else if(nextX!=x){
+                            // During a scroll stop the entire moving portion projects onto one row.
+                            Slam(slam,Math.Min(x,nextX)-half,Math.Max(x,nextX)+half,depth,depth+.012f);
+                        }
+                        if(nextDepth>=1)break;
+                        x=nextX;depth=nextDepth;
+                    }
                 }
             }
             Alpha();
@@ -251,15 +258,16 @@ namespace VoltexScope {
             var pad=Tex(Controller);
             if(pad!=null){float pw=1250,ph=pw*pad.H/pad.W;Rect(pad,W/2-pw/2,CritY-48,pw,ph);}
         }
-        void DrawCursors(Frame f){
-            var knobs=f.ReplayChart==null?f.Knobs:f.ReplayChart.KnobsAt(f.ScreenTime);
+        void DrawCursors(Knobs knobs){
             foreach(var side in new[]{0,1}){
                 var k=side==0?knobs.Left:knobs.Right;
                 if(!k.Position.HasValue)continue;
                 var p=Floor(KnobU(k.Position.Value),0);
-                Add();Sprite(Tex(Effect+(side==0?"ef_cursor_sb":"ef_cursor_sr")),p.X,p.Y-120,280,234,.85f);
-                Sprite(Tex(Effect+(side==0?"cursor_color_blue":"cursor_color_red")),p.X,p.Y-38,120,120);
-                Alpha();Sprite(Tex(Effect+"cursor_yaji"),p.X+5,p.Y-46,44,72);
+                Add();Sprite(Tex(Effect+(side==0?"ef_cursor_sb":"ef_cursor_sr")),p.X,p.Y-72,182,152,.6f);
+                Sprite(Tex(Effect+(side==0?"cursor_color_blue":"cursor_color_red")),p.X,p.Y-12,98,98);
+                // The native arrow texture is the left half of the marker. Mirror it about the laser centre.
+                Alpha();var arrow=Tex(Effect+"cursor_yaji");
+                Rect(arrow,p.X-27,p.Y-37,27,45);Rect(arrow,p.X+27,p.Y-37,-27,45);
             }
         }
         void DrawJudgements(Frame f,double now){
@@ -277,10 +285,10 @@ namespace VoltexScope {
             }
             Alpha();
         }
-        void DrawHud(Frame f,HudInfo info,double now,Tally tally){
+        void DrawHud(Frame f,HudInfo info,double now,ChainTally tally){
             Color white=Color.White,soft=Color.FromArgb(210,220,230);
             Sprite(Tex(Hud+"font_chain"),W/2,1098,102,22);
-            Text(tally.Chain.ToString("0000"),"Atilla Wide",64,Color.FromArgb(240,190,60),W/2,1150,1,true,Color.FromArgb(255,250,200));
+            Counter(tally.Chain,64,Color.FromArgb(240,190,60),W/2,1150,true,true,Color.FromArgb(255,250,200));
             Rect(Tex(Hud+"gamehud_top"),-1,-60,1082,322);
             Rect(Tex(Hud+"gamehud_top_logo"),-1,8,1082,202);
             Rect(Tex(Hud+"waku_trackname"),178,254,746,46);
@@ -308,9 +316,9 @@ namespace VoltexScope {
                 Text(info.Level,"Atilla Wide",17,white,164,388+25f*178/202,2);
             }
             Rect(Tex(Hud+"hud_score_base"),690,388,392,142);
-            Text((tally.Score/10000).ToString("0000"),"Atilla Wide",58,white,912,446,2,false);
-            Text((tally.Score%10000).ToString("0000"),"Atilla Wide",40,white,1068,452,2,false);
-            Text(tally.MaxChain.ToString("0000"),"Atilla Wide",18,white,890,515,2);
+            Counter(tally.Score/10000,58,white,912,446);
+            Counter(tally.Score%10000,40,white,1068,452);
+            Counter(tally.MaxChain,18,white,890,515);
         }
         public void Dispose(){
             foreach(var t in textures.Values.Concat(labels.Values))if(t!=null){int id=t.Id;GL.glDeleteTextures(1,ref id);}

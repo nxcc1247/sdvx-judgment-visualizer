@@ -73,7 +73,8 @@ if($StudioId){$studio=Get-Process -Id $StudioId}else{
     $testProfile=Join-Path ([IO.Path]::GetTempPath()) ('voltex-window-'+[guid]::NewGuid().ToString('N'))
     $oldProfile=$env:VOLTEX_REPLAY_DIR
     $null=New-Item -ItemType Directory -Path $testProfile
-    [IO.File]::WriteAllText((Join-Path $testProfile 'workspace-options.txt'),"0`n0")
+    $savedReplayView=if($TestGameView){1}else{0}
+    [IO.File]::WriteAllText((Join-Path $testProfile 'workspace-options.txt'),"0`n$savedReplayView")
     [IO.File]::WriteAllText((Join-Path $testProfile 'judgment.txt'),'strict')
     try{$env:VOLTEX_REPLAY_DIR=$testProfile;$studio=Start-Process -FilePath (Join-Path $project 'VoltexStudio.exe') -ArgumentList ('"'+(Join-Path $PSScriptRoot 'fixtures/judgments.csv')+'"') -PassThru}
     finally{$env:VOLTEX_REPLAY_DIR=$oldProfile}
@@ -163,8 +164,9 @@ try {
     if($testProfile){
         if(!$summary -or (Description $summary) -notmatch 'S-CRITICAL 2，CRITICAL 1，NEAR 1，ERROR 1'){throw 'Strict recap did not separate both CRITICAL rings'}
         if($TestGameView){
-            StepView '回放轨道' 40
-            if(FindControl '游戏画面回放'){throw 'Saved perspective replay should use the workbench track'}
+            if((FindControl '等速斜轨') -or !(FindControl '游戏画面回放')){throw 'Retired replay view was not migrated to game view'}
+            StepView '回放轨道' 38
+            if(FindControl '游戏画面回放'){throw 'Straight replay should use the workbench track'}
             StepView '回放轨道' 40
             if(!(FindControl '游戏画面回放') -or !(FindControl '独立实际按键副轨')){throw 'Missing game replay or its independent input track'}
         }
