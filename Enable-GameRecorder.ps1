@@ -27,7 +27,7 @@ if($SpiceConfig){
     if(!$options){throw '所选绑定文件没有 Sound Voltex 显示设置。'}
     [IO.File]::WriteAllText((Join-Path $local 'bindings-path.txt'),$configPath)
     $changed=$false
-    $pairs=@(@('w','/ENABLED'),@('sp2x-windowborder','1'),@('sp2x-sdvxnosub','/ENABLED'),@('sp2x-autosubscreen',''))
+    $pairs=@()
     $api=$options.SelectSingleNode("option[@name='api']")
     if($detected -and (!$api -or !([int]$api.GetAttribute('value')))){
         $spice=@(foreach($name in 'spice64.exe','spice.exe'){ $p=Join-Path $detected $name; if(Test-Path -LiteralPath $p){$p} })
@@ -61,8 +61,9 @@ if($SpiceConfig){
             if((Get-FileHash -LiteralPath $configPath).Hash -ne $before){throw '游戏正在更新配置，请稍后重新运行。'}
             [IO.File]::Copy($configPath,$backup)
             [IO.File]::Replace($temp,$configPath,[System.Management.Automation.Language.NullString]::Value)
+            [IO.File]::Copy($configPath,(Join-Path $local 'spice-after-workbench.xml'),$true)
         }finally{if(Test-Path -LiteralPath $temp){Remove-Item -LiteralPath $temp}}
-        Write-Output "已设为无边框窗口，触控副屏由 spice2x 按需呼出。新设置在下次启动游戏时生效。原配置备份：$backup"
+        Write-Output "SpiceAPI 配置已更新，下次启动游戏时生效。原配置备份：$backup"
     }
 }
 $name='VoltexStudio Game Recorder'

@@ -88,34 +88,80 @@ namespace VoltexScope {
         }
     }
     internal sealed class SceneLog {
-        readonly string path;long offset;string tail="";
+        readonly string path;
+        readonly byte[] chunk=new byte[64*1024],partial=new byte[256];
+        long offset;int pending;
         public SceneLog(string path,bool skipExisting){
             this.path=path;if(skipExisting && File.Exists(path))offset=new FileInfo(path).Length;
         }
         public void Read(Action<bool,long> change){
+            ReadLines((data,start,size)=>Parse(data,start,size,change));
+        }
+        public void ReadGradeEvents(Action<string,long> change){
+            ReadLines(delegate(byte[] data,int start,int size){
+                if(size<40 || size>partial.Length || data[start]!='[')return;
+                string line=System.Text.Encoding.UTF8.GetString(data,start,size).TrimEnd('\r');
+                const string loading="] [sdvx_accuracy] Loading chart: vox='";
+                const string result="] [sdvx_accuracy] Entered Score / Result Screen";
+                string chart=null;
+                if(line.IndexOf(loading,StringComparison.Ordinal)==13){
+                    int from=13+loading.Length,to=line.IndexOf('\'',from);
+                    if(to<=from)return;
+                    chart=line.Substring(from,to-from);
+                }else if(line.IndexOf(result,StringComparison.Ordinal)!=13)return;
+                TimeSpan clock;
+                if(!TimeSpan.TryParseExact(line.Substring(1,12),@"hh\:mm\:ss\.fff",CultureInfo.InvariantCulture,out clock))return;
+                var now=DateTime.Now;
+                double age=(now.TimeOfDay-clock).TotalSeconds;
+                if(age < -43200)age+=86400;
+                if(age>=-1 && age<90)change(chart,Stopwatch.GetTimestamp()-(long)(age*Stopwatch.Frequency));
+            });
+        }
+        void ReadLines(Action<byte[],int,int> consume){
             if(!File.Exists(path))return;
             using(var f=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
-                if(f.Length<offset){offset=0;tail="";}
-                if(offset==f.Length)return;
+                long length=f.Length;
+                if(length<offset){offset=0;pending=0;}
+                if(offset==length)return;
                 f.Position=offset;
-                var chunk=new byte[32768];int n;
-                while((n=f.Read(chunk,0,chunk.Length))>0){
-                    string[] lines=(tail+System.Text.Encoding.ASCII.GetString(chunk,0,n)).Split('\n');
-                    tail=lines[lines.Length-1];if(tail.Length>65536)tail="";
-                    for(int i=0;i<lines.Length-1;i++){
-                        string line=lines[i].TrimEnd('\r');
-                        bool start=line.EndsWith(":Attach: in ALTERNATIVE_GAME_SCENE") || line.EndsWith(":Attach: in GAME_SCENE");
-                        if(!start && !line.EndsWith(":Detach: in ALTERNATIVE_GAME_SCENE") && !line.EndsWith(":Detach: in GAME_SCENE") &&
-                            !line.EndsWith(":Attach: in RESULT_SCENE"))continue;
-                        DateTime wall;
-                        if(line.Length<21 || !DateTime.TryParseExact(line.Substring(1,19),"yyyy/MM/dd HH:mm:ss",CultureInfo.InvariantCulture,
-                            DateTimeStyles.AssumeLocal,out wall))continue;
-                        double age=(DateTime.Now-wall).TotalSeconds;
-                        if(age>=-1 && age<90)change(start,Stopwatch.GetTimestamp()-(long)(age*Stopwatch.Frequency));
+                // Snapshot EOF and bound work per poll even if an audio driver floods the log.
+                long remaining=Math.Min(length-offset,2L*1024*1024);
+                while(remaining>0){
+                    int n=f.Read(chunk,0,(int)Math.Min(chunk.Length,remaining));
+                    if(n==0)break;
+                    int start=0;
+                    while(start<n){
+                        int newline=Array.IndexOf(chunk,(byte)'\n',start,n-start);
+                        int size=(newline<0?n:newline)-start;
+                        if(pending==0 && newline>=0){
+                            consume(chunk,start,size);
+                        }else{
+                            if(pending+size<=partial.Length)Buffer.BlockCopy(chunk,start,partial,pending,size);
+                            pending=Math.Min(partial.Length+1,pending+size);
+                            if(newline>=0 && pending<=partial.Length)consume(partial,0,pending);
+                        }
+                        if(newline<0)break;
+                        pending=0;start=newline+1;
                     }
-                    offset=f.Position;
+                    offset+=n;remaining-=n;
                 }
             }
+        }
+        static void Parse(byte[] bytes,int pos,int size,Action<bool,long> change){
+            // Avoid decoding or allocating strings for high-frequency device warnings.
+            if(size>0 && bytes[pos+size-1]=='\r')size--;
+            if(size<38 || size>256 || bytes[pos]!='[' || bytes[pos+size-1]!='E')return;
+            string line=System.Text.Encoding.ASCII.GetString(bytes,pos,size);
+            bool start=line.EndsWith(":Attach: in ALTERNATIVE_GAME_SCENE",StringComparison.Ordinal) ||
+                line.EndsWith(":Attach: in GAME_SCENE",StringComparison.Ordinal);
+            if(!start && !line.EndsWith(":Detach: in ALTERNATIVE_GAME_SCENE",StringComparison.Ordinal) &&
+                !line.EndsWith(":Detach: in GAME_SCENE",StringComparison.Ordinal) &&
+                !line.EndsWith(":Attach: in RESULT_SCENE",StringComparison.Ordinal))return;
+            DateTime wall;
+            if(!DateTime.TryParseExact(line.Substring(1,19),"yyyy/MM/dd HH:mm:ss",CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeLocal,out wall))return;
+            double age=(DateTime.Now-wall).TotalSeconds;
+            if(age>=-1 && age<90)change(start,Stopwatch.GetTimestamp()-(long)(age*Stopwatch.Frequency));
         }
     }
 }

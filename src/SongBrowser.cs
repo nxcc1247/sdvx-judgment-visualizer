@@ -20,7 +20,7 @@ namespace VoltexScope {
         readonly AccessibleCaption titleCaption=new AccessibleCaption();
         readonly Label count=new Label(),status=new Label();
         readonly GameButton play=new GameButton("演示谱面",GameButtonLook.Primary),
-            preview=new GameButton("试听"),rootButton=new GameButton("曲库位置"),importButton=new GameButton("导入文件…"),backButton=new GameButton("返回工作台");
+            preview=new GameButton("试听"),rootButton=new GameButton("曲库位置"),importButton=new GameButton("导入文件…"),backButton=new GameButton("返回工作台"),softwareButton=new GameButton("软件设置");
         readonly Timer delay=new Timer{Interval=320},finish=new Timer();
         readonly SongAudio sample=new SongAudio();
         readonly Dictionary<string,Image> thumbs=new Dictionary<string,Image>();
@@ -43,7 +43,7 @@ namespace VoltexScope {
         string Category {get{return kind.SelectedIndex<=0?null:kind.Text;}}
         int Grade {get{return Math.Max(0,level.SelectedIndex);}}
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr h,int msg,IntPtr w,string l);
-        public SongBrowser(Action<Song,SongChart,bool> choose,Action back,Action import){
+        public SongBrowser(Action<Song,SongChart,bool> choose,Action back,Action import,Action software){
             this.choose=choose;list=new SongList(DrawSong);
             Dock=DockStyle.Fill;BackColor=Color.FromArgb(6,9,13);ForeColor=Color.White;AccessibleName="本地曲库";
             SetStyle(ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint|ControlStyles.ResizeRedraw,true);
@@ -55,9 +55,10 @@ namespace VoltexScope {
             Chrome.Dark(kind,"DarkMode_CFD");Chrome.Dark(level,"DarkMode_CFD"); // dark drop-down chrome
             foreach(var l in new[]{count,status}){l.BackColor=Color.Transparent;l.ForeColor=UiSkin.Muted;l.AutoEllipsis=true;}
             count.TextAlign=ContentAlignment.MiddleRight;status.TextAlign=ContentAlignment.MiddleLeft;
+            softwareButton.Click+=delegate{software();};
             rootButton.Click+=delegate{PickRoot();};importButton.Click+=delegate{import();};backButton.Click+=delegate{back();};
             preview.Click+=delegate{TogglePreview();};play.Click+=delegate{SelectChart();};
-            Controls.AddRange(new Control[]{search,kind,level,list,count,status,play,preview,rootButton,importButton,backButton,titleCaption});
+            Controls.AddRange(new Control[]{search,kind,level,list,count,status,play,preview,rootButton,importButton,backButton,softwareButton,titleCaption});
             search.TextChanged+=delegate{Filter(true);};kind.SelectedIndexChanged+=delegate{Filter();};level.SelectedIndexChanged+=delegate{Filter();};
             list.SelectedIndexChanged+=delegate{if(!filtering)ShowSong();};list.Activated+=delegate{SelectChart();};
             delay.Tick+=delegate{delay.Stop();StartSample();};finish.Tick+=delegate{StopSample();};
@@ -105,14 +106,14 @@ namespace VoltexScope {
             k=Math.Min(ClientSize.Width/DesignWidth,ClientSize.Height/DesignHeight);
             ox=(ClientSize.Width-DesignWidth*k)/2;oy=(ClientSize.Height-DesignHeight*k)/2;
             if(portrait){
-                Place(rootButton,60,110,190,46);Place(importButton,264,110,190,46);Place(backButton,468,110,190,46);
+                Place(rootButton,60,110,190,46);Place(importButton,264,110,190,46);Place(backButton,468,110,190,46);Place(softwareButton,672,110,190,46);
                 Place(preview,450,476,236,52);Place(play,305,760,470,92);
                 Place(search,94,922,500,30);
                 Place(kind,640,914,190,40);Place(level,840,914,190,40);
                 Place(count,620,966,400,28);Place(status,60,868,960,28);
                 Place(list,40,1000,1000,850);Place(titleCaption,450,222,570,56);
             }else{
-                Place(rootButton,1140,26,180,46);Place(importButton,1334,26,180,46);Place(backButton,1528,26,180,46);
+                Place(softwareButton,946,26,180,46);Place(rootButton,1140,26,180,46);Place(importButton,1334,26,180,46);Place(backButton,1528,26,180,46);
                 Place(preview,572,316,236,52);Place(play,243,926,360,92);
                 Place(search,914,136,500,30);
                 Place(kind,1462,132,190,40);Place(level,1666,132,190,40);

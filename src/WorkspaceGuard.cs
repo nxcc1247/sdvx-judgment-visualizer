@@ -16,6 +16,34 @@ using NAudio.CoreAudioApi;
 
 namespace VoltexScope {
     internal sealed class GameMute : IDisposable {
+        // Windows remembers session mute across process restarts. Record ownership by
+        // endpoint/application session ID; the instance ID changes when spice2x restarts.
+        static readonly string journal=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"VoltexStudio","MutedSessions");
+        static string Marker(AudioSessionControl s){
+            using(var sha=System.Security.Cryptography.SHA256.Create())
+                return Path.Combine(journal,BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(s.GetSessionIdentifier))).Replace("-","")+".mute");
+        }
+        static bool DropMute(AudioSessionControl s,bool keepForNextGame=false){
+            string file=Marker(s);
+            if(!File.Exists(file))return false;
+            var volume=s.SimpleAudioVolume;
+            if(volume.Mute)volume.Mute=false;
+            if(!keepForNextGame && s.State!=NAudio.CoreAudioApi.Interfaces.AudioSessionState.AudioSessionStateExpired && !volume.Mute)File.Delete(file);
+            return true;
+        }
+        internal static void Recover(int pid){
+            if(!Directory.Exists(journal) || Directory.GetFiles(journal,"*.mute").Length==0)return;
+            using(var gate=new Mutex(false,WorkspaceGuard.OwnerMutex)){
+                try{if(!gate.WaitOne(0))return;}catch(AbandonedMutexException){}
+                try{using(var devices=new MMDeviceEnumerator())
+                    foreach(var device in devices.EnumerateAudioEndPoints(DataFlow.Render,DeviceState.Active))using(device){
+                        var sessions=device.AudioSessionManager.Sessions;
+                        for(int i=0;i<sessions.Count;i++)using(var s=sessions[i])
+                            if(s.GetProcessID==pid)DropMute(s);
+                    }
+                }finally{gate.ReleaseMutex();}
+            }
+        }
         readonly Dictionary<string,AudioSessionControl> changed=new Dictionary<string,AudioSessionControl>();
         public bool Apply(int pid){
             bool found=false;
@@ -28,8 +56,14 @@ namespace VoltexScope {
                             try{
                                 if(session.GetProcessID!=pid)continue;
                                 found=true;string key=session.GetSessionInstanceIdentifier;
-                                if(session.SimpleAudioVolume.Mute || changed.ContainsKey(key))continue;
-                                session.SimpleAudioVolume.Mute=true;changed.Add(key,session);session=null;
+                                if(changed.ContainsKey(key))continue;
+                                string file=Marker(session);
+                                if(!session.SimpleAudioVolume.Mute){
+                                    Directory.CreateDirectory(journal);
+                                    File.WriteAllBytes(file,new byte[0]);
+                                    session.SimpleAudioVolume.Mute=true;
+                                }else if(!File.Exists(file))continue;
+                                changed.Add(key,session);session=null;
                             }finally{if(session!=null)session.Dispose();}
                         }
                     }catch(COMException){}
@@ -37,8 +71,9 @@ namespace VoltexScope {
             }
             return found;
         }
-        public void Dispose(){
-            foreach(var session in changed.Values)try{session.SimpleAudioVolume.Mute=false;}catch(COMException){}finally{session.Dispose();}
+        public void Dispose(){Release(false);}
+        internal void Release(bool gameExited){
+            foreach(var session in changed.Values)try{DropMute(session,gameExited);}catch(COMException){}catch(IOException){}catch(UnauthorizedAccessException){}finally{session.Dispose();}
             changed.Clear();
         }
     }
@@ -92,16 +127,20 @@ namespace VoltexScope {
                     if(data==null)throw new IOException("游戏未接受手台控制");return data;
                 };
                 if(enable){
-                    // Snapshot both modules before changing either one. Reset only the controls we own.
+                    // Keep ownership only for writes actually attempted, including a lost response.
+                    var snapshot=new Dictionary<string,object[][]>();
                     foreach(string module in new[]{"buttons","analogs"}){
-                        if(held.ContainsKey(module))continue;
+                        if(held.ContainsKey(module)){snapshot.Add(module,held[module]);continue;}
                         var rows=call(module,"read",new object[0]).Cast<IList>().Where(r=>r.Count>=3 &&
                             (module=="buttons"?buttons.Contains((string)r[0]):r[0].Equals("VOL-L") || r[0].Equals("VOL-R"))).ToArray();
                         if(module=="buttons" && !new[]{"Start","BT-A","BT-B","BT-C","BT-D","FX-L","FX-R"}.All(b=>rows.Any(r=>b.Equals(r[0]))) ||
                            module=="analogs" && rows.Length!=2)throw new IOException("当前接口不是兼容的 SDVX 手台");
-                        held[module]=rows.Select(r=>new object[]{r[0],r[1],r[2]}).ToArray();
+                        snapshot[module]=rows.Select(r=>new object[]{r[0],r[1],r[2]}).ToArray();
                     }
-                    foreach(var group in held)call(group.Key,"write",group.Value.Select(r=>(object)new object[]{r[0],group.Key=="buttons"?(object)false:r[1]}).ToArray());
+                    foreach(var group in snapshot){
+                        held[group.Key]=group.Value;
+                        call(group.Key,"write",group.Value.Select(r=>(object)new object[]{r[0],group.Key=="buttons"?(object)false:r[1]}).ToArray());
+                    }
                 }else foreach(var group in held.ToArray()){
                     var previous=group.Value.Where(r=>Convert.ToBoolean(r[2])).Select(r=>(object)new object[]{r[0],r[1]}).ToArray();
                     var release=group.Value.Where(r=>!Convert.ToBoolean(r[2])).Select(r=>(object)new object[]{r[0]}).ToArray();
@@ -113,19 +152,49 @@ namespace VoltexScope {
         }
     }
     internal sealed class WorkspaceGuard : IDisposable {
-        internal const int Input=1,Audio=2,Desk=4,VisibleWindow=8;
+        internal const int Input=1,Audio=2,VisibleWindow=8;
+        internal const string OwnerMutex=@"Local\VoltexStudio.GameGuardOwner";
         static string Name(int pid){return @"Local\VoltexStudio.Guard2."+pid;}
         readonly MemoryMappedFile map;readonly MemoryMappedViewAccessor view;readonly EventWaitHandle wake;
-        readonly Process helper;
-        int state=-1;
+        readonly int parent=Process.GetCurrentProcess().Id;
+        readonly System.Windows.Forms.Timer watch=new System.Windows.Forms.Timer{Interval=500};
+        System.Threading.Tasks.Task<int> probe;
+        Process helper;
+        int state; long nextProbe;
+        static bool HasFocus(int pid){int active;GetWindowThreadProcessId(GameWorkspace.GetForegroundWindow(),out active);return active==pid;}
         internal WorkspaceGuard(){
             int pid=Process.GetCurrentProcess().Id;string name=Name(pid);
             map=MemoryMappedFile.CreateNew(name,16);view=map.CreateViewAccessor();
             wake=new EventWaitHandle(false,EventResetMode.AutoReset,name+".changed");
-            helper=Process.Start(new ProcessStartInfo(Application.ExecutablePath,"--workspace-guard "+pid){UseShellExecute=false,CreateNoWindow=true});
+            watch.Tick+=delegate{CheckGame();};
         }
-        internal void Update(int flags){if(flags==state)return;view.Write(0,flags);state=flags;wake.Set();}
-        internal void FocusChanged(){wake.Set();}
+        // The UI stays usable for offline replay. Resolve a real local SDVX off the UI thread
+        // before starting its guard, including when the game is launched after the workbench.
+        void CheckGame(){
+            if(helper!=null){
+                if(!helper.HasExited)return;
+                helper.Dispose();helper=null;view.Write(4,0);
+            }
+            if(!watch.Enabled || !HasFocus(parent))return;
+            if(probe==null){
+                if(Stopwatch.GetTimestamp()<nextProbe)return;
+                nextProbe=Stopwatch.GetTimestamp()+Stopwatch.Frequency;
+                probe=System.Threading.Tasks.Task.Run(delegate{using(var g=GameRecorder.FindGame())return g==null?0:g.Id;});
+            }
+            if(!probe.IsCompleted)return;
+            var finished=probe;probe=null;
+            if(finished.IsFaulted){var ignored=finished.Exception;return;}
+            if(finished.Result==0)return;
+            view.Write(8,finished.Result);
+            helper=Process.Start(new ProcessStartInfo(Application.ExecutablePath,"--workspace-guard "+parent){UseShellExecute=false,CreateNoWindow=true});
+        }
+        internal void Update(int flags){
+            if(flags==state)return;
+            state=flags;view.Write(0,flags);wake.Set();
+            watch.Enabled=flags>=0 && (flags&VisibleWindow)!=0 && (flags&(Audio|Input))!=0;
+            if(watch.Enabled)CheckGame();
+        }
+        internal void FocusChanged(){wake.Set();if(watch.Enabled)CheckGame();}
         internal string Status(int options){
             int status=view.ReadInt32(4);if((status&16)==0)return "";
             return ((options&Input)==0?"手台正常":(status&Input)!=0?"手台已锁":"手台未锁 · 检查游戏联动")+
@@ -133,7 +202,8 @@ namespace VoltexScope {
         }
         public void Dispose(){
             Update(-1);
-            try{helper.WaitForExit(1200);}finally{helper.Dispose();wake.Dispose();view.Dispose();map.Dispose();}
+            watch.Dispose();
+            try{if(helper!=null)helper.WaitForExit(1200);}finally{if(helper!=null)helper.Dispose();wake.Dispose();view.Dispose();map.Dispose();}
         }
         [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
         internal static void Run(int parent){
@@ -142,22 +212,21 @@ namespace VoltexScope {
                 using(var map=MemoryMappedFile.OpenExisting(Name(parent)))
                 using(var view=map.CreateViewAccessor())
                 using(var wake=EventWaitHandle.OpenExisting(Name(parent)+".changed"))
-                using(var mutex=new Mutex(false,@"Local\VoltexStudio.GameGuardOwner"))
-                using(var mute=new GameMute()){
-                    Process game=null;ControllerLock controls=null;bool acquired=false,locked=false,muted=false;
-                    long nextAudio=0,nextInput=0,nextGame=0;
+                using(var mutex=new Mutex(false,OwnerMutex))
+                using(var mute=new GameMute())
+                using(var game=GameRecorder.FindGame()){
+                    if(game==null || game.Id!=view.ReadInt32(8))return;
+                    ControllerLock controls=null;bool acquired=false,locked=false,muted=false;
+                    long nextAudio=0,nextInput=0;
                     try{while(true){
-                        int flags=view.ReadInt32(0),focus;bool closed=owner.HasExited || flags<0;
+                        if(game.HasExited)break;
+                        int flags=view.ReadInt32(0);bool closed=owner.HasExited || flags<0;
                         if(closed)flags=0;
-                        GetWindowThreadProcessId(GameWorkspace.GetForegroundWindow(),out focus);
-                        bool inside=(flags&VisibleWindow)!=0 && ((flags&Desk)!=0 || focus==parent);
+                        bool inside=(flags&VisibleWindow)!=0 && HasFocus(parent);
                         int want=inside?flags&(Input|Audio):0;
                         if(want!=0 && !acquired)try{acquired=mutex.WaitOne(0);}catch(AbandonedMutexException){acquired=true;}
                         long now=Stopwatch.GetTimestamp(),hz=Stopwatch.Frequency;
-                        if(game!=null && game.HasExited){game.Dispose();game=null;controls=null;locked=false;mute.Dispose();muted=false;nextAudio=nextInput=nextGame=0;}
-                        if(acquired && want!=0 && game==null && now>=nextGame){game=GameRecorder.FindGame();nextGame=now+hz;}
-                        if(game!=null && focus==game.Id){inside=false;want=0;}
-                        bool useInputs=acquired && game!=null && (want&Input)!=0;
+                        bool useInputs=acquired && (want&Input)!=0;
                         if(useInputs && !locked && now>=nextInput){
                             try{
                                 if(controls==null)controls=new ControllerLock(game);
@@ -168,14 +237,19 @@ namespace VoltexScope {
                             try{controls.Set(false);controls=null;locked=false;nextInput=0;}
                             catch(Exception){locked=false;}
                         }
-                        if(acquired && game!=null && (want&Audio)!=0){
-                            if(now>=nextAudio){try{muted=mute.Apply(game.Id);}catch(COMException){muted=false;}nextAudio=now+hz*2;}
+                        if(acquired && (want&Audio)!=0){
+                            if(now>=nextAudio){try{muted=mute.Apply(game.Id);}catch(COMException){muted=false;}catch(IOException){muted=false;}catch(UnauthorizedAccessException){muted=false;}nextAudio=now+hz*2;}
                         }else if(nextAudio!=0){mute.Dispose();nextAudio=0;muted=false;}
-                        view.Write(4,(inside && game!=null?16:0)|(locked?Input:0)|(muted?Audio:0));
+                        view.Write(4,(inside?16:0)|(locked?Input:0)|(muted?Audio:0));
                         if(want==0 && acquired && (controls==null || !controls.Pending)){mutex.ReleaseMutex();acquired=false;}
                         if(closed && !acquired)break;
                         wake.WaitOne(closed?900:200);
-                    }}finally{if(game!=null)game.Dispose();if(acquired)mutex.ReleaseMutex();}
+                    }}finally{
+                        if(acquired){
+                            try{if(!game.HasExited && controls!=null && controls.Pending)controls.Set(false);}catch(Exception){}
+                            mute.Release(game.HasExited);mutex.ReleaseMutex();
+                        }
+                    }
                 }
             }catch(ArgumentException){}catch(FileNotFoundException){}catch(WaitHandleCannotBeOpenedException){}
         }

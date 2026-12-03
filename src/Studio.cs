@@ -15,7 +15,7 @@ namespace VoltexScope {
         object hudChart;string hudTitle,hudMode;bool hudStored;
         readonly Panel trackHost=new Panel{BackColor=Color.Black};
         readonly ReplayPage root=new ReplayPage();
-        readonly GameButton settings=new GameButton("设置");
+        readonly GameButton settings=new GameButton("设置"),softwareButton=new GameButton("软件设置");
         readonly SongBrowser browser;
         bool gameDesk,showingGame;
         readonly FlowLayoutPanel gameTools=new FlowLayoutPanel{AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,
@@ -48,8 +48,9 @@ namespace VoltexScope {
         static string OptionsFile {get{return Path.Combine(LocalTakes.Root,"workspace-options.txt");}}
         int GuardOptions {get{return (lockInput.Checked?WorkspaceGuard.Input:0)|(muteGame.Checked?WorkspaceGuard.Audio:0);}}
         void GuardState(){
-            if(guard!=null)guard.Update(GuardOptions|(gameDesk?WorkspaceGuard.Desk:0)|(Visible && !showingGame && WindowState!=FormWindowState.Minimized?WorkspaceGuard.VisibleWindow:0));
+            if(guard!=null)guard.Update(GuardOptions|(Visible && !showingGame && WindowState!=FormWindowState.Minimized?WorkspaceGuard.VisibleWindow:0));
         }
+        void OpenSoftwareSettings(){using(var dialog=new SoftwareDialog())if(dialog.ShowDialog(this)==DialogResult.Abort)Close();}
         void SaveOptions(){
             GuardState();
             try{Directory.CreateDirectory(LocalTakes.Root);File.WriteAllLines(OptionsFile,new[]{GuardOptions.ToString(),(replayView.SelectedIndex==0?"0":"2"),(previewView.SelectedIndex==0?"0":"2")});}
@@ -142,7 +143,7 @@ namespace VoltexScope {
                 return;
             }
             if(browser!=null && (uint)m.Msg==GameWorkspace.ViewUnavailable){
-                ClosePicture();message=m.WParam==IntPtr.Zero?"等待 SDVX 启动。":"当前为独占全屏。请用窗口模式重新启动 SDVX。";UpdateView();return;
+                ClosePicture();message=m.WParam==IntPtr.Zero?"等待 SDVX 启动。":"当前为独占全屏。可在工作台查看回放，切回 SDVX 后使用副屏。";UpdateView();return;
             }
             base.WndProc(ref m);
             if(trackFullscreen && (m.Msg==0x007e || m.Msg==0x02e0) && !Disposing && IsHandleCreated){
@@ -155,12 +156,16 @@ namespace VoltexScope {
         [STAThread] static void Main(string[] args){
             int parent;if(args.Length==2 && args[0]=="--workspace-guard" && int.TryParse(args[1],out parent)){WorkspaceGuard.Run(parent);return;}
             if(args.Length==1 && args[0]=="--detect-library"){Environment.ExitCode=Library.DiscoverRoot(System.Threading.CancellationToken.None)==null?1:0;return;}
+            if(args.Length==2 && args[0]=="--software-maintenance"){
+                try{BackgroundTask.Configure(args[1]);}catch(Exception e){MessageBox.Show(e.Message,"软件维护");Environment.ExitCode=1;}return;
+            }
             SetProcessDPIAware();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
             if(args.Length==1 && args[0]=="--background"){GameWorkspace.Run();return;}
             Application.Run(new Studio(args.Length==1?args[0]:null));
         }
         public Studio(string file) {
             uiScale=DeviceDpi/96f; // fixed pixel sizes below are written for 96 DPI
+            if(file=="--game-started"){WindowState=FormWindowState.Minimized;file=null;}
             Text="SDVX 判定工作台";BackColor=ReplayArt.Page;ForeColor=Palette.Text;
             // The window and taskbar icon; build.ps1 embeds assets/logo/VoltexStudio.ico (a form without one shows the WinForms default).
             using(var s=typeof(Studio).Assembly.GetManifestResourceStream("VoltexStudio.ico"))if(s!=null)Icon=new Icon(s);
@@ -177,6 +182,7 @@ namespace VoltexScope {
             FormClosed+=delegate{if(gameSkin!=null)gameSkin.Dispose();};
             libraryButton=Btn("本地选曲",delegate{OpenLibrary();});
             takesButton=Btn("我的回放",delegate{BrowseTakes();});
+            StyleButton(softwareButton,"软件设置",delegate{OpenSoftwareSettings();});
             StyleButton(settings,"设置",delegate{ShowSettings(drawer!=1);});
             speed.Minimum=1;speed.Maximum=10;speed.DecimalPlaces=2;speed.Increment=.01m;
             speedMode.SelectedIndexChanged+=delegate{
@@ -222,11 +228,12 @@ namespace VoltexScope {
             seek.ScrubbingChanged+=ScrubPlayback;
             seek.ValueChanged+=delegate{if(!adjusting)Seek(Earliest+(Duration-Earliest)*seek.Value/10000.0);};
             BuildReplayPage();
-            browser=new SongBrowser(PickSong,delegate{Transition(null,delegate{CloseLibrary();UpdateView();});},OpenFile){Visible=false};Controls.Add(browser);
+            browser=new SongBrowser(PickSong,delegate{Transition(null,delegate{CloseLibrary();UpdateView();});},OpenFile,OpenSoftwareSettings){Visible=false};Controls.Add(browser);
             browser.LibraryLoaded+=LoadSkin;
             AddGameTool("本地选曲",OpenLibrary);
             AddGameTool("我的回放",delegate{ClosePicture();BrowseTakes();});
             AddGameTool("谱面预览",delegate{ClosePicture();UpdateView();});
+            AddGameTool("软件设置",OpenSoftwareSettings);
             AddGameTool("游戏联动设置",delegate{ClosePicture();CloseLibrary();ShowSettings(true,true);lockInput.Focus();});
             gameTools.Controls.Add(liveGuardStatus);
             gameTools.Visible=false;Controls.Add(gameTools);

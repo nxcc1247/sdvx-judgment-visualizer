@@ -36,7 +36,18 @@ namespace VoltexScope {
             string label=new string(title.Where(c=>!Path.GetInvalidFileNameChars().Contains(c)).Take(64).ToArray()).Trim();
             string name=DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss fff")+"  "+label+"  "+Guid.NewGuid().ToString("N").Substring(0,8);
             string path=Path.Combine(Folder,name+".take");
-            Write(chart,path);return path;
+            Write(chart,path);TrimToLimit();return path;
+        }
+        internal static void TrimToLimit(){
+            using(var gate=new System.Threading.Mutex(false,@"Local\VoltexStudio.ReplayRetention")){
+                try{gate.WaitOne();}catch(System.Threading.AbandonedMutexException){}
+                try{
+                    int limit=SoftwareOptions.Load().ReplayLimit;
+                    if(limit==0 || !Directory.Exists(Folder))return;
+                    if((File.GetAttributes(Folder)&FileAttributes.ReparsePoint)!=0)throw new IOException("回放目录是链接，已停止清理。");
+                    foreach(var old in List().Skip(limit))File.Delete(old);
+                }finally{gate.ReleaseMutex();}
+            }
         }
         static void Write(Chart chart,string path){
             byte[] encrypted;
@@ -89,7 +100,7 @@ namespace VoltexScope {
                         if(!File.Exists(path))Write(chart,path);
                         Open(path); // Retire the managed plaintext only after validating its encrypted replacement.
                     }
-                    File.Delete(old);
+                    File.Delete(old);TrimToLimit();
                 }finally{gate.ReleaseMutex();}
             }
         }

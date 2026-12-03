@@ -61,12 +61,18 @@ namespace VoltexScope {
                 for(int i=0;i<2;i++){
                     long begin=Stopwatch.GetTimestamp();
                     using(var stream=File.OpenRead(vox))stream.ReadByte();
-                    scene("Attach: in ALTERNATIVE_GAME_SCENE");Thread.Sleep(7200);
+                    Action<string> gradeEvent=line=>File.AppendAllText(Path.Combine(args[1],"sdvx_accuracy.log"),
+                        "["+DateTime.Now.ToString("HH:mm:ss.fff",System.Globalization.CultureInfo.InvariantCulture)+"] [sdvx_accuracy] "+line+"\r\n");
+                    if(i==0 || map==null)scene("Attach: in ALTERNATIVE_GAME_SCENE");
+                    if(map!=null)gradeEvent("Loading chart: vox='/data/music/0001_fixture/0001_fixture_3e.vox', chart_end=8.0s");
+                    Thread.Sleep(7200);
                     if(map!=null)using(var view=map.CreateViewAccessor()){
                         var bytes=GradeFixtureBytes(vox,begin,Stopwatch.GetTimestamp(),6);
                         view.WriteArray(0,bytes,0,bytes.Length);
                     }
-                    scene("Detach: in ALTERNATIVE_GAME_SCENE");scene("Attach: in RESULT_SCENE");Thread.Sleep(2700);
+                    if(i==0 || map==null){scene("Detach: in ALTERNATIVE_GAME_SCENE");scene("Attach: in RESULT_SCENE");}
+                    if(map!=null)gradeEvent("Entered Score / Result Screen (CResultScene::on_attach)");
+                    Thread.Sleep(2700);
                 }
                 return;
             }
@@ -152,6 +158,7 @@ namespace VoltexScope {
             CheckReplayChain();
             CheckGameGradeSnapshot();
             CheckSideLaserRibbon();
+            CheckSoftwareOptions(args[0]);
             var ix=new Song{Title="IX",Id=393,SearchKey="IX TAKA"};
             var mix=new Song{Title="Powerless Mix",Id=1,SearchKey="POWERLESS MIX"};
             ix.Charts.Add(new SongChart{Kind="MXM",Level=20});ix.Charts.Add(new SongChart{Kind="NOV",Level=6});
@@ -243,6 +250,27 @@ namespace VoltexScope {
             }
             Console.WriteLine("PASS: controller mappings, chart timing, grades, knobs, estimates, IPC, fragmented plain/encrypted API, reconnect.");
         }
+        static void CheckSoftwareOptions(string temp){
+            string previous=Environment.GetEnvironmentVariable("VOLTEX_REPLAY_DIR");
+            string root=Path.Combine(temp,"software-settings"),folder=Path.Combine(root,"Replays");
+            Directory.CreateDirectory(folder);Environment.SetEnvironmentVariable("VOLTEX_REPLAY_DIR",root);
+            try{
+                var options=SoftwareOptions.Load();Check(options.RecordReplay && !options.OpenWithGame && options.ReplayLimit==0,"factory software options");
+                for(int i=0;i<55;i++)File.WriteAllText(Path.Combine(folder,i.ToString("D3")+".take"),"fixture");
+                LocalTakes.TrimToLimit();Check(LocalTakes.List().Length==55,"unlimited by default");
+                options.OpenWithGame=true;options.RecordReplay=false;
+                foreach(int cap in new[]{50,20}){
+                    options.ReplayLimit=cap;options.Save();var read=SoftwareOptions.Load();
+                    Check(read.OpenWithGame && !read.RecordReplay && read.ReplayLimit==cap,"software settings round trip");
+                    LocalTakes.TrimToLimit();
+                    Check(LocalTakes.List().Length==cap && Path.GetFileName(LocalTakes.List().Last())==(55-cap).ToString("D3")+".take","keep most recent saves");
+                }
+                Directory.CreateDirectory(Path.Combine(root,"PracticeAudio"));File.WriteAllText(Path.Combine(root,"PracticeAudio","sample.2dx"),"audio");
+                Maintenance.ClearProfile(root,true);
+                Check(LocalTakes.List().Length==20 && SoftwareOptions.Load().ReplayLimit==0 && File.Exists(Path.Combine(root,"PracticeAudio","sample.2dx")),"factory reset retains replay audio");
+                Maintenance.ClearProfile(root,false);Check(!Directory.Exists(root),"explicit full data removal");
+            }finally{Environment.SetEnvironmentVariable("VOLTEX_REPLAY_DIR",previous);}
+        }
         static void CheckLiveGuard(){
             using(var game=GameRecorder.FindGame()){
                 Check(game!=null,"SDVX must be running");
@@ -269,12 +297,14 @@ namespace VoltexScope {
                 };
                 var btn=inputs("buttons");var axes=inputs("analogs");var sound=audio();
                 Check(btn.Length>=7 && axes.Length==2 && sound.Length>0,"SDVX input and audio sessions");
+                using(var window=new System.Windows.Forms.Form{Text="工作台联动测试",ShowInTaskbar=false})
                 using(var guard=new WorkspaceGuard()){
+                    window.Show();window.Activate();System.Windows.Forms.Application.DoEvents();
                     foreach(int flags in new[]{3,2,1,0,3,0}){
-                        guard.Update(flags==0?0:WorkspaceGuard.Desk|WorkspaceGuard.VisibleWindow|flags);
+                        guard.Update(flags==0?0:WorkspaceGuard.VisibleWindow|flags);
                         bool ok=false;
                         for(int i=0;i<28 && !ok;i++){
-                            Thread.Sleep(125);
+                            System.Windows.Forms.Application.DoEvents();Thread.Sleep(125);
                             ok=((flags&1)!=0?inputs("buttons").All(v=>v) && inputs("analogs").All(v=>v):inputs("buttons").SequenceEqual(btn) && inputs("analogs").SequenceEqual(axes)) &&
                                 ((flags&2)!=0?audio().All(v=>v):audio().SequenceEqual(sound));
                         }
@@ -593,6 +623,8 @@ namespace VoltexScope {
             }
         }
         static void CheckLaneSpeed(){
+            Check(LaneSpeedHud.HudRegion(new Rectangle(0,0,1080,1920))==new Rectangle(28,487,148,40),"native HUD capture is limited to the speed label and value");
+            Check(LaneSpeedHud.HudRegion(new Rectangle(10,20,2020,1920))==new Rectangle(508,507,148,40),"HUD capture follows the centered portrait viewport");
             var steady=new Frame{Tempo=new TempoMap(new TempoPoint{Bpm=222}),HiSpeed=700/222.0,Time=10};
             var fixedSpeed=new Frame{FixedLane=700,Time=10};
             foreach(var frame in new[]{steady,fixedSpeed,Frame.Decode(fixedSpeed.Encode())}){

@@ -4,11 +4,9 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Globalization;
-using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Web.Script.Serialization;
 using Windows.Foundation;
 using Windows.Globalization;
 using Windows.Graphics.Imaging;
@@ -17,8 +15,21 @@ using Windows.Storage.Streams;
 
 namespace VoltexScope {
     internal static class LaneSpeedHud {
+        // Only read the LANE-SPEED label and its digits from the foreground game.
+        static readonly Rectangle Hud=Rectangle.FromLTRB(28,487,176,527);
+        [StructLayout(LayoutKind.Sequential)] struct Bounds {public int Left,Top,Right,Bottom;}
+        [DllImport("user32")] static extern bool GetClientRect(IntPtr window,out Bounds bounds);
+        [DllImport("user32")] static extern bool ClientToScreen(IntPtr window,ref Point point);
+        internal static Rectangle HudRegion(Rectangle client){
+            double scale=Math.Min(client.Width/1080.0,client.Height/1920.0);
+            if(scale<.5)return Rectangle.Empty;
+            double x=client.Left+(client.Width-1080*scale)*.5,y=client.Top+(client.Height-1920*scale)*.5;
+            return Rectangle.FromLTRB((int)Math.Round(x+Hud.Left*scale),(int)Math.Round(y+Hud.Top*scale),
+                (int)Math.Round(x+Hud.Right*scale),(int)Math.Round(y+Hud.Bottom*scale));
+        }
         static string ReadText(Bitmap image,OcrEngine engine,Rectangle box,int vertical,int threshold){
-            double x=image.Width/1080.0,y=image.Height/1920.0;
+            box.Offset(-Hud.X,-Hud.Y);
+            double x=image.Width/(double)Hud.Width,y=image.Height/(double)Hud.Height;
             var source=Rectangle.FromLTRB((int)Math.Round(box.Left*x),(int)Math.Round(box.Top*y),
                 (int)Math.Round(box.Right*x),(int)Math.Round(box.Bottom*y));
             using(var crop=new Bitmap(box.Width*4+64,box.Height*vertical+36)){
@@ -47,8 +58,7 @@ namespace VoltexScope {
                 }
             }
         }
-        internal static double? Read(Bitmap image){
-            if(image.Width<540 || Math.Abs((double)image.Width/image.Height-9.0/16)>.02)return null;
+        static double? Read(Bitmap image){
             var engine=OcrEngine.TryCreateFromLanguage(new Language("en-US"))??OcrEngine.TryCreateFromUserProfileLanguages();
             if(engine==null)return null;
             string label=Regex.Replace(ReadText(image,engine,new Rectangle(28,487,141,15),6,140).ToUpperInvariant(),"[^A-Z]","");
@@ -61,13 +71,15 @@ namespace VoltexScope {
             return null;
         }
         internal static double? Sample(Process game){
-            var api=new LocalGameApi(game);
-            using(var client=api.Open(1600)){
-                int id=0;var json=new JavaScriptSerializer{MaxJsonLength=4*1024*1024};
-                var data=SpiceReader.Request(client.GetStream(),api.Cipher(),json,ref id,"capture","get_jpg",0,90,1);
-                if(data==null || data.Count<4 || !(data[3] is string))return null;
-                using(var stream=new MemoryStream(Convert.FromBase64String((string)data[3])))
-                using(var picture=new Bitmap(stream))return Read(picture);
+            var window=GamePicture.Find(game.Id,"- Main Screen",true);
+            Bounds bounds;var origin=Point.Empty;
+            if(window==IntPtr.Zero || window!=GameWorkspace.GetForegroundWindow() || GamePicture.IsIconic(window)
+                || !GetClientRect(window,out bounds) || !ClientToScreen(window,ref origin))return null;
+            var region=HudRegion(new Rectangle(origin,new Size(bounds.Right-bounds.Left,bounds.Bottom-bounds.Top)));
+            if(region.IsEmpty)return null;
+            using(var picture=new Bitmap(region.Width,region.Height)){
+                using(var g=Graphics.FromImage(picture))g.CopyFromScreen(region.Location,Point.Empty,region.Size);
+                return window==GameWorkspace.GetForegroundWindow()?Read(picture):null;
             }
         }
     }

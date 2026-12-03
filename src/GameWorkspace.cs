@@ -26,6 +26,11 @@ namespace VoltexScope {
         internal static readonly uint ViewUnavailable=RegisterWindowMessage("VoltexStudio.InteractiveViewUnavailable.1");
         static readonly uint Viewport=RegisterWindowMessage("VoltexStudio.InteractiveViewport.1");
         static readonly string AppPath=Application.ExecutablePath;
+        static readonly uint StopMessage=RegisterWindowMessage("VoltexStudio.StopBackground.1");
+        internal static bool BackgroundRunning(){return FindWindowEx(new IntPtr(-3),IntPtr.Zero,null,ControlsTitle)!=IntPtr.Zero;}
+        internal static void StopBackground(){
+            var h=FindWindowEx(new IntPtr(-3),IntPtr.Zero,null,ControlsTitle);if(h!=IntPtr.Zero)PostMessage(h,StopMessage,IntPtr.Zero,IntPtr.Zero);
+        }
         static string KeyFile {get{return Path.Combine(LocalTakes.Root,"workspace-hotkey.txt");}}
         internal static string Shortcut(){
             try{if(File.Exists(KeyFile))return File.ReadAllText(KeyFile);}catch(IOException){}
@@ -58,7 +63,7 @@ namespace VoltexScope {
         IntPtr shown,main; Process game,starting;
         bool enterPending,liveView;
         bool? windowed;
-        long nextProbe;
+        long nextProbe,nextMuteRecovery;
         internal GameWorkspace(){
             CreateHandle(new CreateParams{Caption=ControlsTitle,Parent=new IntPtr(-3)});
             ChangeWindowMessageFilterEx(Handle,Viewport,1,IntPtr.Zero);
@@ -117,8 +122,12 @@ namespace VoltexScope {
                 if(File.GetLastWriteTime(file)<p.StartTime.AddSeconds(-2))return null;
                 using(var fs=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
                 using(var r=new StreamReader(fs)){
+                    bool arguments=false;
                     string line;for(int i=0;i<6000 && (line=r.ReadLine())!=null;i++){
-                        if(line.Trim()=="-w" || line.Contains("swap chain for windowed mode") || line.Contains("disabling adapter group device in windowed mode"))return true;
+                        if(line.EndsWith("launcher: arguments:",StringComparison.Ordinal)){arguments=true;continue;}
+                        var arg=line.Trim();
+                        if(arg=="-w" || arg=="-windowed" || line.Contains("swap chain for windowed mode") || line.Contains("disabling adapter group device in windowed mode"))return true;
+                        if(arguments && line.StartsWith("[",StringComparison.Ordinal))return false;
                         if(line.Contains("swap chain for fullscreen mode"))return false;
                     }
                 }
@@ -126,8 +135,16 @@ namespace VoltexScope {
             return null;
         }
         void RefreshWindows(){
-            if(game!=null && game.HasExited)ForgetGame();
-            if(game==null)game=GameRecorder.FindGame();
+            if(game!=null && game.HasExited){Leave(false);ForgetGame();}
+            if(game==null){
+                game=GameRecorder.FindGame();
+                if(game!=null && SoftwareOptions.Load().OpenWithGame && FindStudio(IntPtr.Zero)==IntPtr.Zero)
+                    using(Process.Start(new ProcessStartInfo(AppPath,"--game-started"){UseShellExecute=false})){}
+            }
+            if(game!=null && Stopwatch.GetTimestamp()>=nextMuteRecovery){
+                try{GameMute.Recover(game.Id);}catch(System.Runtime.InteropServices.COMException){}catch(IOException){}catch(UnauthorizedAccessException){}
+                nextMuteRecovery=Stopwatch.GetTimestamp()+2*Stopwatch.Frequency;
+            }
             if(game!=null && !GamePicture.IsWindow(main))main=GamePicture.Find(game.Id,"- Main Screen",true);
             if(main!=IntPtr.Zero && !windowed.HasValue && Stopwatch.GetTimestamp()>=nextProbe){
                 windowed=ReadWindowMode(game);nextProbe=Stopwatch.GetTimestamp()+5*Stopwatch.Frequency;
@@ -150,6 +167,7 @@ namespace VoltexScope {
             }
         }
         protected override void WndProc(ref Message m){
+            if((uint)m.Msg==StopMessage){Application.ExitThread();return;}
             if((uint)m.Msg==Viewport){
                 if(shown!=IntPtr.Zero && m.WParam==shown && !GamePicture.IsIconic(shown)){
                     liveView=m.LParam!=IntPtr.Zero;
@@ -164,6 +182,7 @@ namespace VoltexScope {
             }
             if(m.Msg!=0x312){base.WndProc(ref m);return;}
             if(starting!=null)return;
+            if(game==null || game.HasExited){RefreshWindows();if(game==null || game.HasExited)return;}
             if(shown!=IntPtr.Zero && !GamePicture.IsIconic(shown)){Leave(true);return;}
             if(shown!=IntPtr.Zero)Leave(false);
             shown=FindStudio(IntPtr.Zero);

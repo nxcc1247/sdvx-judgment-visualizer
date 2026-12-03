@@ -63,7 +63,7 @@ namespace VoltexScope {
             if(!on)WindowState=beforeFullscreenState;
             foreach(var panel in new Control[]{leftPanel,settingsPanel})Motion.Stop(panel,false);
             if(on){openDrawers.Clear();trackHost.BringToFront();ActiveControl=null;}
-            foreach(Control c in new Control[]{libraryButton,takesButton,settings,fullButton,play,clockText,statusLine})
+            foreach(Control c in new Control[]{libraryButton,takesButton,settings,softwareButton,fullButton,play,clockText,statusLine})
                 c.Visible=!on;
             pictureButton.Visible=!on && gameDesk;
             PlaceWindowButtons();LayoutReplay();UpdateView();
@@ -128,7 +128,7 @@ namespace VoltexScope {
             };
             gameInputs.MouseUp+=delegate{gameInputs.Capture=false;};
             root.Dock=DockStyle.Fill;Controls.Add(root);
-            root.Controls.AddRange(new Control[]{libraryButton,takesButton,pictureButton,settings,fullButton,trackHost,strip,problemsToggle,play,clockText,seek,statusLine,leftPanel,settingsPanel});
+            root.Controls.AddRange(new Control[]{libraryButton,takesButton,pictureButton,settings,softwareButton,fullButton,trackHost,strip,problemsToggle,play,clockText,seek,statusLine,leftPanel,settingsPanel});
             leftPanel.Controls.AddRange(new Control[]{summary,checkTitle,eventsButton,problems});
             settingsPanel.Controls.AddRange(new Control[]{playTitle,speed,speedMode,judgeLabel,judgment,sideLabel,inputSide,replayLabel,replayView,previewLabel,previewView,
                 linkTitle,lockInput,muteGame,linkNote,linkStatus,localTitle,save});
@@ -173,7 +173,7 @@ namespace VoltexScope {
             float buttonRoom=FormBorderStyle==FormBorderStyle.None?0:138*Scale96/k+16;
             var buttons=new List<Control>{libraryButton,takesButton};
             if(pictureButton.Visible)buttons.Add(pictureButton);
-            buttons.Add(settings);buttons.Add(fullButton);
+            buttons.Add(settings);buttons.Add(softwareButton);buttons.Add(fullButton);
             settings.Text=drawer==1?"收起设置":"设置";settings.On=drawer==1;settings.Invalidate();
             float bw=portrait?158:180,gap=portrait?8:14,bh=46,need=buttons.Count*bw+(buttons.Count-1)*gap;
             float right=W-buttonRoom-24;bool twoRows=right-need<(portrait?250:420);

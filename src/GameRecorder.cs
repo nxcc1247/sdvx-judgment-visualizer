@@ -56,6 +56,7 @@ namespace VoltexScope {
         void Run(){
             while(!stop.WaitOne(0)){
                 try{
+                    if(!SoftwareOptions.Load().RecordReplay){Status("自动录制已关闭");if(stop.WaitOne(1800))break;continue;}
                     using(var game=FindGame()){
                         if(game==null){Status("自动录制已就绪 · 等待游戏");}
                         else Watch(game);
@@ -75,7 +76,10 @@ namespace VoltexScope {
             if(QueryDosDevice(volume.Substring(0,2),device,device.Capacity)==0)throw new IOException("无法解析游戏所在的磁盘。");
             string devicePrefix=device.ToString()+"\\";
             var opened=new Queue<Opened>();
-            var tail=new SceneLog(Path.Combine(root,"log.txt"),(DateTime.Now-game.StartTime).TotalSeconds>8);
+            string gameLog=Path.Combine(root,"log.txt");
+            bool skipLog=(DateTime.Now-game.StartTime).TotalSeconds>8 || File.GetLastWriteTime(gameLog)<game.StartTime.AddSeconds(-2);
+            var tail=new SceneLog(gameLog,skipLog);
+            var providerLog=new SceneLog(Path.Combine(root,"sdvx_accuracy.log"),true);
             Opened latest=new Opened();AutoTake take=null;GameGrades finalGrades=null;
             long end=0,finishAt=0;
             Task<double?> speedProbe=null;string probedPath=null;double? observedSpeed=null;
@@ -131,6 +135,7 @@ namespace VoltexScope {
                     if(!start){if(take!=null && end==0){end=stamp;finishAt=Stopwatch.GetTimestamp()+2*Stopwatch.Frequency;}return;}
                     if(take!=null && end==0 && Math.Abs(stamp-take.Start)<Stopwatch.Frequency)return;
                     if(take!=null){if(end==0)end=stamp;finish();}
+                    if(!SoftwareOptions.Load().RecordReplay)return;
                     take=new AutoTake(stamp);finalGrades=null;
                     probedPath=null;speedProbe=null;observedSpeed=null;
                     if(latest.Path!=null && Math.Abs(stamp-latest.Stamp)<25*Stopwatch.Frequency)take.Path=latest.Path;
@@ -141,9 +146,36 @@ namespace VoltexScope {
                     try{reader=new ControllerReader(ControllerBindings.Load(binding));reader.Start();Status("正在自动录制游戏手台");}
                     catch(Exception e){Status("自动录制 · "+e.Message);}
                 };
+                long providerStart=0;
+                Action readScenes=delegate{
+                    tail.Read(delegate(bool start,long stamp){
+                        if(start && take!=null && end==0 && providerStart==take.Start && Math.Abs(stamp-take.Start)<25*Stopwatch.Frequency)return;
+                        if(take==null || stamp>=take.Start-Stopwatch.Frequency)scene(start,stamp);
+                    });
+                    providerLog.ReadGradeEvents(delegate(string chart,long stamp){
+                        if(chart==null){
+                            if(take!=null && stamp>=take.Start)scene(false,stamp);
+                            return;
+                        }
+                        if(!chart.StartsWith("/data/music/",StringComparison.OrdinalIgnoreCase) || !chart.EndsWith(".vox",StringComparison.OrdinalIgnoreCase))return;
+                        string file=Path.GetFullPath(Path.Combine(root,chart.Substring(1).Replace('/','\\')));
+                        if(!file.StartsWith(Path.Combine(root,"data","music")+"\\",StringComparison.OrdinalIgnoreCase) || !File.Exists(file))return;
+                        if(take==null || (end!=0 && stamp>end))scene(true,stamp);
+                        if(take!=null && Math.Abs(stamp-take.Start)<25*Stopwatch.Frequency){
+                            providerStart=take.Start;
+                            // ETW takes precedence for a modded chart with the same virtual path.
+                            if(take.Path==null)take.Path=file;
+                        }
+                    });
+                };
+                long nextOptionCheck=0;
                 try{
                     do{
-                        readFiles();tail.Read(scene);drain();
+                        if(take==null && Stopwatch.GetTimestamp()>=nextOptionCheck){
+                            if(!SoftwareOptions.Load().RecordReplay)break;
+                            nextOptionCheck=Stopwatch.GetTimestamp()+2*Stopwatch.Frequency;
+                        }
+                        readFiles();readScenes();drain();
                         if(fixtureRoot==null && take!=null && take.Path!=null){
                             if(probedPath!=take.Path && end==0 && Stopwatch.GetTimestamp()-take.Start>10*Stopwatch.Frequency){
                                 string path=take.Path;probedPath=path;observedSpeed=null;
@@ -160,7 +192,7 @@ namespace VoltexScope {
                         if(game.HasExited)break;
                     }while(!stop.WaitOne(take==null?350:120));
                 }finally{
-                    try{readFiles();tail.Read(scene);}finally{finish();}
+                    try{readFiles();readScenes();}finally{finish();}
                 }
             }
         }
