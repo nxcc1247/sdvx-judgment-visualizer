@@ -146,21 +146,34 @@ namespace VoltexScope {
                     try{reader=new ControllerReader(ControllerBindings.Load(binding));reader.Start();Status("正在自动录制游戏手台");}
                     catch(Exception e){Status("自动录制 · "+e.Message);}
                 };
-                long providerStart=0;
+                long providerStart=0,demoStart=0,demoEnd=0;
+                bool confirmedPlay=false;
                 Action readScenes=delegate{
                     tail.Read(delegate(bool start,long stamp){
+                        if(start){demoStart=demoEnd=0;confirmedPlay=true;}
                         if(start && take!=null && end==0 && providerStart==take.Start && Math.Abs(stamp-take.Start)<25*Stopwatch.Frequency)return;
                         if(take==null || stamp>=take.Start-Stopwatch.Frequency)scene(start,stamp);
+                    },delegate(bool entering,long stamp){
+                        if(!entering){demoEnd=stamp;return;}
+                        demoStart=stamp;demoEnd=long.MaxValue;
+                        // The grade provider can load the attract chart before DEMO_GAME attaches.
+                        if(take!=null && !confirmedPlay && end==0 && providerStart==take.Start){
+                            if(reader!=null){reader.Dispose();reader=null;}
+                            if(practiceGate!=null){practiceGate.ReleaseMutex();practiceGate.Dispose();practiceGate=null;}
+                            take=null;latest=new Opened();providerStart=0;speedProbe=null;observedSpeed=null;
+                            Status("自动录制已就绪 · 等待开局");
+                        }
                     });
                     providerLog.ReadGradeEvents(delegate(string chart,long stamp){
                         if(chart==null){
                             if(take!=null && stamp>=take.Start)scene(false,stamp);
                             return;
                         }
+                        if(demoStart!=0 && stamp>=demoStart-25*Stopwatch.Frequency && stamp<=demoEnd)return;
                         if(!chart.StartsWith("/data/music/",StringComparison.OrdinalIgnoreCase) || !chart.EndsWith(".vox",StringComparison.OrdinalIgnoreCase))return;
                         string file=Path.GetFullPath(Path.Combine(root,chart.Substring(1).Replace('/','\\')));
                         if(!file.StartsWith(Path.Combine(root,"data","music")+"\\",StringComparison.OrdinalIgnoreCase) || !File.Exists(file))return;
-                        if(take==null || (end!=0 && stamp>end))scene(true,stamp);
+                        if(take==null || (end!=0 && stamp>end)){scene(true,stamp);confirmedPlay=false;}
                         if(take!=null && Math.Abs(stamp-take.Start)<25*Stopwatch.Frequency){
                             providerStart=take.Start;
                             // ETW takes precedence for a modded chart with the same virtual path.

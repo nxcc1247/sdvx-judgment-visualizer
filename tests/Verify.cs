@@ -56,23 +56,29 @@ namespace VoltexScope {
                 Action<string> scene=line=>File.AppendAllText(log,"["+DateTime.Now.ToString("yyyy/MM/dd HH:mm:ss")+"] I:"+line+"\r\n");
                 Thread.Sleep(1500);
                 string vox=Directory.GetFiles(Path.Combine(args[1],"data","music"),"*.vox",SearchOption.AllDirectories).Single();
+                Action<string> gradeEvent=line=>File.AppendAllText(Path.Combine(args[1],"sdvx_accuracy.log"),
+                    "["+DateTime.Now.ToString("HH:mm:ss.fff",System.Globalization.CultureInfo.InvariantCulture)+"] [sdvx_accuracy] "+line+"\r\n");
                 using(var map=args[0]=="--grade-fixture"?System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(
-                    @"Local\VoltexStudio.Judgments.1."+Process.GetCurrentProcess().Id,2097152):null)
-                for(int i=0;i<2;i++){
-                    long begin=Stopwatch.GetTimestamp();
-                    using(var stream=File.OpenRead(vox))stream.ReadByte();
-                    Action<string> gradeEvent=line=>File.AppendAllText(Path.Combine(args[1],"sdvx_accuracy.log"),
-                        "["+DateTime.Now.ToString("HH:mm:ss.fff",System.Globalization.CultureInfo.InvariantCulture)+"] [sdvx_accuracy] "+line+"\r\n");
-                    if(i==0 || map==null)scene("Attach: in ALTERNATIVE_GAME_SCENE");
-                    if(map!=null)gradeEvent("Loading chart: vox='/data/music/0001_fixture/0001_fixture_3e.vox', chart_end=8.0s");
-                    Thread.Sleep(7200);
-                    if(map!=null)using(var view=map.CreateViewAccessor()){
-                        var bytes=GradeFixtureBytes(vox,begin,Stopwatch.GetTimestamp(),6);
-                        view.WriteArray(0,bytes,0,bytes.Length);
+                    @"Local\VoltexStudio.Judgments.1."+Process.GetCurrentProcess().Id,2097152):null){
+                    if(map!=null){
+                        gradeEvent("Loading chart: vox='/data/music/0001_fixture/0001_fixture_3e.vox', chart_end=8.0s");
+                        Thread.Sleep(1200);scene("Attach: in DEMO_GAME");
+                        Thread.Sleep(600);scene("Detach: in DEMO_GAME");Thread.Sleep(1100);
                     }
-                    if(i==0 || map==null){scene("Detach: in ALTERNATIVE_GAME_SCENE");scene("Attach: in RESULT_SCENE");}
-                    if(map!=null)gradeEvent("Entered Score / Result Screen (CResultScene::on_attach)");
-                    Thread.Sleep(2700);
+                    for(int i=0;i<2;i++){
+                        long begin=Stopwatch.GetTimestamp();
+                        using(var stream=File.OpenRead(vox))stream.ReadByte();
+                        if(i==0 || map==null)scene("Attach: in ALTERNATIVE_GAME_SCENE");
+                        if(map!=null)gradeEvent("Loading chart: vox='/data/music/0001_fixture/0001_fixture_3e.vox', chart_end=8.0s");
+                        Thread.Sleep(7200);
+                        if(map!=null)using(var view=map.CreateViewAccessor()){
+                            var bytes=GradeFixtureBytes(vox,begin,Stopwatch.GetTimestamp(),6);
+                            view.WriteArray(0,bytes,0,bytes.Length);
+                        }
+                        if(i==0 || map==null){scene("Detach: in ALTERNATIVE_GAME_SCENE");scene("Attach: in RESULT_SCENE");}
+                        if(map!=null)gradeEvent("Entered Score / Result Screen (CResultScene::on_attach)");
+                        Thread.Sleep(2700);
+                    }
                 }
                 return;
             }

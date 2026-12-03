@@ -94,8 +94,8 @@ namespace VoltexScope {
         public SceneLog(string path,bool skipExisting){
             this.path=path;if(skipExisting && File.Exists(path))offset=new FileInfo(path).Length;
         }
-        public void Read(Action<bool,long> change){
-            ReadLines((data,start,size)=>Parse(data,start,size,change));
+        public void Read(Action<bool,long> change,Action<bool,long> demo=null){
+            ReadLines((data,start,size)=>Parse(data,start,size,change,demo));
         }
         public void ReadGradeEvents(Action<string,long> change){
             ReadLines(delegate(byte[] data,int start,int size){
@@ -147,21 +147,27 @@ namespace VoltexScope {
                 }
             }
         }
-        static void Parse(byte[] bytes,int pos,int size,Action<bool,long> change){
+        static void Parse(byte[] bytes,int pos,int size,Action<bool,long> change,Action<bool,long> demo){
             // Avoid decoding or allocating strings for high-frequency device warnings.
             if(size>0 && bytes[pos+size-1]=='\r')size--;
             if(size<38 || size>256 || bytes[pos]!='[' || bytes[pos+size-1]!='E')return;
             string line=System.Text.Encoding.ASCII.GetString(bytes,pos,size);
+            bool demoStart=line.EndsWith(":Attach: in DEMO_GAME",StringComparison.Ordinal);
+            bool isDemo=demoStart || line.EndsWith(":Detach: in DEMO_GAME",StringComparison.Ordinal);
+            if(isDemo && demo==null)return;
             bool start=line.EndsWith(":Attach: in ALTERNATIVE_GAME_SCENE",StringComparison.Ordinal) ||
                 line.EndsWith(":Attach: in GAME_SCENE",StringComparison.Ordinal);
-            if(!start && !line.EndsWith(":Detach: in ALTERNATIVE_GAME_SCENE",StringComparison.Ordinal) &&
+            if(!isDemo && !start && !line.EndsWith(":Detach: in ALTERNATIVE_GAME_SCENE",StringComparison.Ordinal) &&
                 !line.EndsWith(":Detach: in GAME_SCENE",StringComparison.Ordinal) &&
                 !line.EndsWith(":Attach: in RESULT_SCENE",StringComparison.Ordinal))return;
             DateTime wall;
             if(!DateTime.TryParseExact(line.Substring(1,19),"yyyy/MM/dd HH:mm:ss",CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeLocal,out wall))return;
             double age=(DateTime.Now-wall).TotalSeconds;
-            if(age>=-1 && age<90)change(start,Stopwatch.GetTimestamp()-(long)(age*Stopwatch.Frequency));
+            if(age>=-1 && age<90){
+                long stamp=Stopwatch.GetTimestamp()-(long)(age*Stopwatch.Frequency);
+                if(isDemo)demo(demoStart,stamp);else change(start,stamp);
+            }
         }
     }
 }
