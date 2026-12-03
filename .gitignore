@@ -1,5 +1,6 @@
 *.take
 *.csv
 !tests/fixtures/judgments.csv
+tests/fixtures/IX-EXH/
 tests/*.bom.ps1
 __pycache__/
