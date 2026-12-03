@@ -62,7 +62,7 @@ namespace VoltexScope {
                         .Where(s=>s.Segment && s.Lane==n.Lane)
                         .OrderBy(s=>s.End==s.Time?0:s.Time<=tick.Time && tick.Time<s.End?1:2)
                         .ThenBy(s=>Math.Abs(s.Time-tick.Time)).FirstOrDefault();
-                    check=new LaserCheck{Lane=n.Lane,Target=segment!=null && segment.Time==segment.End?segment.Time:tick.Time,Segment=segment};
+                    check=new LaserCheck{Target=segment!=null && segment.Time==segment.End?segment.Time:tick.Time,Segment=segment};
                     checks.Add(check);
                 }
                 possible++;

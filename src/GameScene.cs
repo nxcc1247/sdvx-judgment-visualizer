@@ -185,7 +185,7 @@ namespace VoltexScope {
             GL.glColor4f(1,1,1,1);Alpha();
             DrawNotes(f,now,vOf);
             DrawLasers(f,f.TimeAt(origin-Frame.GameLaneUnits*LaserLead/LaserReach,Frame.GameLaneUnits),laserV);
-            if(f.Review)DrawReview(f,vOf,laserV);
+            if(f.Review)DrawReview(f,vOf);
             DrawLine();
             DrawCursors(f,now,laserV);
             DrawJudgements(f,now);
@@ -395,13 +395,14 @@ namespace VoltexScope {
             FloorPolygon(band,0,1,Across(outer1,b0,b0,b1),Across(inner1,b0,b0,b1),Across(inner1,b1,b0,b1));
         }
         // Chart-relative judgements stay on the main track in every side-track layout.
-        void DrawReview(Frame f,Func<double,float> vOf,Func<double,float> laserV){
+        static bool ShowReplayLabel(Note n,string grade){return grade!="" && (grade!="MISS" || n.Chip);}
+        void DrawReview(Frame f,Func<double,float> vOf){
             Color early=Color.FromArgb(255,96,150),late=Color.FromArgb(80,205,255);
             var used=new List<RectangleF>();
             Func<float,float> scaleAt=v=>Math.Max(.8f,(float)Math.Pow(1/(1+depth*Math.Max(0,v)),.45));
             foreach(var n in f.Notes.Where(n=>n.Lane<6 && !n.Segment)){
                 bool error=f.MissedHeads.Contains(n);string grade=error?"MISS":n.Hit.HasValue?n.Feedback(f.Strict):"";
-                if(grade=="")continue;
+                if(!ShowReplayLabel(n,grade))continue;
                 float u=LaneU(n.Lane),half=n.Lane<4?.5f:1f,v=vOf(n.Time);
                 if(v<Math.Max(near,-.04f) || v>.95f)continue;
                 var p=Floor(u+half,v);float sc=scaleAt(v);
@@ -421,12 +422,6 @@ namespace VoltexScope {
                 Sprite(word,p.X+115*sc,wordCentre,92*sc,wordHeight);
                 float glyphMid=wordCentre-wordHeight/2+wordHeight*20f/42;
                 Text((ms>0?"+":"")+Math.Round(ms)+"ms","Continuum Medium",(float)Math.Round(20*sc),c,p.X+163*sc,glyphMid);
-            }
-            foreach(var m in f.LaserMisses){
-                float v=laserV(m.Time);if(v<Math.Max(near,-.04f) || v>.95f)continue;
-                var p=Floor(KnobU(m.X,m.Wide)+Margin/2,v);float sc=scaleAt(v);
-                var box=new RectangleF(p.X,p.Y-22*sc,150*sc,40*sc);if(used.Any(box.IntersectsWith))continue;used.Add(box);
-                Fill(p.X+4*sc,p.Y-19*sc,136*sc,32*sc,0,0,0,.62f);Sprite(Tex(Effect+"ef_error"),p.X+70*sc,p.Y-4*sc,140*sc,29*sc);
             }
         }
         // The judgement line rolls with the lane; the controller below it is part of the cabinet and stays level.
@@ -494,7 +489,7 @@ namespace VoltexScope {
             foreach(var n in f.Notes.Where(n=>n.Lane<6 && !n.Segment && (!n.Tick || f.Review) && n.Time<=now && n.Time>now-.5).OrderByDescending(n=>n.Time)){
                 double at=n.Hit??n.Time;if(at>now || at<now-.55)continue;
                 bool miss=f.MissedHeads.Contains(n);string grade=miss?"MISS":f.Review?n.Feedback(f.Strict):"";
-                if(f.Review && grade=="")continue;
+                if(f.Review && !ShowReplayLabel(n,grade))continue;
                 var p=Floor(LaneU(n.Lane),0);if(used.Any(x=>Math.Abs(x-p.X)<200))continue;used.Add(p.X);
                 int frame=Math.Min(34,(int)((now-at)*60));
                 if(grade=="CRITICAL"){Alpha();Text(grade,UiSkin.Latin,30,Color.PaleGoldenrod,p.X,p.Y-128,1);Add();continue;}

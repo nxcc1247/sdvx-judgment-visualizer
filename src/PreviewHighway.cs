@@ -130,18 +130,18 @@ namespace VoltexScope {
 
     internal static class PreviewHighway {
         internal const float LaserWidthRatio=.065f;
-        internal static void DrawLasers(LaserLightSurface light,Frame frame,float cx,float width,double from,double until,
-                                        double origin,TrackProjection camera){
-            if(frame.Lasers.Length==0)return;
+        internal static void DrawLasers(LaserLightSurface light,Frame frame,Note[] segments,float cx,float width,double origin,TrackProjection camera){
+            if(segments.Length==0)return;
             // A slam face may still cross the edge after its center has passed it.
             float ribbonWidth=camera.RibbonWidth(width);
             double padding=ribbonWidth*2*camera.RibbonAspect*camera.UnitsPerFloorPixel;
-            from=frame.TimeAt(frame.Units(from)-padding);until=frame.TimeAt(frame.Units(until)+padding);
+            double from=frame.TimeAt(origin+Frame.LaneUnits*(1-camera.FootTravel)-padding);
+            double until=frame.TimeAt(origin+Frame.LaneUnits+padding);
             Func<float,double,PointF> floor=(x,t)=>camera.RibbonCenter(cx,width,x,frame.ScrollDepth(t,origin));
             for(int lane=6;lane<=7;lane++){
                 var points=new List<PointF>();
                 Note last=null;
-                foreach(var n in frame.Lasers){
+                foreach(var n in segments){
                     if(n.Lane!=lane || n.End<from || n.Time>until)continue;
                     double a=Math.Max(from,n.Time),b=Math.Min(until,n.End);
                     if(a==b && n.End>n.Time)continue;

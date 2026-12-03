@@ -679,11 +679,11 @@ namespace VoltexScope {
             Check(recorded.VoxHash==c.VoxHash && frame.LaserMisses.Single().Wide &&
                 frame.LaserMisses[0].X>.7f,"native laser miss retains the wide track projection");
         }
-        static void DrawTestLasers(Graphics target,Frame f,float cx,float width,double from,double until,double origin,TrackProjection camera,float top,float bottom){
+        static void DrawTestLasers(Graphics target,Frame f,float cx,float width,double origin,TrackProjection camera,float top,float bottom){
             var profiles=new[]{new[]{0x0080c8},new[]{0x0080c8},new[]{0xc80070},new[]{0xc80070}};
             using(var light=new LaserLightSurface(profiles)){
                 light.Begin(new RectangleF(0,top,cx*2,bottom-top)).Clear(Color.Black);
-                light.Flush();PreviewHighway.DrawLasers(light,f,cx,width,from,until,origin,camera);light.Present(target);
+                light.Flush();PreviewHighway.DrawLasers(light,f,f.Lasers,cx,width,origin,camera);light.Present(target);
             }
         }
         static void CheckLaserRibbon(){
@@ -697,7 +697,7 @@ namespace VoltexScope {
                 using(var image=new Bitmap(240,220))
                 using(var g=Graphics.FromImage(image)){
                     g.Clear(Color.Black);
-                    DrawTestLasers(g,f,120,200,0,10,0,new TrackProjection(0,210,220,false),0,220);
+                    DrawTestLasers(g,f,120,200,0,new TrackProjection(0,210,220,false),0,220);
                     Func<int,int,bool> ink=(x,y)=>{
                         var color=image.GetPixel(x,y);
                         return lane==6?color.B>90 && color.B>color.R+30:color.R>90 && color.R>color.G+30;
@@ -714,7 +714,7 @@ namespace VoltexScope {
                 var straight=new Frame{FixedLane=480,Notes=new List<Note>{segment(0,2,.5f,.5f)}};
                 using(var image=new Bitmap(500,480))
                 using(var g=Graphics.FromImage(image)){
-                    DrawTestLasers(g,straight,250,400,.95,2,8,camera,20,470);
+                    DrawTestLasers(g,straight,250,400,8,camera,20,470);
                     foreach(int y in new[]{24,75,220,390,448}){
                         int pixels=Enumerable.Range(210,80).Count(x=>Math.Max(image.GetPixel(x,y).R,image.GetPixel(x,y).B)>125);
                         float trackWidth=400*(.14f+.86f*(y-20)/380f);
@@ -723,7 +723,7 @@ namespace VoltexScope {
                     float begin=lane==6?.2f:.8f,end=1-begin;
                     var slam=new Frame{FixedLane=480,Notes=new List<Note>{segment(1,1,begin,end)}};
                     g.Clear(Color.Transparent);
-                    DrawTestLasers(g,slam,250,400,.95,2,8,camera,20,470);
+                    DrawTestLasers(g,slam,250,400,8,camera,20,470);
                     int exitX=(int)(250+(end-.5f)*400*camera.ScaleAt(365));
                     int entryX=(int)(250+(begin-.5f)*400*camera.ScaleAt(450));
                     Func<int,int,int> intensity=(x,y)=>{var p=image.GetPixel(x,y);return Math.Max(p.R,p.B);};
@@ -813,7 +813,7 @@ namespace VoltexScope {
                     var ink=image.GetPixel(x,y);if(ink.R>175 && ink.G<170 && ink.B<150)err=true;
                 }
                 var empty=image.GetPixel(125,hitY);
-                Check(err && empty.R<150,"grade-only side track shows the miss without inventing a dotted encoder path");
+                Check(!err && empty.R<150,"grade-only side track leaves missing geometry blank without an ERR label");
             }
             foreach(bool strict in new[]{false,true}){
                 foreach(string grade in new[]{"对时","NONE"})
@@ -838,13 +838,13 @@ namespace VoltexScope {
             var index=chart.ReplayChain.SideLasers;
             var spans=index.Between(0,3).ToArray();
             var left=spans.Where(p=>p.Lane==6).ToArray();
-            Check(index.Wide && left.Length==3 && !left[0].Error && left[0].Start==1 && left[0].End==1.25 &&
-                left[1].Error && left[1].Start==1.25 && left[1].End==1.5 &&
-                !left[2].Error && left[2].Start==1.5 && left[2].End==1.75 && left[2].Segment==slide,
-                "chart ribbon breaks once per missed run, resumes on hit and leaves unknown ticks blank");
-            Check(index.Between(1.4,1.4).Any(p=>p.Segment==slam && !p.Error) &&
-                index.Between(1.6,1.6).Single(p=>p.Lane==7).Error && !index.Between(1.8,2).Any(),
-                "hit and missed slams, independent of wrapped encoder phase and seek order");
+            Check(left.Length==2 && left[0].Time==1 && left[0].End==1.25 &&
+                left[1].Time==1.5 && left[1].End==1.75 &&
+                Math.Abs(left[0].EndX-.25)<1e-6 && Math.Abs(left[1].X-.4)<1e-6,
+                "hit geometry ends at the miss and resumes at the recorded position");
+            Check(index.Between(1.4,1.4).Any(n=>n==slam) &&
+                !index.Between(1.6,1.6).Any(n=>n.Lane==7) && !index.Between(1.8,2).Any(),
+                "recorded and missed slams, independent of wrapped encoder phase and seek order");
             var frame=new Frame{Review=true,ReplayChart=chart,FixedLane=480,Time=1.2,Notes=chart.Notes};
             frame.ReadInputTrack(chart,false);
             using(var view=new Highway{InputOnly=true,InputJudge=160,Size=new Size(130,210)})
@@ -857,12 +857,58 @@ namespace VoltexScope {
                     var pink=bitmap.GetPixel(x,127);pinkSlam|=pink.R>140 && pink.B>70 && pink.G<100;
                 }
                 Check(blueBefore && blueAfter && !blueGap && pinkSlam,"painted side ribbon, empty missed section and horizontal slam");
-                Check(bitmap.GetPixel(65,120).R<140,"input slam stays thin above its row, including in the floating track");
+                Check(bitmap.GetPixel(65,125).R>140 && bitmap.GetPixel(65,120).R<140,
+                    "floating slam uses the straight ribbon width on both sides of its timestamp");
             }
+            var tempo=new TempoMap(new TempoPoint{Bpm=120},new TempoPoint{Time=1.5,Bpm=240});
+            var changing=new Chart("变速",new List<Note>{slide,tick(6,1,"CRITICAL"),tick(6,1.75,"ERROR (MISS)")},true){Tempo=tempo,AutoTiming="game"};
+            var clipped=changing.ReplayChain.SideLasers.Between(1,2).Single();
+            Check(Math.Abs(clipped.EndX-.5)<1e-6 && Math.Abs(PreviewHighway.PositionAt(tempo,clipped,1.5,0)-.3)<1e-6,
+                "a clipped ribbon keeps the original knob position across a tempo change");
+            CheckMatchingRibbons();
             Check(chart.ReplayChain.ScoreAt(1.5)==4285714 && chart.ReplayChain.ScoreAt(1.26)==1428571,
                 "eight-digit standard score follows recorded game ticks including missed turns after seeking");
             var old=new Chart("旧录制",new List<Note>{slide},false){Estimated=true};
             Check(!old.ReplayChain.ScoreAt(3).HasValue,"input-only replay never shows an estimated score");
+        }
+        static void CheckMatchingRibbons(){
+            var paths=new List<Note>{
+                new Note{Lane=6,Time=1,End=1.4,Segment=true,X=0,EndX=.3f},
+                new Note{Lane=7,Time=1,End=1.4,Segment=true,X=1,EndX=.7f},
+                new Note{Lane=6,Time=1.4,End=1.4,Segment=true,X=.3f,EndX=.7f},
+                new Note{Lane=7,Time=1.4,End=1.4,Segment=true,X=.7f,EndX=.3f},
+                new Note{Lane=6,Time=1.4,End=1.7,Segment=true,X=.7f,EndX=.7f},
+                new Note{Lane=7,Time=1.4,End=1.7,Segment=true,X=.3f,EndX=.7f}
+            };
+            var f=new Frame{FixedLane=480,Review=true,HasKeys=true,CaptureEnd=4,Notes=paths};
+            f.SideLasers=f.Lasers;
+            using(var view=new Highway{Size=new Size(696,655)})
+            using(var image=new Bitmap(view.Width,view.Height)){
+                foreach(var side in new[]{InputSide.Right,InputSide.Left}){
+                    f.Side=side;
+                    foreach(double time in new[]{1.0,1.35,.85}){
+                        f.Time=time;view.Current=f;view.DrawToBitmap(image,view.ClientRectangle);
+                        var rails=new List<int>();bool inside=false;
+                        for(int x=0;x<image.Width;x++){
+                            bool next=image.GetPixel(x,33).ToArgb()!=Palette.Bg.ToArgb();
+                            if(next!=inside){rails.Add(x);inside=next;}
+                        }
+                        Check(rails.Count==4,"two straight tracks in ribbon comparison");
+                        int main=side==InputSide.Left?2:0,other=2-main,width=rails[main+1]-rails[main];
+                        int bright=0,mixed=0,different=0;
+                        for(int y=36;y<485;y+=2)for(int x=-4;x<width+4;x++){
+                            var a=image.GetPixel(rails[main]+x,y);
+                            var b=image.GetPixel(rails[other]+x,y);
+                            if(a.B>150 && (a.R>120 || a.G>90)){
+                                bright++;if(a.R>150 && a.G>100 && a.B>210)mixed++;
+                                if(Math.Abs(a.R-b.R)>2 || Math.Abs(a.G-b.G)>2 || Math.Abs(a.B-b.B)>2)different++;
+                            }
+                            else if(b.B>150 && (b.R>120 || b.G>90))different++;
+                        }
+                        Check(bright>150 && mixed>10 && different<=2,"left/right hit ribbons match the straight track through slams, overlaps and backward seeks");
+                    }
+                }
+            }
         }
         static byte[] GradeFixtureBytes(string chart,long stage,long clock,float at){
             using(var ms=new MemoryStream())using(var w=new BinaryWriter(ms)){

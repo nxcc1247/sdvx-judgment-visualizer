@@ -32,8 +32,7 @@ namespace VoltexScope {
         public KeySpan[] Presses=new KeySpan[0];
         public KeyAction[] InputEdges=new KeyAction[0];
         public LaserMiss[] LaserMisses=new LaserMiss[0];
-        internal ReplayLaserPart[] SideLasers=new ReplayLaserPart[0];
-        internal bool WideSideLasers;
+        internal Note[] SideLasers=new Note[0];
         public LaserOutcome[] LaserOutcomes=new LaserOutcome[0];
         public readonly HashSet<Note> MissedHeads=new HashSet<Note>();
         public double CaptureStart,CaptureEnd;
@@ -45,7 +44,7 @@ namespace VoltexScope {
             if(Review && !recording){
                 if(Side!=InputSide.Hidden){
                     var lasers=chart.ReplayChain.SideLasers;
-                    WideSideLasers=lasers.Wide;SideLasers=lasers.Between(begin,end).ToArray();
+                    SideLasers=lasers.Between(begin,end).ToArray();
                 }
                 LaserOutcomes=chart.ReplayChain.LasersBetween(begin,end).ToArray();
                 LaserMisses=LaserOutcomes.Where(o=>!o.Hit).Select(o=>new LaserMiss{Lane=o.Lane,Time=o.Target,X=o.X,Wide=o.Wide}).ToArray();
@@ -353,7 +352,7 @@ namespace VoltexScope {
         void Schedule(){pacer.Update(IsHandleCreated && Visible && current!=null && current.Moving);}
         readonly Font small=new Font("Microsoft YaHei UI",9), mono=new Font("Consolas",10,FontStyle.Bold);
         readonly Dictionary<string,Bitmap> tags=new Dictionary<string,Bitmap>();
-        protected override void Dispose(bool disposing){if(disposing && !released){released=true;current=null;pacer.Dispose();small.Dispose();mono.Dispose();if(laserErrorFont!=null)laserErrorFont.Dispose();noteTip.Dispose();foreach(var tag in tags.Values)tag.Dispose();foreach(var strip in laserStrips)if(strip!=null)strip.Dispose();if(laserSurface!=null)laserSurface.Dispose();}base.Dispose(disposing);}
+        protected override void Dispose(bool disposing){if(disposing && !released){released=true;current=null;pacer.Dispose();small.Dispose();mono.Dispose();noteTip.Dispose();foreach(var tag in tags.Values)tag.Dispose();if(inputLaserSurface!=null)inputLaserSurface.Dispose();if(laserSurface!=null)laserSurface.Dispose();}base.Dispose(disposing);}
         protected override void OnPaintBackground(PaintEventArgs e){} // DrawFrame covers the entire double buffer.
         public Highway(){DoubleBuffered=true;ResizeRedraw=true;BackColor=Palette.Bg;TabStop=false;
             pacer=new FramePacer(this);VisibleChanged+=delegate{Schedule();};}
@@ -365,11 +364,12 @@ namespace VoltexScope {
             if(f==null)return;
             if(InputOnly){
                 if(Width<4 || InputJudge<8)return;
-                var track=new RectangleF(0,0,Width,Height);
+                var bounds=new RectangleF(0,0,Width,Height);
+                float inset=(float)Math.Ceiling(Width*PreviewHighway.LaserWidthRatio*.7f);
+                var track=RectangleF.Inflate(bounds,-inset,0);
                 double time=f.ScreenTime,origin=f.Units(time);
-                Func<double,float> row=t=>InputJudge*f.ScrollDepth(t,origin);
-                DrawGrid(g,track,f,time,row);DrawInputTrack(g,track,f,time,row);
-                using(var line=new Pen(Palette.Mint))g.DrawLine(line,0,InputJudge,Width,InputJudge);
+                DrawInputTrack(g,track,bounds,f,time,origin,new TrackProjection(0,InputJudge,Height,false));
+                using(var line=new Pen(Palette.Mint))g.DrawLine(line,track.Left,InputJudge,track.Right,InputJudge);
                 return;
             }
             if(Height<100 || Width<140)return;
@@ -415,15 +415,13 @@ namespace VoltexScope {
                 var target=g;var old=target.Save();target.SetClip(mainClip,CombineMode.Intersect);
                 LaserLightSurface light=null;
                 if(f.Lasers.Length>0){
-                    if(laserStrips[0]==null)SetLaserSkin(null);
-                    if(laserSurface==null)laserSurface=new LaserLightSurface(laserProfiles);
-                    light=laserSurface;g=light.Begin(mainClip);g.SetClip(mainClip);
+                    light=GetLaserSurface(ref laserSurface);g=light.Begin(mainClip);g.SetClip(mainClip);
                 }
                 DrawGrid(g,track,f,now,y);
                 if(demo)DrawPreviewHolds(g,f,left,unit,top,judge,y);
                 if(light!=null){
                     light.Flush();
-                    PreviewHighway.DrawLasers(light,f,left+w/2,w,f.TimeAt(units+Frame.LaneUnits*(1-camera.FootTravel)),f.TimeAt(units+Frame.LaneUnits),units,camera);
+                    PreviewHighway.DrawLasers(light,f,f.Lasers,left+w/2,w,units,camera);
                 }
                 var labels=new List<RectangleF>();
                 foreach(var n in f.Objects){
@@ -459,10 +457,9 @@ namespace VoltexScope {
                 g.Restore(old);
                 if(showInput){
                     track.X=inputLeft;track.Width=sideWidth;
-                    old=g.Save();g.SetClip(track,CombineMode.Intersect);
-                    Func<double,float> sideRow=t=>top+(judge-top)*f.ScrollDepth(t,units);
-                    DrawGrid(g,track,f,now,sideRow);
-                    DrawInputTrack(g,track,f,now,sideRow);
+                    var sideClip=RectangleF.Inflate(track,margin,0);
+                    old=g.Save();g.SetClip(sideClip,CombineMode.Intersect);
+                    DrawInputTrack(g,track,sideClip,f,now,units,camera);
                     g.DrawLine(mint,track.Left,judge,track.Right,judge);
                     g.Restore(old);
                 }
@@ -543,16 +540,18 @@ namespace VoltexScope {
             float width=(fx?1.72f:.78f)*unit,height=fx?9:5;
             return new RectangleF(cx-width/2,y-height/2,width,height);
         }
-        readonly Bitmap[] laserStrips=new Bitmap[4];
         readonly int[][] laserProfiles=new int[4][];
-        LaserLightSurface laserSurface;
-        Font laserErrorFont;
+        LaserLightSurface laserSurface,inputLaserSurface;
+
+        LaserLightSurface GetLaserSurface(ref LaserLightSurface surface){
+            if(laserProfiles[0]==null)SetLaserSkin(null);
+            if(surface==null)surface=new LaserLightSurface(laserProfiles);
+            return surface;
+        }
         internal void SetLaserSkin(Func<string,Bitmap> source){
-            for(int i=0;i<laserStrips.Length;i++){
+            for(int i=0;i<laserProfiles.Length;i++){
                 bool slam=(i&1)!=0;int lane=6+i/2;
                 var image=source==null?null:source(GameLaser.Texture(lane,slam));
-                if(laserStrips[i]!=null)laserStrips[i].Dispose();
-                var strip=new Bitmap(slam?2:64,slam?64:2);
                 var profile=new int[64];
                 for(int p=0;p<profile.Length;p++){
                     Color c;
@@ -560,80 +559,26 @@ namespace VoltexScope {
                         int sx=slam?image.Width/2:p*(image.Width-1)/63;
                         int sy=slam?p*(image.Height-1)/63:image.Height/2;
                         c=image.GetPixel(sx,sy);
-                        profile[p]=LaserLightSurface.Emission(c);
-                        // The game blends these textures additively. Preserve light on the dark grid
-                        // and turn black texels transparent on the GDI surface.
-                        int peak=Math.Max(c.R,Math.Max(c.G,c.B));
-                        c=peak==0?Color.Transparent:Color.FromArgb(c.A*peak/255,c.R*255/peak,c.G*255/peak,c.B*255/peak);
                     }else{
                         var tint=lane==6?Color.DeepSkyBlue:Color.DeepPink;
                         c=p<6 || p>57?Color.FromArgb(230,ControlPaint.Light(tint)):Color.FromArgb(200,tint);
-                        profile[p]=LaserLightSurface.Emission(c);
                     }
-                    for(int j=0;j<2;j++)strip.SetPixel(slam?j:p,slam?p:j,c);
+                    profile[p]=LaserLightSurface.Emission(c);
                 }
-                laserStrips[i]=strip;laserProfiles[i]=profile;
+                laserProfiles[i]=profile;
             }
         }
-        void DrawInputTrack(Graphics g,RectangleF track,Frame f,double now,Func<double,float> y){
-            if(!f.Review || f.SideLasers.Length==0){DrawButtonInputs(g,track,f,now,y);return;}
-            if(laserStrips[0]==null)SetLaserSkin(null);
-            var saved=g.Save();g.SetClip(track,CombineMode.Intersect);
-            float unit=(track.Width-2)/((4+GameLaser.Width)*(f.WideSideLasers?2:1)+GameLaser.Width);
-            const float inputSlamDepth=.012f;
-            float half=unit*GameLaser.Width/2,depth=Math.Max(2,(y(now)-track.Top)*inputSlamDepth);
-            Func<Note,float,float> x=(n,pos)=>track.Left+track.Width/2+unit*GameLaser.LaneX(pos,n.Wide);
-            using(var sampling=new System.Drawing.Imaging.ImageAttributes()){
-                sampling.SetWrapMode(WrapMode.TileFlipXY);
-                foreach(var p in f.SideLasers){
-                    if(p.Error)continue;
-                    var n=p.Segment;int strip=(p.Lane-6)*2;
-                    Action<float,float,float,float> paint=(x0,y0,x1,y1)=>{
-                        var tex=laserStrips[strip+(y0==y1?1:0)];
-                        PointF[] points;
-                        if(y0==y1){
-                            float a=Math.Min(x0,x1)-half,b=Math.Max(x0,x1)+half;
-                            points=new[]{new PointF(a,y0-depth),new PointF(b,y0-depth),new PointF(a,y0)};
-                        }else points=new[]{new PointF(x1-half,y1),new PointF(x1+half,y1),new PointF(x0-half,y0)};
-                        g.DrawImage(tex,points,new RectangleF(0,0,tex.Width,tex.Height),GraphicsUnit.Pixel,sampling);
-                    };
-                    if(n.End==n.Time){paint(x(n,n.X),y(n.Time),x(n,n.EndX),y(n.Time));continue;}
-                    double aTime=Math.Max(p.Start,now-Math.Max(f.Behind,1.5)-.25),bTime=Math.Min(p.End,now+f.Ahead+.25);
-                    if(aTime>=bTime)continue;
-                    float lastX=x(n,PreviewHighway.PositionAt(f.Tempo,n,aTime,n.X)),lastY=y(aTime);
-                    IEnumerable<double> ends=new[]{bTime};
-                    if(n.X!=n.EndX && f.Tempo!=null && (f.Scroll!=null || f.FixedLane>0)){
-                        var changes=f.Tempo.ChangesBetween(aTime,bTime);
-                        if(f.Scroll!=null)changes=changes.Union(f.Scroll.ChangesBetween(aTime,bTime)).OrderBy(t=>t);
-                        ends=changes.Concat(ends);
-                    }
-                    foreach(double t in ends){
-                        float nx=x(n,PreviewHighway.PositionAt(f.Tempo,n,t,n.EndX)),ny=y(t);
-                        if(nx!=lastX || ny!=lastY)paint(lastX,lastY,nx,ny);
-                        lastX=nx;lastY=ny;
-                    }
-                }
+        void DrawInputTrack(Graphics target,RectangleF track,RectangleF bounds,Frame f,double now,double origin,TrackProjection camera){
+            Func<double,float> y=t=>camera.Row(f.ScrollDepth(t,origin));
+            LaserLightSurface light=f.Review && f.SideLasers.Length>0?GetLaserSurface(ref inputLaserSurface):null;
+            Graphics g=light==null?target:light.Begin(bounds);
+            DrawGrid(g,track,f,now,y);
+            if(light!=null){
+                light.Flush();
+                PreviewHighway.DrawLasers(light,f,f.SideLasers,track.Left+track.Width/2,track.Width,origin,camera);
+                light.Present(target);
             }
-            DrawButtonInputs(g,track,f,now,y);
-            if(f.SideLasers.Any(p=>p.Error))using(var red=new SolidBrush(Color.FromArgb(255,105,96))){
-                float px=Math.Max(13,Math.Min(32,(int)(track.Width*.059f)));
-                if(laserErrorFont==null || laserErrorFont.Size!=px){
-                    if(laserErrorFont!=null)laserErrorFont.Dispose();
-                    laserErrorFont=new Font("Consolas",px,FontStyle.Bold,GraphicsUnit.Pixel);
-                }
-                float labelW=g.MeasureString("ERR",laserErrorFont).Width,labelH=laserErrorFont.Height;
-                foreach(var p in f.SideLasers){
-                    if(!p.Error || y(p.End)>track.Bottom || y(p.Start)<track.Top)continue;
-                    float mid=(Math.Max(track.Top,y(p.End))+Math.Min(track.Bottom,y(p.Start)))/2;
-                    float cy=Math.Max(track.Top,Math.Min(track.Bottom-labelH,mid-labelH/2));
-                    float cx=p.Segment==null?(p.Lane==6?track.Left:track.Right):x(p.Segment,
-                        PreviewHighway.PositionAt(f.Tempo,p.Segment,p.LabelTime,p.Segment.EndX));
-                    float tx=Math.Max(track.Left,Math.Min(track.Right-labelW,cx+(p.Lane==6?-labelW:0)));
-                    g.DrawString("ERR",laserErrorFont,Brushes.Black,tx+1,cy+1);
-                    g.DrawString("ERR",laserErrorFont,red,tx,cy);
-                }
-            }
-            g.Restore(saved);
+            DrawButtonInputs(target,track,f,now,y);
         }
         void DrawButtonInputs(Graphics g,RectangleF track,Frame f,double now,Func<double,float> y){
             if(!f.HasKeys){
