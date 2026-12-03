@@ -100,6 +100,20 @@ if($Maximized){$null=[VoltexWindowTest]::ShowWindow($studio.MainWindowHandle,3);
 function FindControl([string]$name) {
     $form.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$name))
 }
+function CheckTrackFullscreen([bool]$side) {
+    $previous=$form.Current.BoundingRectangle
+    Press '全屏'
+    $name=if(FindControl '游戏画面回放'){'游戏画面回放'}else{'谱面与实际按键双轨'}
+    if(!(FindControl $name) -or (FindControl '我的回放') -or (FindControl '问题操作') -or (FindControl '本局概览') -or (FindControl '播放') -or (FindControl '暂停')){throw 'Fullscreen must contain only the main track and optional input track'}
+    if(([bool](FindControl '独立实际按键副轨')) -ne $side){throw 'Fullscreen input track visibility differs from selection'}
+    $handle=[intptr]$studio.MainWindowHandle
+    if(([VoltexWindowTest]::GetWindowLong($handle,-16) -band 0xC00000) -ne 0){throw 'Fullscreen kept its window caption'}
+    $null=[VoltexWindowTest]::PostMessage($handle,0x100,[intptr]27,[intptr]1)
+    $null=[VoltexWindowTest]::PostMessage($handle,0x101,[intptr]27,[intptr]1)
+    $deadline=[DateTime]::UtcNow.AddSeconds(3)
+    do{Start-Sleep -Milliseconds 40}while(!(FindControl '全屏') -and [DateTime]::UtcNow -lt $deadline)
+    if(!(FindControl '我的回放') -or $form.Current.BoundingRectangle -ne $previous){throw 'Esc failed to restore the original window'}
+}
 function Press([string]$name) {
     $b=FindControl $name
     if(!$b){throw "Missing control $name"}
@@ -189,6 +203,7 @@ try {
             StepView '回放轨道' 40
             if(!(FindControl '游戏画面回放') -or !(FindControl '独立实际按键副轨')){throw 'Missing game replay or its independent input track'}
         }
+        CheckTrackFullscreen $true
         $side=FindControl '右侧'
         if(!$side){throw 'Missing input track side control'}
         $sideHandle=[intptr]$side.Current.NativeWindowHandle
@@ -196,6 +211,7 @@ try {
             $null=[VoltexWindowTest]::SendMessage($sideHandle,0x100,[intptr]($choice[1]),[intptr]1)
             $null=[VoltexWindowTest]::SendMessage($sideHandle,0x101,[intptr]($choice[1]),[intptr]1)
             if((Get-Content -LiteralPath (Join-Path $testProfile 'input-side.txt')) -ne $choice[0]){throw 'Side choice did not persist'}
+            if($choice[0] -eq 'Hidden'){CheckTrackFullscreen $false}
             if($TestGameView){
                 $inputTrack=FindControl '独立实际按键副轨'
                 if($choice[0] -eq 'Hidden'){
@@ -260,6 +276,7 @@ try {
         if(!(FindControl '暂停') -or (FindControl '本地曲库')){throw 'Song did not open in workbench'}
         if($Maximized -and (Description (FindControl '本局概览')) -notmatch 'EXH 13'){throw 'Preview did not open the chosen alternative chart'}
         AssertWindowButtons 'replay'
+        CheckTrackFullscreen $false
         Press '暂停';Start-Sleep -Milliseconds 120
         if(!(FindControl '播放')){throw 'Song pause failed'}
         if($TestGameView){

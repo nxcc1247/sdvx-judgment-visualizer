@@ -23,6 +23,7 @@ namespace VoltexScope {
         public long Stamp;
         public double ClockRate=1;
         public bool Moving, Strict, KnobTargets, Review, Perspective;
+        internal bool TrackOnly {get;set;}
         // In-process playback can sample the recorded hand state on the display
         // clock, between the less frequent chart-window/IPC snapshots.
         public Chart ReplayChart {get;set;}
@@ -30,7 +31,8 @@ namespace VoltexScope {
         public KeySpan[] Presses=new KeySpan[0];
         public KeyAction[] InputEdges=new KeyAction[0];
         public LaserMiss[] LaserMisses=new LaserMiss[0];
-        public KnobStroke[] KnobRibbons=new KnobStroke[0];
+        internal ReplayLaserPart[] SideLasers=new ReplayLaserPart[0];
+        internal bool WideSideLasers;
         public LaserOutcome[] LaserOutcomes=new LaserOutcome[0];
         public readonly HashSet<Note> MissedHeads=new HashSet<Note>();
         public double CaptureStart,CaptureEnd;
@@ -40,7 +42,10 @@ namespace VoltexScope {
             Recording=recording;HasKeys=chart.Keys.Count>0;
             double begin=Time-Math.Max(1.5,Behind)-.15,end=Time+Ahead+.15;
             if(Review && !recording){
-                if(Side!=InputSide.Hidden)KnobRibbons=chart.KnobStrokes(begin,end).ToArray();
+                if(Side!=InputSide.Hidden){
+                    var lasers=chart.ReplayChain.SideLasers;
+                    WideSideLasers=lasers.Wide;SideLasers=lasers.Between(begin,end).ToArray();
+                }
                 LaserOutcomes=chart.ReplayChain.LasersBetween(begin,end).ToArray();
                 LaserMisses=LaserOutcomes.Where(o=>!o.Hit).Select(o=>new LaserMiss{Lane=o.Lane,Time=o.Target,X=o.X,Wide=o.Wide}).ToArray();
             }else if(recording)LaserMisses=chart.LaserMisses(begin,end,Time).ToArray();
@@ -266,6 +271,7 @@ namespace VoltexScope {
         internal bool WorkbenchCanvas {get;set;}
         internal bool InputOnly {get;set;}
         internal int InputJudge {get;set;}
+        internal const float FullJudge=.84f;
         Size Canvas {get{return WorkbenchCanvas?designSize:ClientSize;}}
         float CanvasScale {get{return WorkbenchCanvas?Math.Min(Width/(float)designSize.Width,Height/(float)designSize.Height):1;}}
         internal static Rectangle WorkbenchBounds(Size area){
@@ -306,7 +312,7 @@ namespace VoltexScope {
         void Schedule(){pacer.Update(IsHandleCreated && Visible && current!=null && current.Moving);}
         readonly Font small=new Font("Microsoft YaHei UI",9), mono=new Font("Consolas",10,FontStyle.Bold);
         readonly Dictionary<string,Bitmap> tags=new Dictionary<string,Bitmap>();
-        protected override void Dispose(bool disposing){if(disposing && !released){released=true;current=null;pacer.Dispose();small.Dispose();mono.Dispose();noteTip.Dispose();foreach(var tag in tags.Values)tag.Dispose();}base.Dispose(disposing);}
+        protected override void Dispose(bool disposing){if(disposing && !released){released=true;current=null;pacer.Dispose();small.Dispose();mono.Dispose();if(laserErrorFont!=null)laserErrorFont.Dispose();noteTip.Dispose();foreach(var tag in tags.Values)tag.Dispose();foreach(var strip in laserStrips)if(strip!=null)strip.Dispose();}base.Dispose(disposing);}
         protected override void OnPaintBackground(PaintEventArgs e){} // DrawFrame covers the entire double buffer.
         public Highway(){DoubleBuffered=true;ResizeRedraw=true;BackColor=Palette.Bg;TabStop=false;
             pacer=new FramePacer(this);VisibleChanged+=delegate{Schedule();};}
@@ -328,20 +334,20 @@ namespace VoltexScope {
             if(Height<100 || Width<140)return;
             float zoom=CanvasScale;if(zoom!=1)g.ScaleTransform(zoom,zoom);
             int canvasWidth=Canvas.Width,canvasHeight=Canvas.Height;
-            float mainOffset=WorkbenchCanvas?14:0;
+            float mainOffset=WorkbenchCanvas && !f.TrackOnly?14:0;
             if(f.KnobTargets && !f.Review){PreviewHighway.Draw(g,new Rectangle(Point.Empty,Canvas),f,small,mainOffset);return;}
             g.SmoothingMode=SmoothingMode.None;
             float keySize=(float)Math.Floor(Math.Max(19,Math.Min(54,Math.Min((canvasWidth-18)/5.2f,canvasHeight*.064f))));
             float dialRadius=Math.Max(9,keySize*.30f),fxHeight=Math.Max(14,keySize*.47f);
             float deckHeight=2*dialRadius+keySize+fxHeight+45;
-            float top=31,bottom=canvasHeight-deckHeight-24,h=bottom-top;
+            float top=f.TrackOnly?2:31,bottom=f.TrackOnly?canvasHeight-2:canvasHeight-deckHeight-24,h=bottom-top;
             if(h<45)return;
-            bool sideVisible=CompareInputs && f.Review && f.Side!=InputSide.Hidden;
+            bool sideVisible=!f.TrackOnly && CompareInputs && f.Review && f.Side!=InputSide.Hidden;
             float gap=(float)Math.Round(Math.Min(56,canvasWidth*.06f));
-            float judge=top+h/(1+.55f/2.6f);
+            float judge=f.TrackOnly?canvasHeight*FullJudge:top+h/(1+.55f/2.6f);
             float footprint=1+PreviewHighway.LaserWidthRatio*1.4f;
             float available=sideVisible?(canvasWidth-20-2*gap)/(2+footprint):(canvasWidth-20)/footprint;
-            float w=(float)Math.Floor(Math.Min(available,Math.Min(290,h*.38f))),sideWidth=w;
+            float w=(float)Math.Floor(Math.Min(available,(f.TrackOnly?h*.54f:Math.Min(290,h*.38f)))),sideWidth=w;
             float margin=(float)Math.Ceiling((footprint-1)*w/2)+2;
             var camera=new TrackProjection(top,judge,bottom,false);
             float left=(float)Math.Round((canvasWidth-w)/2f-mainOffset),right=left+w;
@@ -358,11 +364,11 @@ namespace VoltexScope {
                 float infoLeft=Math.Max(6,Math.Min(left,(canvasWidth-276)/2));
                 string time=Chart.Clock(now);
                 var track=new RectangleF(left,top,w,h);
-                if(CompareInputs){
+                if(!f.TrackOnly && CompareInputs){
                     g.DrawString("主轨 · 谱面",small,white,left,6);
                     if(showInput)g.DrawString("副轨 · 实际按键",small,white,inputLeft,6);
-                    if(w>=145)g.DrawString(time,mono,muted,right-g.MeasureString(time,mono).Width,7);
-                }else{
+                    if(w>=145 && !f.Review)g.DrawString(time,mono,muted,right-g.MeasureString(time,mono).Width,7);
+                }else if(!f.TrackOnly){
                     g.DrawString(f.KnobTargets?f.Source+" · 谱面旋钮":f.Source,small,muted,new RectangleF(infoLeft,5,canvasWidth-2*infoLeft-61,22));
                     g.DrawString(time,mono,white,canvasWidth-infoLeft-g.MeasureString(time,mono).Width,7);
                 }
@@ -404,6 +410,13 @@ namespace VoltexScope {
                     g.DrawLine(mint,track.Left,judge,track.Right,judge);
                     g.Restore(old);
                 }
+                if(f.Review && CompareInputs && f.ReplayChart!=null){
+                    int? score=f.ReplayChart.ReplayChain.ScoreAt(now);
+                    string digits=score.HasValue?score.Value.ToString("D8"):"—";
+                    float x=right-g.MeasureString(digits,mono).Width;
+                    if(score.HasValue || !f.TrackOnly)g.DrawString(digits,mono,white,x,f.TrackOnly?4:7);
+                }
+                if(f.TrackOnly)return;
                 float pitch=keySize*1.26f,deckLeft=(canvasWidth-4*pitch)/2-mainOffset;
                 float dialY=bottom+9+dialRadius;
                 DrawKnob(g,"VOL-L",knobs.Left,Palette.Blue,deckLeft+pitch,dialY,dialRadius,2*pitch);
@@ -462,98 +475,91 @@ namespace VoltexScope {
             float width=(fx?1.72f:.78f)*unit,height=fx?9:5;
             return new RectangleF(cx-width/2,y-height/2,width,height);
         }
+        readonly Bitmap[] laserStrips=new Bitmap[4];
+        Font laserErrorFont;
+        internal void SetLaserSkin(Func<string,Bitmap> source){
+            for(int i=0;i<laserStrips.Length;i++){
+                bool slam=(i&1)!=0;int lane=6+i/2;
+                var image=source==null?null:source(GameLaser.Texture(lane,slam));
+                if(laserStrips[i]!=null)laserStrips[i].Dispose();
+                var strip=new Bitmap(slam?2:64,slam?64:2);
+                for(int p=0;p<64;p++){
+                    Color c;
+                    if(image!=null){
+                        int sx=slam?image.Width/2:p*(image.Width-1)/63;
+                        int sy=slam?p*(image.Height-1)/63:image.Height/2;
+                        c=image.GetPixel(sx,sy);
+                        // The game blends these textures additively. Preserve light on the dark grid
+                        // and turn black texels transparent on the GDI surface.
+                        int peak=Math.Max(c.R,Math.Max(c.G,c.B));
+                        c=peak==0?Color.Transparent:Color.FromArgb(c.A*peak/255,c.R*255/peak,c.G*255/peak,c.B*255/peak);
+                    }else{
+                        var tint=lane==6?Color.DeepSkyBlue:Color.DeepPink;
+                        c=p<6 || p>57?Color.FromArgb(230,ControlPaint.Light(tint)):Color.FromArgb(200,tint);
+                    }
+                    for(int j=0;j<2;j++)strip.SetPixel(slam?j:p,slam?p:j,c);
+                }
+                laserStrips[i]=strip;
+            }
+        }
         void DrawInputTrack(Graphics g,RectangleF track,Frame f,double now,Func<double,float> y){
+            if(!f.Review || f.SideLasers.Length==0){DrawButtonInputs(g,track,f,now,y);return;}
+            if(laserStrips[0]==null)SetLaserSkin(null);
+            var saved=g.Save();g.SetClip(track,CombineMode.Intersect);
+            float unit=(track.Width-2)/((4+GameLaser.Width)*(f.WideSideLasers?2:1)+GameLaser.Width);
+            float half=unit*GameLaser.Width/2,depth=Math.Max(2,(y(now)-track.Top)*GameLaser.SlamDepth);
+            Func<Note,float,float> x=(n,pos)=>track.Left+track.Width/2+unit*GameLaser.LaneX(pos,n.Wide);
+            using(var sampling=new System.Drawing.Imaging.ImageAttributes()){
+                sampling.SetWrapMode(WrapMode.TileFlipXY);
+                foreach(var p in f.SideLasers){
+                    if(p.Error)continue;
+                    var n=p.Segment;int strip=(p.Lane-6)*2;
+                    Action<float,float,float,float> paint=(x0,y0,x1,y1)=>{
+                        var tex=laserStrips[strip+(y0==y1?1:0)];
+                        PointF[] points;
+                        if(y0==y1){
+                            float a=Math.Min(x0,x1)-half,b=Math.Max(x0,x1)+half;
+                            points=new[]{new PointF(a,y0-depth),new PointF(b,y0-depth),new PointF(a,y0)};
+                        }else points=new[]{new PointF(x1-half,y1),new PointF(x1+half,y1),new PointF(x0-half,y0)};
+                        g.DrawImage(tex,points,new RectangleF(0,0,tex.Width,tex.Height),GraphicsUnit.Pixel,sampling);
+                    };
+                    if(n.End==n.Time){paint(x(n,n.X),y(n.Time),x(n,n.EndX),y(n.Time));continue;}
+                    double aTime=Math.Max(p.Start,now-Math.Max(f.Behind,1.5)-.25),bTime=Math.Min(p.End,now+f.Ahead+.25);
+                    if(aTime>=bTime)continue;
+                    float lastX=x(n,PreviewHighway.PositionAt(f.Tempo,n,aTime,n.X)),lastY=y(aTime);
+                    IEnumerable<double> ends=new[]{bTime};
+                    if(n.X!=n.EndX && f.Tempo!=null && (f.Scroll!=null || f.FixedLane>0)){
+                        var changes=f.Tempo.ChangesBetween(aTime,bTime);
+                        if(f.Scroll!=null)changes=changes.Union(f.Scroll.ChangesBetween(aTime,bTime)).OrderBy(t=>t);
+                        ends=changes.Concat(ends);
+                    }
+                    foreach(double t in ends){
+                        float nx=x(n,PreviewHighway.PositionAt(f.Tempo,n,t,n.EndX)),ny=y(t);
+                        if(nx!=lastX || ny!=lastY)paint(lastX,lastY,nx,ny);
+                        lastX=nx;lastY=ny;
+                    }
+                }
+            }
             DrawButtonInputs(g,track,f,now,y);
-            if(!f.Review)return;
-            var saved=g.Save();
-            g.SetClip(track,CombineMode.Intersect);
-            DrawKnobTrace(g,track,f,y);
+            if(f.SideLasers.Any(p=>p.Error))using(var red=new SolidBrush(Color.FromArgb(255,105,96))){
+                float px=Math.Max(13,Math.Min(32,(int)(track.Width*.059f)));
+                if(laserErrorFont==null || laserErrorFont.Size!=px){
+                    if(laserErrorFont!=null)laserErrorFont.Dispose();
+                    laserErrorFont=new Font("Consolas",px,FontStyle.Bold,GraphicsUnit.Pixel);
+                }
+                float labelW=g.MeasureString("ERR",laserErrorFont).Width,labelH=laserErrorFont.Height;
+                foreach(var p in f.SideLasers){
+                    if(!p.Error || y(p.End)>track.Bottom || y(p.Start)<track.Top)continue;
+                    float mid=(Math.Max(track.Top,y(p.End))+Math.Min(track.Bottom,y(p.Start)))/2;
+                    float cy=Math.Max(track.Top,Math.Min(track.Bottom-labelH,mid-labelH/2));
+                    float cx=p.Segment==null?(p.Lane==6?track.Left:track.Right):x(p.Segment,
+                        PreviewHighway.PositionAt(f.Tempo,p.Segment,p.LabelTime,p.Segment.EndX));
+                    float tx=Math.Max(track.Left,Math.Min(track.Right-labelW,cx+(p.Lane==6?-labelW:0)));
+                    g.DrawString("ERR",laserErrorFont,Brushes.Black,tx+1,cy+1);
+                    g.DrawString("ERR",laserErrorFont,red,tx,cy);
+                }
+            }
             g.Restore(saved);
-            for(int lane=6;lane<=7;lane++){
-                bool left=lane==6;
-                float x=left?track.Left+5:track.Right-6;
-                Color hit=left?Palette.Blue:Palette.Pink,miss=Color.FromArgb(255,92,84);
-                double lastHit=double.NegativeInfinity,lastMiss=double.NegativeInfinity;
-                float lastMissLabel=float.PositiveInfinity;
-                using(var cross=new Pen(miss,2)){
-                    foreach(var o in f.LaserOutcomes){
-                        if(o.Lane!=lane)continue;
-                        if(o.Time<=now){if(o.Hit)lastHit=o.Time;else lastMiss=o.Time;}
-                        float py=y(o.Time);
-                        // Use the encoder at this tick. A grade-only take has no position.
-                        bool positioned=TryKnobX(f,lane,o.Time,track,out x);
-                        if(!positioned)x=left?track.Left+5:track.Right-6;
-                        if(py<track.Top || py>track.Bottom)continue;
-                        if(!o.Hit){
-                            g.DrawLine(cross,x-3,py-3,x+3,py+3);g.DrawLine(cross,x-3,py+3,x+3,py-3);
-                            if(Math.Abs(py-lastMissLabel)>=18){
-                                DrawTag(g,"MISS",small,miss,left?x+5:x-40,py-8,track.Left,track.Right);lastMissLabel=py;
-                            }
-                        }
-                    }
-                }
-                // A short MISS remains readable after the next successful tick.
-                bool missed=now-lastMiss<=.45;
-                if(!missed && now-lastHit>.28)continue;
-                string label=(left?"L ":"R ")+(missed?"MISS":"命中");
-                float cy=Math.Min(track.Bottom-17,y(now)+5);
-                float lx=left?track.Left+1:track.Right-g.MeasureString(label,small).Width-2;
-                DrawTag(g,label,small,missed?miss:hit,lx,cy,track.Left,track.Right);
-            }
-        }
-        static float TraceX(RectangleF track,float position){
-            return track.Left+5+(track.Width-10)*position;
-        }
-        static bool TryKnobX(Frame f,int lane,double time,RectangleF track,out float x){
-            var state=f.ReplayChart!=null?f.ReplayChart.KnobsAt(time):new Knobs();
-            var axis=lane==6?state.Left:state.Right;
-            x=0;
-            int lo=0,hi=f.KnobRibbons.Length;
-            while(lo<hi){
-                int m=(lo+hi)/2;var s=f.KnobRibbons[m];
-                if(s.Lane<lane || s.Lane==lane && s.Start<=time)lo=m+1;else hi=m;
-            }
-            if(lo>0){
-                var stroke=f.KnobRibbons[lo-1];
-                if(stroke.Lane==lane && time<=stroke.End){x=TraceX(track,stroke.Position(time));return true;}
-            }
-            if(!axis.Position.HasValue || time>f.ReplayChart.KnobRecordingEnd)return false;
-            x=TraceX(track,axis.Position.Value);return true;
-        }
-        static void DrawKnobTrace(Graphics g,RectangleF track,Frame f,Func<double,float> y){
-            if(f.KnobRibbons.Length==0)return;
-            g.SmoothingMode=SmoothingMode.AntiAlias;
-            float width=Math.Max(3,Math.Min(9,track.Width*.045f));
-            foreach(int lane in new[]{6,7}){
-                var color=lane==6?Palette.Blue:Palette.Pink;
-                using(var body=new Pen(Color.FromArgb(195,color),width){StartCap=LineCap.Round,EndCap=LineCap.Round})
-                using(var core=new Pen(Color.FromArgb(230,Color.White),1)){
-                    var points=new List<PointF>();
-                    double lastTime=double.NaN;float lastX=0;
-                    foreach(var stroke in f.KnobRibbons){
-                        if(stroke.Lane!=lane)continue;
-                        var start=new PointF(TraceX(track,stroke.X),y(stroke.Start));
-                        var end=new PointF(TraceX(track,stroke.EndX),y(stroke.End));
-                        if(lastTime!=stroke.Start || lastX!=stroke.X){
-                            PaintKnobPath(g,points,body,core);
-                            points.Add(start);
-                        }
-                        int count=points.Count;
-                        if(count>=2 && points[count-2].X==end.X && points[count-1].X==end.X)points[count-1]=end;
-                        else points.Add(end);
-                        lastTime=stroke.End;lastX=stroke.EndX;
-                    }
-                    PaintKnobPath(g,points,body,core);
-                }
-            }
-        }
-        static void PaintKnobPath(Graphics g,List<PointF> points,Pen body,Pen core){
-            if(points.Count>=2){
-                var path=points.ToArray();
-                body.LineJoin=LineJoin.Round;
-                g.DrawLines(body,path);g.DrawLines(core,path);
-            }
-            points.Clear();
         }
         void DrawButtonInputs(Graphics g,RectangleF track,Frame f,double now,Func<double,float> y){
             if(!f.HasKeys){

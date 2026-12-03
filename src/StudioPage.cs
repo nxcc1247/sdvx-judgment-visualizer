@@ -24,12 +24,66 @@ namespace VoltexScope {
         readonly GameButton problemsToggle=new GameButton("问题操作");
         Button libraryButton,takesButton;
         bool gameLinkSettings;
+        readonly GameButton fullButton=new GameButton("全屏");
+        bool trackFullscreen;
+        Point dragAnchor;PointF? floatedSide;
+        FormWindowState beforeFullscreenState;
+        FormBorderStyle beforeFullscreenBorder;
+        Rectangle beforeFullscreenBounds;
+        internal void SetTrackFullscreen(bool on){
+            if(trackFullscreen==on || on && (showingGame || !root.Visible || chart==Chart.Empty))return;
+            var screen=Screen.FromControl(this).Bounds;
+            if(on){
+                beforeFullscreenState=WindowState;beforeFullscreenBorder=FormBorderStyle;
+                beforeFullscreenBounds=WindowState==FormWindowState.Normal?Bounds:RestoreBounds;
+            }
+            trackFullscreen=on;floatedSide=null;gameInputs.Capture=false;
+            WindowState=FormWindowState.Normal;
+            FormBorderStyle=on?FormBorderStyle.None:beforeFullscreenBorder;
+            Bounds=on?screen:beforeFullscreenBounds;
+            if(!on)WindowState=beforeFullscreenState;
+            foreach(var panel in new Control[]{leftPanel,settingsPanel})Motion.Stop(panel,false);
+            if(on){openDrawers.Clear();trackHost.BringToFront();ActiveControl=null;}
+            foreach(Control c in new Control[]{libraryButton,takesButton,settings,fullButton,play,clockText,seek,statusLine})
+                c.Visible=!on;
+            pictureButton.Visible=!on && gameDesk;
+            PlaceWindowButtons();LayoutReplay();UpdateView();
+        }
+        protected override bool ProcessCmdKey(ref Message msg,Keys key){
+            if(key==Keys.F11 && root.Visible && !showingGame && chart!=Chart.Empty){
+                SetTrackFullscreen(!trackFullscreen);return true;
+            }
+            if(trackFullscreen && key==Keys.Escape){SetTrackFullscreen(false);return true;}
+            if(trackFullscreen && key==Keys.Space){TogglePlay();return true;}
+            return base.ProcessCmdKey(ref msg,key);
+        }
         int drawer; // 0 closed, 1 settings, 2 review
         bool layoutGame;
         InputSide gameSide=InputSide.Hidden;
         const float SideGutter=24,InputWidth=360;
         float GameLayoutWidth {get{return GameScene.W+(gameSide==InputSide.Hidden?0:2*(SideGutter+InputWidth));}}
         void LayoutTrackViews(){
+            if(trackFullscreen){
+                float aspect=layoutGame?GameScene.W/(GameScene.TrackBottom-GameScene.TrackTop):696f/655;
+                float width=Math.Min(trackHost.Width,trackHost.Height*aspect),height=width/aspect;
+                var main=new Rectangle((int)((trackHost.Width-width)/2),(int)((trackHost.Height-height)/2),(int)width,(int)height);
+                highway.Bounds=main;
+                if(gameView!=null)gameView.Bounds=main;
+                if(gameSide!=InputSide.Hidden){
+                    float line=layoutGame?(GameScene.CritY-GameScene.TrackTop)/(GameScene.TrackBottom-GameScene.TrackTop):Highway.FullJudge;
+                    int widthSide=Math.Max(48,(int)Math.Min(width*.28f,trackHost.Width*.23f)),sh=(int)(height*.70f);
+                    int edge=Math.Max(4,(int)(width*.018f));
+                    gameInputs.InputJudge=(int)(sh/1.21);
+                    gameInputs.SetBounds(gameSide==InputSide.Left?edge:trackHost.Width-edge-widthSide,
+                        Math.Max(0,Math.Min(trackHost.Height-sh,main.Top+(int)(height*line)-gameInputs.InputJudge)),widthSide,sh);
+                    if(floatedSide.HasValue){
+                        var pos=floatedSide.Value;
+                        gameInputs.Location=new Point((int)(pos.X*(trackHost.Width-widthSide)),(int)(pos.Y*(trackHost.Height-sh)));
+                    }
+                    gameInputs.BringToFront();
+                }
+                return;
+            }
             highway.Bounds=Highway.WorkbenchBounds(trackHost.ClientSize);
             if(gameView==null || !layoutGame)return;
             float scale=Math.Min(trackHost.Width/GameLayoutWidth,trackHost.Height/GameScene.H);
@@ -49,8 +103,21 @@ namespace VoltexScope {
 
         void BuildReplayPage(){
             problems=new ProblemList(PauseAt);
+            StyleButton(fullButton,"全屏",delegate{SetTrackFullscreen(true);});
+            fullButton.AccessibleDescription="F11 进入或退出全屏，Esc 退出";
+            gameInputs.MouseDown+=delegate(object sender,MouseEventArgs e){
+                if(trackFullscreen && e.Button==MouseButtons.Left){dragAnchor=e.Location;gameInputs.Capture=true;}
+            };
+            gameInputs.MouseMove+=delegate(object sender,MouseEventArgs e){
+                if(!trackFullscreen || !gameInputs.Capture || e.Button!=MouseButtons.Left)return;
+                var pt=trackHost.PointToClient(gameInputs.PointToScreen(e.Location));
+                int mx=Math.Max(1,trackHost.Width-gameInputs.Width),my=Math.Max(1,trackHost.Height-gameInputs.Height);
+                int x=Math.Max(0,Math.Min(mx,pt.X-dragAnchor.X)),y=Math.Max(0,Math.Min(my,pt.Y-dragAnchor.Y));
+                floatedSide=new PointF((float)x/mx,(float)y/my);gameInputs.Location=new Point(x,y);
+            };
+            gameInputs.MouseUp+=delegate{gameInputs.Capture=false;};
             root.Dock=DockStyle.Fill;Controls.Add(root);
-            root.Controls.AddRange(new Control[]{libraryButton,takesButton,pictureButton,settings,trackHost,strip,problemsToggle,play,clockText,seek,statusLine,leftPanel,settingsPanel});
+            root.Controls.AddRange(new Control[]{libraryButton,takesButton,pictureButton,settings,fullButton,trackHost,strip,problemsToggle,play,clockText,seek,statusLine,leftPanel,settingsPanel});
             leftPanel.Controls.AddRange(new Control[]{summary,checkTitle,eventsButton,problems});
             settingsPanel.Controls.AddRange(new Control[]{playTitle,speed,speedMode,judgeLabel,judgment,sideLabel,inputSide,replayLabel,replayView,previewLabel,previewView,
                 linkTitle,lockInput,muteGame,linkNote,linkStatus,localTitle,save});
@@ -72,6 +139,10 @@ namespace VoltexScope {
 
         void LayoutReplay(){
             var size=root.ClientSize;if(size.Width<50 || size.Height<50)return;
+            if(trackFullscreen){
+                foreach(var c in new Control[]{leftPanel,settingsPanel,strip,problemsToggle})c.Visible=false;
+                trackHost.Bounds=root.ClientRectangle;LayoutTrackViews();return;
+            }
             bool portrait=size.Height>size.Width;
             float k=portrait?Math.Min(size.Width/1080f,size.Height/1920f):Math.Min(size.Width/1920f,size.Height/1080f);
             float W=size.Width/k,H=size.Height/k;
@@ -85,7 +156,7 @@ namespace VoltexScope {
             float buttonRoom=FormBorderStyle==FormBorderStyle.None?0:138*Scale96/k+16;
             var buttons=new List<Control>{libraryButton,takesButton};
             if(pictureButton.Visible)buttons.Add(pictureButton);
-            buttons.Add(settings);
+            buttons.Add(settings);buttons.Add(fullButton);
             settings.Text=drawer==1?"收起设置":"设置";settings.On=drawer==1;settings.Invalidate();
             float bw=portrait?158:180,gap=portrait?8:14,bh=46,need=buttons.Count*bw+(buttons.Count-1)*gap;
             float right=W-buttonRoom-24;bool twoRows=right-need<(portrait?250:420);

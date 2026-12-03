@@ -105,7 +105,7 @@ namespace VoltexScope {
                     var cursor=new[]{new PointF(p.X,p.Y-12),new PointF(p.X-9,p.Y+2),new PointF(p.X+9,p.Y+2)};
                     g.FillPolygon(i==0?blue:pink,cursor);g.DrawPolygon(i==0?blueEdge:pinkEdge,cursor);
                 }
-                g.DrawString("谱面演示   "+Chart.Clock(now),font,bt,8,5);
+                if(!frame.TrackOnly)g.DrawString("谱面演示   "+Chart.Clock(now),font,bt,8,5);
             }
         }
 

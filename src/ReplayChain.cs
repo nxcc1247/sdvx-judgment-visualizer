@@ -16,16 +16,20 @@ namespace VoltexScope {
     // return the same tally, independently of frame rate and judgement display options.
     internal sealed class ReplayChain {
         struct Result { public double Time; public int Points,Order; }
+        internal readonly ReplayLasers SideLasers;
         readonly LaserOutcome[] lasers;
         readonly double[] times;
         readonly ChainTally[] totals;
+        readonly bool gameScore;
 
         internal ReplayChain(Chart chart){
             var results=new List<Result>();
             var outcomes=new List<LaserOutcome>();
+            var checks=new List<LaserCheck>();
             double keysEnd=chart.EndOfTake>0?chart.EndOfTake:chart.Keys.Count>0?chart.Keys[chart.Keys.Count-1].Time:0;
             var laser=chart.LaserJudge;
-            var ticks=chart.AutoTiming=="game"?chart.Notes.Where(n=>n.Chip || n.Tick).Select(n=>new ChainTick(n.Time,n)).ToArray():chart.PreviewChain.Ticks;
+            gameScore=chart.Replay && !chart.Estimated && chart.Notes.Any(n=>(n.Chip || n.Tick) && n.Hit.HasValue);
+            var ticks=gameScore || chart.AutoTiming=="game"?chart.Notes.Where(n=>n.Chip || n.Tick).Select(n=>new ChainTick(n.Time,n)).ToArray():chart.PreviewChain.Ticks;
             var exported=chart.Notes.Where(n=>n.Tick).GroupBy(n=>n.Lane).ToDictionary(g=>g.Key,g=>g.Select(n=>n.Time).ToArray());
             var measured=new HashSet<Note>();
             foreach(var note in chart.Notes.Where(n=>!n.Tick && !n.Chip)){
@@ -52,6 +56,15 @@ namespace VoltexScope {
             foreach(var tick in ticks){
                 var n=tick.Note;
                 if(measured.Contains(n))continue;
+                LaserCheck check=null;
+                if(n.Lane>=6){
+                    var segment=n.Segment?n:chart.Visible(tick.Time-.001,tick.Time+.001)
+                        .Where(s=>s.Segment && s.Lane==n.Lane)
+                        .OrderBy(s=>s.End==s.Time?0:s.Time<=tick.Time && tick.Time<s.End?1:2)
+                        .ThenBy(s=>Math.Abs(s.Time-tick.Time)).FirstOrDefault();
+                    check=new LaserCheck{Lane=n.Lane,Target=segment!=null && segment.Time==segment.End?segment.Time:tick.Time,Segment=segment};
+                    checks.Add(check);
+                }
                 possible++;
                 double at=tick.Time;
                 int points;
@@ -84,12 +97,13 @@ namespace VoltexScope {
                     points=hit.Value?2:0;
                 }
                 results.Add(new Result{Time=at,Points=points,Order=n.ExportOrder});
-                if(n.Lane>=6){
-                    var segment=n.Segment?n:chart.Visible(tick.Time-.001,tick.Time+.001).FirstOrDefault(s=>s.Segment && s.Lane==n.Lane);
+                if(check!=null){
+                    check.Hit=points>0;var segment=check.Segment;
                     outcomes.Add(new LaserOutcome{Lane=n.Lane,Time=at,Target=tick.Time,Hit=points>0,
                         Wide=segment!=null && segment.Wide,X=segment!=null?PreviewHighway.PositionAt(chart.Tempo,segment,tick.Time,segment.EndX):n.Lane==6?.08f:.92f});
                 }
             }
+            SideLasers=new ReplayLasers(chart,checks);
             lasers=outcomes.OrderBy(o=>o.Time).ToArray();
             // The CSV rounds judge times. Preserve the exported tick order for ties instead
             // of moving every ERROR before the other judgements on that frame.
@@ -110,6 +124,7 @@ namespace VoltexScope {
             while(lo<hi){int mid=lo+(hi-lo)/2;if(lasers[mid].Time<from)lo=mid+1;else hi=mid;}
             for(int i=lo;i<lasers.Length && lasers[i].Time<=to;i++)yield return lasers[i];
         }
+        internal int? ScoreAt(double time){return gameScore?(int?)At(time).Score:null;}
         internal ChainTally At(double time){
             int lo=0,hi=times.Length;
             while(lo<hi){int mid=lo+(hi-lo)/2;if(times[mid]<=time+1e-7)lo=mid+1;else hi=mid;}

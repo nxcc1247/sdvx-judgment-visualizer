@@ -121,6 +121,7 @@ namespace VoltexScope {
         protected override void WndProc(ref Message m){
             if(ChromeMessage(ref m))return;
             if(browser!=null && (uint)m.Msg==GameWorkspace.EnterGameView){
+                if(trackFullscreen)SetTrackFullscreen(false);
                 if(!gameDesk){
                     normalState=WindowState;normalBounds=WindowState==FormWindowState.Normal?Bounds:RestoreBounds;
                 }
@@ -133,6 +134,7 @@ namespace VoltexScope {
                 return;
             }
             if(browser!=null && (uint)m.Msg==GameWorkspace.LeaveGameView){
+                if(trackFullscreen)SetTrackFullscreen(false);
                 gameDesk=false;GuardState();gameWindow=IntPtr.Zero;ClosePicture();pictureButton.Visible=false;LayoutReplay();
                 FormBorderStyle=FormBorderStyle.Sizable;PlaceWindowButtons();
                 if(!normalBounds.IsEmpty)Bounds=normalBounds;
@@ -246,6 +248,8 @@ namespace VoltexScope {
             if(gameView!=null){gameView.Dispose();gameView=null;}
             if(gameSkin!=null)gameSkin.Dispose();
             UiSkin.Skin=gameSkin=skin;skinRoot=path;hudChart=null;
+            Func<string,Bitmap> laserImage=skin==null?null:(Func<string,Bitmap>)skin.Image;
+            highway.SetLaserSkin(laserImage);gameInputs.SetLaserSkin(laserImage);
             if(gameSkin!=null){
                 gameView=new GameView(gameSkin){Visible=false,AccessibleName="游戏画面回放",Text="游戏画面回放"};
                 trackHost.Controls.Add(gameView);
@@ -548,7 +552,7 @@ namespace VoltexScope {
             if(fixedRecordedLane>0){hi=fixedRecordedLane/bpm;lane=fixedRecordedLane;}
             bool review=Reviewing;
             bool game=(review?replayView.SelectedIndex==1:previewView.SelectedIndex==2) && gameView!=null && !gameView.Failed;
-            var frame=new Frame{Time=now,Stamp=frameStamp,ClockRate=clockRate,Moving=running,Tempo=chart.Tempo,Scroll=chart.Scroll,HiSpeed=hi,Side=(InputSide)inputSide.SelectedIndex,
+            var frame=new Frame{TrackOnly=trackFullscreen,Time=now,Stamp=frameStamp,ClockRate=clockRate,Moving=running,Tempo=chart.Tempo,Scroll=chart.Scroll,HiSpeed=hi,Side=(InputSide)inputSide.SelectedIndex,
                 Perspective=!review && previewView.SelectedIndex!=0,Strict=judgment.SelectedIndex==1,KnobTargets=!chart.Replay && !chart.Estimated,
                 FixedLane=fixedRecordedLane>0 || chart.Tempo==null?lane:0,Source=mode,
                 Knobs=chart.KnobsAt(now),Mask=chart.MaskAt(now),Corner=corner.SelectedIndex,Monitor=monitor.SelectedIndex};
@@ -570,7 +574,7 @@ namespace VoltexScope {
             frame.KeyActions=review?frame.InputEdges.Where(a=>a.Problem).Take(4096).ToArray():actions;
             RefreshReview(review,frame.Strict);
             seek.SetTake(digest,review,Earliest,Duration);
-            var side=game && review?frame.Side:InputSide.Hidden;
+            var side=(game || trackFullscreen) && review?frame.Side:InputSide.Hidden;
             if(gameView!=null && gameView.Visible!=game)gameView.Visible=game;
             if(highway.Visible==game)highway.Visible=!game;
             if(gameInputs.Visible!=(side!=InputSide.Hidden))gameInputs.Visible=side!=InputSide.Hidden;
@@ -580,7 +584,8 @@ namespace VoltexScope {
                 hudChart=chart;hudTitle=songTitle;hudMode=mode;hudStored=stored;
                 summary.SetSong(info,info.Bpm,ModeTags());
             }
-            if(game){gameView.Chart=chart;gameView.Current=frame;if(side!=InputSide.Hidden)gameInputs.Current=frame;}
+            if(side!=InputSide.Hidden)gameInputs.Current=frame;
+            if(game){gameView.Chart=chart;gameView.Current=frame;}
             else highway.Current=frame;
             if(running)DisplayClock.Add(playbackFrame);else DisplayClock.Remove(playbackFrame);
             if(hud!=null && hud.HasExited)CloseHud();
@@ -591,7 +596,7 @@ namespace VoltexScope {
             problems.SetTime(now);
             eventsButton.Enabled=chart.Actions.Count>0;
             play.Text=running?"暂停":"播放";
-            play.Enabled=seek.Enabled=chart!=Chart.Empty;
+            fullButton.Enabled=play.Enabled=seek.Enabled=chart!=Chart.Empty;
             save.Enabled=Reviewing && !stored;
             if(!seek.Capture){adjusting=true;seek.Value=Duration>Earliest?Math.Max(0,Math.Min(10000,(int)(10000*(now-Earliest)/(Duration-Earliest)))):0;adjusting=false;}
         }

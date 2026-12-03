@@ -13,9 +13,9 @@ namespace VoltexScope {
     // Track geometry was measured from a direct capture at CAM_RotX 0 and CAM_Radi -0.25: lane width grows linearly
     // with y, L(y)=0.2365*(y-598.4). The chart's camera moves that lane; see LaneCamera and SetLens.
     internal sealed class GameScene : IDisposable {
-        internal const float W=1080,H=1920;
+        internal const float W=1080,H=1920,TrackTop=460,TrackBottom=1490;
         internal const float CritY=1355,FarY=662; // the far end at the reference camera, also used to place the side track
-        const float Horizon=598.4f,Margin=.69f,ReferenceZoom=-.25f;
+        const float Horizon=598.4f,Margin=GameLaser.Width,ReferenceZoom=-.25f;
         static readonly float LaneAtCrit=.2365f*(CritY-Horizon),A=(CritY-Horizon)/(FarY-Horizon)-1;
         // A pinhole camera with its principal point at the screen centre fits the measured horizons for every pitch.
         const double Focal=1663,CentreY=960;
@@ -56,7 +56,7 @@ namespace VoltexScope {
         static void V(P p,float s,float t){GL.glTexCoord2f(s,t);GL.glVertex4f(p.X*p.Wc,p.Y*p.Wc,0,p.Wc);}
         static float LaneU(int lane){return lane<4?lane-1.5f:lane==4?-1:1;}
         // A wide laser spans twice the usual range, past the lane edges.
-        static float KnobU(float x,bool wide){return (x-.5f)*2*(2+Margin/2)*(wide?2:1);}
+        static float KnobU(float x,bool wide){return GameLaser.LaneX(x,wide);}
         static void Alpha(){GL.glBlendFunc(GL.SRC_ALPHA,GL.ONE_MINUS_SRC_ALPHA);}
         static void Add(){GL.glBlendFunc(GL.SRC_ALPHA,GL.ONE);}
 
@@ -126,8 +126,8 @@ namespace VoltexScope {
         }
 
         // Reuse digit textures: sustained notes can change all three counters several times per beat.
-        void Counter(int number,float px,Color color,float x,float cy,bool centered=false,bool glow=false,Color? top=null){
-            string digits=number.ToString("0000");
+        void Counter(int number,float px,Color color,float x,float cy,bool centered=false,bool glow=false,Color? top=null,int places=4){
+            string digits=number.ToString(places==8?"D8":"D4");
             float advance=Label("0","Atilla Wide",px,color,glow,top).W-12;
             float left=x-digits.Length*advance*(centered?.5f:1);
             foreach(char digit in digits){
@@ -137,10 +137,9 @@ namespace VoltexScope {
             }
         }
         static ChainTally Count(Chart chart,Frame f,double now){
-            if(chart==null)return new ChainTally();
-            if(f.Review)return chart.ReplayChain.At(now);
+            if(chart==null || f.Review)return new ChainTally();
             var index=chart.PreviewChain;int count=index.At(now);
-            return new ChainTally{Score=index.Total==0?0:(int)(10000000L*count/index.Total),Chain=count,MaxChain=count};
+            return new ChainTally{Chain=count,MaxChain=count};
         }
 
         internal void Draw(Frame f,Chart chart,HudInfo info,float scale){
@@ -160,7 +159,7 @@ namespace VoltexScope {
             DrawNotes(f,now,vOf);
             DrawLasers(f,now,vOf);
             if(f.Review)DrawReview(f,vOf);
-            DrawLine();
+            DrawLine(f.TrackOnly);
             DrawCursors(f,now,vOf);
             DrawJudgements(f,now);
             var tally=Count(chart??f.ReplayChart,f,now);
@@ -214,13 +213,12 @@ namespace VoltexScope {
         void DrawLasers(Frame f,double now,Func<double,float> vOf){
             Add();
             foreach(int lane in new[]{6,7}){
-                string c=lane==6?"00":"01";
-                var body=Tex(Notes+"notes_AD_"+c+"_h_lp");var slam=Tex(Notes+"notes_AD_"+c+"_w_lp");float half=Margin/2;
+                var body=Tex(GameLaser.Texture(lane,false));var slam=Tex(GameLaser.Texture(lane,true));float half=Margin/2;
                 foreach(var s in f.Lasers){
                     if(s.Lane!=lane || s.End<now || vOf(s.Time)>1)continue;
                     if(s.End==s.Time){
                         float v=vOf(s.Time),x0=KnobU(s.X,s.Wide),x1=KnobU(s.EndX,s.Wide);
-                        Slam(slam,Math.Min(x0,x1)-half,Math.Max(x0,x1)+half,v,v+.012f);
+                        Slam(slam,Math.Min(x0,x1)-half,Math.Max(x0,x1)+half,v,v+GameLaser.SlamDepth);
                         continue;
                     }
                     double start=Math.Max(now,s.Time);
@@ -240,7 +238,7 @@ namespace VoltexScope {
                             Ribbon(body,x,x+(nextX-x)*(far-depth)/(nextDepth-depth),depth,far,half);
                         }else if(nextX!=x){
                             // During a scroll stop the entire moving portion projects onto one row.
-                            Slam(slam,Math.Min(x,nextX)-half,Math.Max(x,nextX)+half,depth,depth+.012f);
+                            Slam(slam,Math.Min(x,nextX)-half,Math.Max(x,nextX)+half,depth,depth+GameLaser.SlamDepth);
                         }
                         if(nextDepth>=1)break;
                         x=nextX;depth=nextDepth;
@@ -285,13 +283,14 @@ namespace VoltexScope {
             }
         }
         // The judgement line rolls with the lane; the controller below it is part of the cabinet and stays level.
-        void DrawLine(){
+        void DrawLine(bool trackOnly){
             float edge=2+Margin;
             var left=Floor(-edge-.25f,0);var right=Floor(edge+.25f,0);
             var line=new Frame2(left,right);
             Add();line.Quad(Tex(Line+"hantei_line02"),0,line.Length,-16,16,.95f);
             line.Quad(null,0,line.Length,-2,2,.95f,1,.97f,.9f);
             line.Quad(Tex(Line+"hantei_line01"),40,line.Length-40,5,14,.9f);Alpha();
+            if(trackOnly)return;
             var pad=Tex(Controller);
             if(pad!=null){float pw=1250,ph=pw*pad.H/pad.W;Rect(pad,W/2-pw/2,CritY-48,pw,ph);}
         }
@@ -366,7 +365,11 @@ namespace VoltexScope {
                 Sprite(Tex(Hud+"font_chain"),W/2,1098,102,22);
                 Counter(tally.Chain,64,Color.FromArgb(240,190,60),W/2,1150,true,true,Color.FromArgb(255,250,200));
             }
-            bool rawOnly=f.Review && f.ReplayChart!=null && f.ReplayChart.AutoTiming=="scene" && f.ReplayChart.Estimated;
+            int? score=f.Review && f.ReplayChart!=null?f.ReplayChart.ReplayChain.ScoreAt(now):(int?)null;
+            if(f.TrackOnly){
+                if(score.HasValue)Counter(score.Value,34,white,W-16,TrackTop+38,false,false,null,8);
+                return;
+            }
             Rect(Tex(Hud+"gamehud_top"),-1,-60,1082,322);
             Rect(Tex(Hud+"gamehud_top_logo"),-1,8,1082,202);
             Rect(Tex(Hud+"waku_trackname"),178,254,746,46);
@@ -394,13 +397,12 @@ namespace VoltexScope {
                 Text(info.Level,"Atilla Wide",17,white,164,388+25f*178/202,2);
             }
             Rect(Tex(Hud+"hud_score_base"),690,388,392,142,1,showChain?1:.79f);
-            if(rawOnly){
+            if(showChain)Counter(tally.MaxChain,18,white,890,515);
+            if(!score.HasValue){
                 Text("—",UiSkin.Latin,44,soft,1016,448,2);
                 return;
             }
-            Counter(tally.Score/10000,58,white,912,446);
-            Counter(tally.Score%10000,40,white,1068,452);
-            if(showChain)Counter(tally.MaxChain,18,white,890,515);
+            Counter(score.Value,44,white,1068,448,false,false,null,8);
         }
         public void Dispose(){
             foreach(var t in textures.Values.Concat(labels.Values))if(t!=null){int id=t.Id;GL.glDeleteTextures(1,ref id);}

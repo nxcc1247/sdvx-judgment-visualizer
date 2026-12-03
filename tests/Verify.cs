@@ -150,7 +150,7 @@ namespace VoltexScope {
             CheckPreviewChain(dir);
             CheckReplayChain();
             CheckGameGradeSnapshot();
-            CheckRecordedKnobTrace();
+            CheckSideLaserRibbon();
             var ix=new Song{Title="IX",Id=393,SearchKey="IX TAKA"};
             var mix=new Song{Title="Powerless Mix",Id=1,SearchKey="POWERLESS MIX"};
             ix.Charts.Add(new SongChart{Kind="MXM",Level=20});ix.Charts.Add(new SongChart{Kind="NOV",Level=6});
@@ -697,8 +697,12 @@ namespace VoltexScope {
             using(var image=new Bitmap(130,210)){
                 frame.Time=.75;frame.FixedLane=480;frame.ReadInputTrack(game,false);view.Current=frame;view.DrawToBitmap(image,view.ClientRectangle);
                 int missY=(int)(160*frame.ScrollDepth(.8,frame.Units(.75))),hitY=(int)(160*frame.ScrollDepth(1,frame.Units(.75)));
-                var cross=image.GetPixel(5,missY);var empty=image.GetPixel(125,hitY);
-                Check(cross.R>200 && cross.G<150 && empty.R<150,"grade-only side track shows the miss without inventing a dotted encoder path");
+                bool err=false;
+                for(int x=0;x<36;x++)for(int y=missY-10;y<missY+10;y++){
+                    var ink=image.GetPixel(x,y);if(ink.R>175 && ink.G<170 && ink.B<150)err=true;
+                }
+                var empty=image.GetPixel(125,hitY);
+                Check(err && empty.R<150,"grade-only side track shows the miss without inventing a dotted encoder path");
             }
             foreach(bool strict in new[]{false,true}){
                 foreach(string grade in new[]{"对时","NONE"})
@@ -709,27 +713,44 @@ namespace VoltexScope {
                     new Note{Grade="ERROR (LATE)",Offset=160}.Feedback(strict)=="MISS","strict inner and outer CRITICAL and independent NEAR/MISS");
             }
         }
-        static void CheckRecordedKnobTrace(){
-            var slide=new Note{Lane=6,Time=1,End=2,Segment=true,X=0,EndX=1};
-            var trace=new Chart("旋钮轨迹",new List<Note>{slide},true){EndOfTake=2.8};
-            Action<double,float?,int> sample=(time,pos,dir)=>trace.RecordKnobs(time,new Knobs{
-                Left=pos.HasValue?new KnobState(pos,dir):new KnobState(),Right=new KnobState(.3f,0)});
-            sample(0,.2f,0);sample(1.12,.4f,1);sample(1.16,.49f,1);
-            sample(1.2,.55f,0);sample(1.6,.98f,1);sample(1.63,.03f,1);
-            sample(1.66,null,0);sample(1.8,.7f,0);
-            var path=trace.KnobStrokes(0,3).ToArray();
-            Check(path.Any(s=>s.Start==1 && s.X==.2f && s.EndX==.2f) &&
-                !path.Any(s=>s.Start<1 || s.Lane==7),"resting traces are confined to active laser intervals");
-            Check(path.Any(s=>s.Start==1.12 && s.EndX==.49f) && path.Any(s=>s.EndX==1) &&
-                path.Any(s=>s.X==0) && !path.Any(s=>s.Start<1.8 && s.End>1.66),"moving axis, wrap and disconnected intervals");
-            var frame=new Frame{Review=true,ReplayChart=trace,FixedLane=480,Time=1.14,Notes=trace.Notes};
-            frame.ReadInputTrack(trace,false);
+        static void CheckSideLaserRibbon(){
+            Func<int,double,string,Note> tick=(lane,time,grade)=>new Note{Lane=lane,Time=time,End=time,Tick=true,
+                Hit=grade=="NONE"?(double?)null:time,Grade=grade};
+            var slide=new Note{Lane=6,Time=1,End=2,Segment=true,X=.1f,EndX=.7f};
+            var slam=new Note{Lane=7,Time=1.4,End=1.4,Segment=true,X=.1f,EndX=.9f,Wide=true};
+            var missedSlam=new Note{Lane=7,Time=1.6,End=1.6,Segment=true,X=.9f,EndX=.1f};
+            var chart=new Chart("副轨",new List<Note>{slide,slam,missedSlam,tick(6,1,"CRITICAL"),
+                tick(6,1.25,"ERROR (MISS)"),tick(6,1.375,"ERROR (MISS)"),tick(6,1.5,"CRITICAL"),tick(6,1.75,"NONE"),
+                tick(7,1.4,"CRITICAL"),tick(7,1.6,"ERROR (MISS)")},true){AutoTiming="game"};
+            chart.RecordKnobs(1.1,new Knobs{Left=new KnobState(.98f,1)});
+            chart.RecordKnobs(1.2,new Knobs{Left=new KnobState(.02f,1)});
+            var index=chart.ReplayChain.SideLasers;
+            var spans=index.Between(0,3).ToArray();
+            var left=spans.Where(p=>p.Lane==6).ToArray();
+            Check(index.Wide && left.Length==3 && !left[0].Error && left[0].Start==1 && left[0].End==1.25 &&
+                left[1].Error && left[1].Start==1.25 && left[1].End==1.5 &&
+                !left[2].Error && left[2].Start==1.5 && left[2].End==1.75 && left[2].Segment==slide,
+                "chart ribbon breaks once per missed run, resumes on hit and leaves unknown ticks blank");
+            Check(index.Between(1.4,1.4).Any(p=>p.Segment==slam && !p.Error) &&
+                index.Between(1.6,1.6).Single(p=>p.Lane==7).Error && !index.Between(1.8,2).Any(),
+                "hit and missed slams, independent of wrapped encoder phase and seek order");
+            var frame=new Frame{Review=true,ReplayChart=chart,FixedLane=480,Time=1.2,Notes=chart.Notes};
+            frame.ReadInputTrack(chart,false);
             using(var view=new Highway{InputOnly=true,InputJudge=160,Size=new Size(130,210)})
             using(var bitmap=new Bitmap(130,210)){
                 view.Current=frame;view.DrawToBitmap(bitmap,view.ClientRectangle);
-                var p=bitmap.GetPixel(63,157);
-                Check(p.B>125,"recorded movement is drawn inside the lane between two encoder samples");
+                bool blueBefore=false,blueAfter=false,blueGap=false,pinkSlam=false;
+                for(int x=0;x<130;x++){
+                    Func<int,bool> blue=y=>{var c=bitmap.GetPixel(x,y);return c.B>150 && c.G>90 && c.R<80;};
+                    blueBefore|=blue(175);blueAfter|=blue(100);blueGap|=blue(136);
+                    var pink=bitmap.GetPixel(x,127);pinkSlam|=pink.R>140 && pink.B>70 && pink.G<100;
+                }
+                Check(blueBefore && blueAfter && !blueGap && pinkSlam,"painted side ribbon, empty missed section and horizontal slam");
             }
+            Check(chart.ReplayChain.ScoreAt(1.5)==4285714 && chart.ReplayChain.ScoreAt(1.26)==1428571,
+                "eight-digit standard score follows recorded game ticks including missed turns after seeking");
+            var old=new Chart("旧录制",new List<Note>{slide},false){Estimated=true};
+            Check(!old.ReplayChain.ScoreAt(3).HasValue,"input-only replay never shows an estimated score");
         }
         static byte[] GradeFixtureBytes(string chart,long stage,long clock,float at){
             using(var ms=new MemoryStream())using(var w=new BinaryWriter(ms)){
