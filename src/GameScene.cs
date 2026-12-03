@@ -171,21 +171,23 @@ namespace VoltexScope {
             if(Math.Abs(scale-pixelScale)>.01f){foreach(var l in labels.Values){int id=l.Id;GL.glDeleteTextures(1,ref id);}labels.Clear();pixelScale=scale;}
             double now=f.ScreenTime,origin=f.Units(now);
             Func<double,float> vOf=t=>1-f.ScrollDepth(t,origin); // the side track and the other views share this depth
+            Func<double,float> laserV=t=>LaserReach*vOf(t)+LaserLead;
             var source=chart??f.ReplayChart;
             if(source==null)SetLens(0,ReferenceZoom,0);
             else{var camera=source.Camera;SetLens(camera.PitchAt(now),camera.ZoomAt(now),camera.RollAt(now));}
             DrawStage(now);
             DrawTrack();
+            if(source!=null)DrawBarLines(source.Measures,f,now,vOf);
             var pressed=f.ButtonMaskAt(now);
             Add();
             for(int lane=0;!f.Review && lane<6;lane++)if((pressed&1<<lane)!=0){float u=LaneU(lane),half=lane<4?.5f:1f;
                 GL.glColor4f(1,1,1,.55f);FloorQuad(Tex(Lane+"beam_gre"),u-half,u+half,0,.35f);}
             GL.glColor4f(1,1,1,1);Alpha();
             DrawNotes(f,now,vOf);
-            DrawLasers(f,now,vOf);
-            if(f.Review)DrawReview(f,vOf);
+            DrawLasers(f,f.TimeAt(origin-Frame.LaneUnits*LaserLead/LaserReach),laserV);
+            if(f.Review)DrawReview(f,vOf,laserV);
             DrawLine();
-            DrawCursors(f,now,vOf);
+            DrawCursors(f,now,laserV);
             DrawJudgements(f,now);
             var tally=Count(chart??f.ReplayChart,f,now);
             DrawHud(f,info,now,tally);
@@ -218,6 +220,19 @@ namespace VoltexScope {
             GL.glBegin(GL.QUADS);GL.glColor4f(.01f,.015f,.04f,0);GL.glVertex2f(a.X,a.Y);GL.glVertex2f(b.X,b.Y);
             GL.glColor4f(.01f,.015f,.04f,.95f);GL.glVertex2f(c2.X,c2.Y);GL.glVertex2f(d.X,d.Y);GL.glEnd();GL.glColor4f(1,1,1,1);
         }
+        // Bar lines as in direct captures: a thin white line across the whole track, knob lanes included, at the start of
+        // each measure. It is about 2 px thick at any distance, travels with the notes from the far end on and goes out at
+        // the judgement line. Below 1 px on screen it widens and dims so it does not flicker.
+        void DrawBarLines(double[] measures,Frame f,double now,Func<double,float> vOf){
+            int i=Array.BinarySearch(measures,now);i=i<0?~i:i+1;
+            float edge=2+Margin,half=Math.Max(1,.6f/pixelScale),alpha=.9f/half;
+            for(double end=now+f.Ahead;i<measures.Length && measures[i]<=end;i++){
+                float v=vOf(measures[i]);
+                if(v<=0 || v>1)continue;
+                var line=new Frame2(Floor(-edge,v),Floor(edge,v));
+                line.Quad(null,0,line.Length,-half,half,alpha);
+            }
+        }
         void DrawNotes(Frame f,double now,Func<double,float> vOf){
             foreach(var fx in new[]{true,false}){
                 foreach(var n in f.Notes.Where(n=>!n.Segment && !n.Tick && n.Lane<6 && (n.Lane>=4)==fx).OrderByDescending(n=>n.Time)){
@@ -237,25 +252,39 @@ namespace VoltexScope {
         }
         // Slam bands and tails (see GameLaser) pass under the judgement line, which cuts them off.
         const float SlamDepth=GameLaser.SlamDepth,SlamTail=GameLaser.SlamTail;
-        void DrawLasers(Frame f,double now,Func<double,float> vOf){
+        // In direct captures lasers lie further along the lane than notes and bar lines of the same time: laser starts
+        // against bar lines and laser ends against hold ends, 0.05-0.38 from the judgement line, fit
+        // laser depth = LaserReach * note depth + LaserLead. Lasers, their marks and cursors use that depth. The part of a
+        // laser on the judgement line is therefore the part due a moment before now (about 2 ms at the usual speeds).
+        const float LaserReach=1.07f,LaserLead=.003f;
+        // The L/R start mark lies on the floor at the start of every laser, the slam's start for a laser that starts with
+        // a slam: the line across its top (row 9 of 112) is on the start, and the texture runs from MarkFar beyond it to
+        // MarkNear towards the player. It is MarkWidth lasers wide and centred MarkSpread times the laser's distance from
+        // the middle, so it leans out a little at the sides. The captures show that line much dimmer than the texture
+        // has it, so the top MarkLineRows draw at MarkLineAlpha.
+        const float MarkFar=.009f,MarkNear=.105f,MarkWidth=1.7f,MarkSpread=1.053f,MarkLineRows=20f/112,MarkLineAlpha=.5f;
+        // atLine: the time whose part of a laser lies on the judgement line.
+        void DrawLasers(Frame f,double atLine,Func<double,float> vOf){
             Add();
+            double now=f.ScreenTime;
             foreach(int lane in new[]{6,7}){
                 var segments=f.Lasers.Where(s=>s.Lane==lane).OrderBy(s=>s.Time).ThenBy(s=>s.End).ToList();
                 // A laser is a run of segments, each starting where the previous one ends.
                 for(int first=0,last;first<segments.Count;first=last+1){
                     last=first;
                     while(last+1<segments.Count && segments[last+1].Time<=segments[last].End)last++;
-                    DrawLaser(f,now,vOf,segments,first,last);
+                    DrawLaser(f,now,atLine,vOf,segments,first,last);
                 }
             }
             Alpha();
         }
         // The laser being followed is lit as a whole, including the tail after a final slam.
-        void DrawLaser(Frame f,double now,Func<double,float> vOf,List<Note> segments,int first,int last){
+        void DrawLaser(Frame f,double now,double atLine,Func<double,float> vOf,List<Note> segments,int first,int last){
             var end=segments[last];bool endsOnSlam=end.Time==end.End;
             bool lit=segments[first].Time<=now && (now<=end.End || endsOnSlam && vOf(end.Time)+SlamTail>0);
             var body=Tex(GameLaser.Texture(end.Lane,false,lit));var band=Tex(GameLaser.Texture(end.Lane,true,lit));
             float half=Margin/2,covered=float.MinValue;
+            StartMark(segments[first],vOf(segments[first].Time));
             for(int i=first;i<=last;i++){
                 var s=segments[i];float v=vOf(s.Time);
                 if(v>1)break;
@@ -267,8 +296,8 @@ namespace VoltexScope {
                     if(i==last)Ribbon(body,x1,covered,x1,v+SlamTail,Math.Max(0,covered));
                     continue;
                 }
-                if(s.End<now)continue;
-                double start=Math.Max(now,s.Time);
+                if(s.End<atLine)continue;
+                double start=Math.Max(atLine,s.Time);
                 float x=KnobU(PreviewHighway.PositionAt(f.Tempo,s,start,s.X),s.Wide),depth=vOf(start),from=Math.Max(0,covered);
                 // Split at timing changes so the ribbon and the cursor use the same position
                 // at the line even across a BPM change or a visual scroll stop.
@@ -290,6 +319,17 @@ namespace VoltexScope {
                     x=nextX;depth=nextDepth;
                 }
             }
+        }
+        void StartMark(Note start,float v){
+            float near=v-MarkNear,far=v+MarkFar;
+            if(far<=0 || near>=1)return;
+            var mark=Tex(Notes+(start.Lane==6?"notes_AD_00_stL":"notes_AD_01_stR"));
+            if(mark==null)return;
+            float c=KnobU(start.X,start.Wide)*MarkSpread,half=Margin*MarkWidth/2,split=far-(far-near)*MarkLineRows;
+            GL.glColor4f(1,1,1,MarkLineAlpha);
+            FloorPolygon(mark,0,1,new Corner(c-half,split,0,MarkLineRows),new Corner(c+half,split,1,MarkLineRows),new Corner(c+half,far,1,0),new Corner(c-half,far,0,0));
+            GL.glColor4f(1,1,1,1);
+            FloorPolygon(mark,0,1,new Corner(c-half,near,0,1),new Corner(c+half,near,1,1),new Corner(c+half,split,1,MarkLineRows),new Corner(c-half,split,0,MarkLineRows));
         }
         // A laser running along the lane from x0 at depth v0 to x1 at v1; nothing nearer than depth from is drawn.
         void Ribbon(GlTexture body,float x0,float v0,float x1,float v1,float from){
@@ -320,7 +360,7 @@ namespace VoltexScope {
             FloorPolygon(band,0,1,Across(outer1,b0,b0,b1),Across(inner1,b0,b0,b1),Across(inner1,b1,b0,b1));
         }
         // Chart-relative judgements stay on the main track in every side-track layout.
-        void DrawReview(Frame f,Func<double,float> vOf){
+        void DrawReview(Frame f,Func<double,float> vOf,Func<double,float> laserV){
             Color early=Color.FromArgb(255,96,150),late=Color.FromArgb(80,205,255);
             var used=new List<RectangleF>();
             Func<float,float> scaleAt=v=>Math.Max(.8f,(float)Math.Pow(1/(1+depth*Math.Max(0,v)),.45));
@@ -348,7 +388,7 @@ namespace VoltexScope {
                 Text((ms>0?"+":"")+Math.Round(ms)+"ms","Continuum Medium",(float)Math.Round(20*sc),c,p.X+163*sc,glyphMid);
             }
             foreach(var m in f.LaserMisses){
-                float v=vOf(m.Time);if(v<Math.Max(near,-.04f) || v>.95f)continue;
+                float v=laserV(m.Time);if(v<Math.Max(near,-.04f) || v>.95f)continue;
                 var p=Floor(KnobU(m.X,m.Wide)+Margin/2,v);float sc=scaleAt(v);
                 var box=new RectangleF(p.X,p.Y-22*sc,150*sc,40*sc);if(used.Any(box.IntersectsWith))continue;used.Add(box);
                 Fill(p.X+4*sc,p.Y-19*sc,136*sc,32*sc,0,0,0,.62f);Sprite(Tex(Effect+"ef_error"),p.X+70*sc,p.Y-4*sc,140*sc,29*sc);
