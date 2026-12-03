@@ -268,6 +268,10 @@ namespace VoltexScope {
                 line.Quad(null,0,line.Length,-half,half,alpha);
             }
         }
+        // Chips (BT and FX alike) in direct captures (LANE-SPEED 7.00, CAM_Radi -0.25): the whole texture spans
+        // ChipDepth + ChipGrowth * depth along the lane, centred on the note's time, so a chip is about 0.014 of the
+        // lane long at the judgement line and 0.027 at depth 0.45; the bar line of the same time runs through its middle.
+        const float ChipDepth=.0136f,ChipGrowth=.029f;
         void DrawNotes(Frame f,double now,Func<double,float> vOf){
             foreach(var fx in new[]{true,false}){
                 foreach(var n in f.Notes.Where(n=>!n.Segment && !n.Tick && n.Lane<6 && (n.Lane>=4)==fx).OrderByDescending(n=>n.Time)){
@@ -280,7 +284,8 @@ namespace VoltexScope {
                     }else if(n.Time>=now-.01 || f.Review){
                         float cv=vOf(n.Time);
                         if(cv<near || cv>1)continue;
-                        FloorQuad(Tex(Notes+(fx?"notes_FX_chip":"notes_BT_chip")),u-half*.97f,u+half*.97f,cv-.0042f,cv+.0042f);
+                        float reach=(ChipDepth+ChipGrowth*cv)/2;
+                        FloorQuad(Tex(Notes+(fx?"notes_FX_chip":"notes_BT_chip")),u-half*.97f,u+half*.97f,cv-reach,cv+reach);
                     }
                 }
             }
