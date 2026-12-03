@@ -59,15 +59,15 @@ namespace VoltexScope {
             foreach(var n in Notes)if(chart.MissedHead(n,CaptureEnd))MissedHeads.Add(n);
         }
         public double ScreenTime {get{return Time+(Moving?ClockRate*Math.Min(.16,Math.Max(0,(Stopwatch.GetTimestamp()-Stamp)/(double)Stopwatch.Frequency)):0);}}
-        // Scroll units (beats times hi-speed) from the judgement line to the far end of every track. LANE-SPEED is
-        // BPM times hi-speed over 100, so a note crosses the lane in 0.6*LaneUnits/LANE-SPEED seconds: 4.4 s at
-        // LANE-SPEED 1. SOUND VOLTEX ∇ captures at LANE-SPEED 6.20-8.33 and BPM 140-222 give 4.38-4.43 s.
-        internal const double LaneUnits=4.4*100/60;
-        public double Units(double t){return FixedLane>0?t*FixedLane/60:Tempo==null?t*ScrollSpeed*LaneUnits/2.6:(Scroll??Tempo).BeatAt(t)*HiSpeed;}
-        // Position on the track plane, before the selected camera projects it.
-        public float ScrollDepth(double time,double originUnits){return (float)(1-(Units(time)-originUnits)/LaneUnits);}
-        internal double TimeAt(double u){return FixedLane>0?u*60/FixedLane:Tempo==null?u*2.6/(LaneUnits*ScrollSpeed):(Scroll??Tempo).TimeAt(u/HiSpeed);}
-        public double Ahead {get{return TimeAt(Units(Time)+LaneUnits)-Time;}}
+        // The straight highway, input track and overlay show eight scroll units.
+        internal const double LaneUnits=8;
+        // The game camera crosses the lane in 4.4 seconds divided by LANE-SPEED.
+        internal const double GameLaneUnits=4.4*100/60;
+        public double Units(double t,double laneUnits=LaneUnits){return FixedLane>0?t*FixedLane/60:Tempo==null?t*ScrollSpeed*laneUnits/2.6:(Scroll??Tempo).BeatAt(t)*HiSpeed;}
+        public float ScrollDepth(double time,double originUnits,double laneUnits=LaneUnits){return (float)(1-(Units(time,laneUnits)-originUnits)/laneUnits);}
+        internal double TimeAt(double u,double laneUnits=LaneUnits){return FixedLane>0?u*60/FixedLane:Tempo==null?u*2.6/(laneUnits*ScrollSpeed):(Scroll??Tempo).TimeAt(u/HiSpeed);}
+        internal double AheadFor(double laneUnits){return TimeAt(Units(Time,laneUnits)+laneUnits,laneUnits)-Time;}
+        public double Ahead {get{return AheadFor(LaneUnits);}}
         public double Behind {get{return Time-TimeAt(Units(Time)-LaneUnits*.55/2.6);}}
         public string Source="", Latest="";
         public List<Note> Notes=new List<Note>();
@@ -580,7 +580,8 @@ namespace VoltexScope {
             if(laserStrips[0]==null)SetLaserSkin(null);
             var saved=g.Save();g.SetClip(track,CombineMode.Intersect);
             float unit=(track.Width-2)/((4+GameLaser.Width)*(f.WideSideLasers?2:1)+GameLaser.Width);
-            float half=unit*GameLaser.Width/2,depth=Math.Max(2,(y(now)-track.Top)*GameLaser.SlamDepth);
+            const float inputSlamDepth=.012f;
+            float half=unit*GameLaser.Width/2,depth=Math.Max(2,(y(now)-track.Top)*inputSlamDepth);
             Func<Note,float,float> x=(n,pos)=>track.Left+track.Width/2+unit*GameLaser.LaneX(pos,n.Wide);
             using(var sampling=new System.Drawing.Imaging.ImageAttributes()){
                 sampling.SetWrapMode(WrapMode.TileFlipXY);

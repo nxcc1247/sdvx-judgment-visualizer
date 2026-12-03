@@ -169,8 +169,8 @@ namespace VoltexScope {
 
         internal void Draw(Frame f,Chart chart,HudInfo info,float scale){
             if(Math.Abs(scale-pixelScale)>.01f){foreach(var l in labels.Values){int id=l.Id;GL.glDeleteTextures(1,ref id);}labels.Clear();pixelScale=scale;}
-            double now=f.ScreenTime,origin=f.Units(now);
-            Func<double,float> vOf=t=>1-f.ScrollDepth(t,origin); // the side track and the other views share this depth
+            double now=f.ScreenTime,origin=f.Units(now,Frame.GameLaneUnits);
+            Func<double,float> vOf=t=>1-f.ScrollDepth(t,origin,Frame.GameLaneUnits);
             Func<double,float> laserV=t=>LaserReach*vOf(t)+LaserLead;
             var source=chart??f.ReplayChart;
             if(source==null)SetLens(0,ReferenceZoom,0);
@@ -184,7 +184,7 @@ namespace VoltexScope {
                 GL.glColor4f(1,1,1,.55f);FloorQuad(Tex(Lane+"beam_gre"),u-half,u+half,0,.35f);}
             GL.glColor4f(1,1,1,1);Alpha();
             DrawNotes(f,now,vOf);
-            DrawLasers(f,f.TimeAt(origin-Frame.LaneUnits*LaserLead/LaserReach),laserV);
+            DrawLasers(f,f.TimeAt(origin-Frame.GameLaneUnits*LaserLead/LaserReach,Frame.GameLaneUnits),laserV);
             if(f.Review)DrawReview(f,vOf,laserV);
             DrawLine();
             DrawCursors(f,now,laserV);
@@ -261,7 +261,7 @@ namespace VoltexScope {
         void DrawBarLines(double[] measures,Frame f,double now,Func<double,float> vOf){
             int i=Array.BinarySearch(measures,now);i=i<0?~i:i+1;
             float edge=2+Margin,half=Math.Max(1,.6f/pixelScale),alpha=.9f/half;
-            for(double end=now+f.Ahead;i<measures.Length && measures[i]<=end;i++){
+            for(double end=now+f.AheadFor(Frame.GameLaneUnits);i<measures.Length && measures[i]<=end;i++){
                 float v=vOf(measures[i]);
                 if(v<=0 || v>1)continue;
                 var line=new Frame2(Floor(-edge,v),Floor(edge,v));

@@ -484,7 +484,7 @@ namespace VoltexScope {
                 Check(rails.Count==4 && rails[1]-rails[0]==rails[3]-rails[2] &&
                     Math.Abs(rails[0]+rails[1]-view.Width)<=2,"central chart above controller and equally scaled side track");
                 int judge=Enumerable.Range(31,440).First(y=>image.GetPixel(300,y).ToArgb()==Palette.Mint.ToArgb());
-                Func<double,int> row=t=>(int)Math.Round(judge-(f.Units(t)-f.Units(f.Time))*(judge-31)/Frame.LaneUnits);
+                Func<double,int> row=t=>(int)Math.Round(judge-(f.Units(t)-f.Units(f.Time))*(judge-31)/8);
                 int width=rails[1]-rails[0],a=rails[2]+width/8,d=rails[2]+7*width/8;
                 var targetPixel=image.GetPixel(rails[0]+width/8,row(1.5));
                 Check(Math.Abs(row(1.5)-row(earlyPress))>=5 &&
@@ -573,9 +573,8 @@ namespace VoltexScope {
                 inclined.Row(1)-inclined.Row(.9f)<95 && inclined.Row(.1f)>116,"straight linear, gentle perspective near judge");
             var chart=new Chart("Shared track",new List<Note>{new Note{Lane=0,Time=1,End=1},
                 new Note{Lane=6,Time=1,End=1,X=.55f,EndX=.95f,Segment=true}},false);
-            double lanePerSecond=60*Frame.LaneUnits; // one lane length per second
-            var preview=new Frame{FixedLane=lanePerSecond,Notes=chart.Notes,KnobTargets=true,PreviewChart=chart};
-            var replay=new Frame{FixedLane=lanePerSecond,Notes=chart.Notes,Review=true,Side=InputSide.Hidden};
+            var preview=new Frame{FixedLane=480,Notes=chart.Notes,KnobTargets=true,PreviewChart=chart};
+            var replay=new Frame{FixedLane=480,Notes=chart.Notes,Review=true,Side=InputSide.Hidden};
             using(var view=new Highway{WorkbenchCanvas=true,Size=new Size(696,655)})
             using(var demoImage=new Bitmap(view.Width,view.Height))
             using(var replayImage=new Bitmap(view.Width,view.Height)){
@@ -593,17 +592,25 @@ namespace VoltexScope {
                 }
             }
         }
-        // Note speed measured in SOUND VOLTEX ∇ captures: at LANE-SPEED 7.00 a note crosses 1.58-1.60 lane lengths per
-        // second at BPM 140, 160, 215 and 222, with the lane far end where the game view draws it.
         static void CheckLaneSpeed(){
-            Func<Frame,double,double> lanes=(f,t)=>1-f.ScrollDepth(t+1,f.Units(t));
             var steady=new Frame{Tempo=new TempoMap(new TempoPoint{Bpm=222}),HiSpeed=700/222.0,Time=10};
-            Check(Math.Abs(lanes(steady,10)-1.59)<.015 && Math.Abs(steady.Ahead-1/1.59)<.006,"LANE-SPEED 7.00 moves like the game");
-            var fixedLane=new Frame{FixedLane=700,Time=10};
-            Check(Math.Abs(lanes(fixedLane,10)-lanes(steady,10))<1e-9,"a fixed lane speed moves like the same LANE-SPEED");
-            // fixer MXM: one hi-speed shows LANE-SPEED 8.33 at BPM 215 and 6.20 at BPM 160 (measured 1.897 and 1.416 lanes/s).
+            var fixedSpeed=new Frame{FixedLane=700,Time=10};
+            foreach(var frame in new[]{steady,fixedSpeed,Frame.Decode(fixedSpeed.Encode())}){
+                Check(Math.Abs(frame.Ahead-4.8/7)<1e-8 && Math.Abs(frame.AheadFor(Frame.GameLaneUnits)-4.4/7)<1e-8,
+                    "straight and game cameras have independent visibility windows at LANE-SPEED 7.00");
+            }
             var change=new Frame{Tempo=new TempoMap(new TempoPoint{Bpm=215},new TempoPoint{Time=20,Bpm=160}),HiSpeed=833/215.0};
-            Check(Math.Abs(lanes(change,5)-1.897)<.02 && Math.Abs(lanes(change,30)-1.416)<.015,"speed follows the BPM at one hi-speed");
+            foreach(double time in new[]{5.0,19.8,30.0}){
+                double beats=change.Tempo.BeatAt(time+1)-change.Tempo.BeatAt(time);
+                foreach(double span in new[]{8.0,Frame.GameLaneUnits}){
+                    double origin=change.Units(time,span),depth=1-change.ScrollDepth(time+1,origin,span);
+                    Check(Math.Abs(depth-beats*change.HiSpeed/span)<1e-6 && Math.Abs(change.TimeAt(origin+depth*span,span)-time-1)<1e-6,
+                        "variable BPM and inverse time follow the selected projection");
+                }
+            }
+            var legacy=new Frame{ScrollSpeed=2,Time=10};
+            Check(Math.Abs(legacy.Ahead-1.3)<1e-8 && Math.Abs(legacy.AheadFor(Frame.GameLaneUnits)-1.3)<1e-8,
+                "tempo-free records keep their relative speed in both views");
         }
         static void CheckChartScroll(string dir){
             string path=Path.Combine(dir,"scroll.vox");
@@ -684,7 +691,7 @@ namespace VoltexScope {
             foreach(int lane in new[]{6,7}){
                 Func<double,double,float,float,Note> segment=(a,b,x,endX)=>new Note{
                     Lane=lane,Time=a,End=b,X=x,EndX=endX,Segment=true};
-                var f=new Frame{FixedLane=20*Frame.LaneUnits*60/210,Notes=new List<Note>{
+                var f=new Frame{FixedLane=20*8*60/210.0,Notes=new List<Note>{
                     segment(1,4,.2f,.2f),segment(4,7,.2f,.5f),segment(7,7,.5f,.8f),
                     segment(9,10,.8f,.8f)}};
                 using(var image=new Bitmap(240,220))
@@ -704,20 +711,19 @@ namespace VoltexScope {
                     Check(ink(120,70) && !ink(180,50) && ink(180,20),"continuous laser corner and separate next phrase");
                 }
                 var camera=new TrackProjection(20,400,470,true);
-                double lanePerSecond=60*Frame.LaneUnits,second=Frame.LaneUnits;
-                var straight=new Frame{FixedLane=lanePerSecond,Notes=new List<Note>{segment(0,2,.5f,.5f)}};
+                var straight=new Frame{FixedLane=480,Notes=new List<Note>{segment(0,2,.5f,.5f)}};
                 using(var image=new Bitmap(500,480))
                 using(var g=Graphics.FromImage(image)){
-                    DrawTestLasers(g,straight,250,400,.95,2,second,camera,20,470);
+                    DrawTestLasers(g,straight,250,400,.95,2,8,camera,20,470);
                     foreach(int y in new[]{24,75,220,390,448}){
                         int pixels=Enumerable.Range(210,80).Count(x=>Math.Max(image.GetPixel(x,y).R,image.GetPixel(x,y).B)>125);
                         float trackWidth=400*(.14f+.86f*(y-20)/380f);
                         Check(Math.Abs(pixels-trackWidth*.065f)<=2,"laser keeps its fraction of the lane from far end to foot");
                     }
                     float begin=lane==6?.2f:.8f,end=1-begin;
-                    var slam=new Frame{FixedLane=lanePerSecond,Notes=new List<Note>{segment(1,1,begin,end)}};
+                    var slam=new Frame{FixedLane=480,Notes=new List<Note>{segment(1,1,begin,end)}};
                     g.Clear(Color.Transparent);
-                    DrawTestLasers(g,slam,250,400,.95,2,second,camera,20,470);
+                    DrawTestLasers(g,slam,250,400,.95,2,8,camera,20,470);
                     int exitX=(int)(250+(end-.5f)*400*camera.ScaleAt(365));
                     int entryX=(int)(250+(begin-.5f)*400*camera.ScaleAt(450));
                     Func<int,int,int> intensity=(x,y)=>{var p=image.GetPixel(x,y);return Math.Max(p.R,p.B);};
@@ -743,7 +749,7 @@ namespace VoltexScope {
                 blue.SetPixel(0,0,Color.FromArgb(128,30,180,240));pink.SetPixel(0,0,Color.FromArgb(255,145,7,74));
                 view.SetLaserSkin(id=>id.Contains("_00_")?blue:pink);
                 Action<Bitmap,int> render=(img,mask)=>{
-                    view.Current=new Frame{KnobTargets=true,FixedLane=60*Frame.LaneUnits,Time=.4, // one lane length per second
+                    view.Current=new Frame{KnobTargets=true,FixedLane=480,Time=.4,
                         Notes=notes.Where(n=>(mask&(1<<(n.Lane-6)))!=0).ToList()};
                     view.DrawToBitmap(img,view.ClientRectangle);
                 };
@@ -839,7 +845,7 @@ namespace VoltexScope {
             Check(index.Between(1.4,1.4).Any(p=>p.Segment==slam && !p.Error) &&
                 index.Between(1.6,1.6).Single(p=>p.Lane==7).Error && !index.Between(1.8,2).Any(),
                 "hit and missed slams, independent of wrapped encoder phase and seek order");
-            var frame=new Frame{Review=true,ReplayChart=chart,FixedLane=60*Frame.LaneUnits,Time=1.2,Notes=chart.Notes}; // one lane length per second
+            var frame=new Frame{Review=true,ReplayChart=chart,FixedLane=480,Time=1.2,Notes=chart.Notes};
             frame.ReadInputTrack(chart,false);
             using(var view=new Highway{InputOnly=true,InputJudge=160,Size=new Size(130,210)})
             using(var bitmap=new Bitmap(130,210)){
@@ -851,6 +857,7 @@ namespace VoltexScope {
                     var pink=bitmap.GetPixel(x,127);pinkSlam|=pink.R>140 && pink.B>70 && pink.G<100;
                 }
                 Check(blueBefore && blueAfter && !blueGap && pinkSlam,"painted side ribbon, empty missed section and horizontal slam");
+                Check(bitmap.GetPixel(65,120).R<140,"input slam stays thin above its row, including in the floating track");
             }
             Check(chart.ReplayChain.ScoreAt(1.5)==4285714 && chart.ReplayChain.ScoreAt(1.26)==1428571,
                 "eight-digit standard score follows recorded game ticks including missed turns after seeking");
