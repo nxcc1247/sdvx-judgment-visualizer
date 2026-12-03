@@ -205,16 +205,51 @@ namespace VoltexScope {
                 }
                 Alpha();}
         }
+        // A line along the lane, half lane widths either side of u, anti-aliased by hand. Polygons are not: a line one or two
+        // pixels wide jumps between one and two pixel columns, and below a pixel it falls between pixel centres and is
+        // not drawn at all (the centre divider, which runs straight up the screen, vanished over the far half of the lane).
+        // Each side fades out over one pixel around the true edge through a two-texel ramp, so the line covers exactly
+        // its width; below a pixel it keeps a one-pixel core and the colour's alpha carries the part of a pixel it covers.
+        void LaneLine(float u,float half,float r,float g,float b,float a){
+            const int Pieces=24;
+            Bind(Ramp());GL.glBegin(GL.QUADS);
+            foreach(int side in new[]{-1,1})
+                for(int i=0;i<Pieces;i++){
+                    float v0=near+(1-near)*i/Pieces,v1=near+(1-near)*(i+1)/Pieces;
+                    LineSide(u,half,v0,r,g,b,a,0);LineSide(u,half,v0,r,g,b,a,side);
+                    LineSide(u,half,v1,r,g,b,a,side);LineSide(u,half,v1,r,g,b,a,0);
+                }
+            GL.glEnd();GL.glColor4f(1,1,1,1);
+        }
+        // The line's centre (side 0) or the outer end of its fade on one side. The ramp's texel centres sit at s 0.25
+        // (clear) and 0.75 (opaque), and s falls by 0.5 per screen pixel from the centre outwards.
+        void LineSide(float u,float half,float v,float r,float g,float b,float a,int side){
+            float pixelsPerUnit=laneAtCrit*pixelScale/(1+depth*v),width=2*half*pixelsPerUnit,core=Math.Max(1,width);
+            GL.glColor4f(r,g,b,a*Math.Min(1,width));
+            float offset=side==0?0:(core/2+.5f)/pixelsPerUnit;
+            V(Floor(u+side*offset,v),side==0?.75f+.5f*(core/2-.5f):.25f,.5f);
+        }
+        GlTexture ramp;
+        GlTexture Ramp(){
+            if(ramp!=null)return ramp;
+            using(var bmp=new Bitmap(2,1)){
+                bmp.SetPixel(0,0,Color.FromArgb(0,255,255,255));bmp.SetPixel(1,0,Color.White);
+                ramp=new GlTexture{Id=GL.Upload(bmp,false),W=2,H=1};
+            }
+            GL.glTexParameteri(GL.TEXTURE_2D,GL.TEXTURE_MIN_FILTER,GL.LINEAR); // no mipmaps: the ramp is always about a texel per pixel
+            textures["lane line ramp"]=ramp;
+            return ramp;
+        }
         void DrawTrack(){
             float edge=2+Margin;
             GL.glColor4f(0,0,0,.82f);FloorQuad(null,-edge,edge,near,1);
             GL.glColor4f(.02f,.09f,.16f,.55f);FloorQuad(null,-edge,-2,near,1);
             GL.glColor4f(.16f,.02f,.10f,.55f);FloorQuad(null,2,edge,near,1);
-            for(int i=-1;i<=1;i++){float c=i==0?.42f:.36f;GL.glColor4f(c,c,c,.9f);FloorQuad(null,i-.011f,i+.011f,near,1);}
-            GL.glColor4f(.15f,.55f,.85f,1);FloorQuad(null,-2.012f,-1.988f,near,1);
-            GL.glColor4f(.85f,.25f,.6f,1);FloorQuad(null,1.988f,2.012f,near,1);
-            Add();GL.glColor4f(.2f,.75f,1,1);FloorQuad(null,-edge-.03f,-edge+.035f,near,1);
-            GL.glColor4f(1,.3f,.8f,1);FloorQuad(null,edge-.035f,edge+.03f,near,1);GL.glColor4f(1,1,1,1);Alpha();
+            for(int i=-1;i<=1;i++){float c=i==0?.42f:.36f;LaneLine(i,.011f,c,c,c,.9f);}
+            LaneLine(-2,.012f,.15f,.55f,.85f,1);
+            LaneLine(2,.012f,.85f,.25f,.6f,1);
+            Add();LaneLine(-edge+.0025f,.0325f,.2f,.75f,1,1);
+            LaneLine(edge-.0025f,.0325f,1,.3f,.8f,1);Alpha();
             GL.glDisable(GL.TEXTURE_2D);
             var a=Floor(-edge-.1f,.55f);var b=Floor(edge+.1f,.55f);var c2=Floor(edge+.1f,1.01f);var d=Floor(-edge-.1f,1.01f);
             GL.glBegin(GL.QUADS);GL.glColor4f(.01f,.015f,.04f,0);GL.glVertex2f(a.X,a.Y);GL.glVertex2f(b.X,b.Y);
