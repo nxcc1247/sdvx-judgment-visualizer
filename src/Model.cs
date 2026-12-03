@@ -350,14 +350,21 @@ namespace VoltexScope {
         }
         public Knobs TargetKnobsAt(double now){return TargetKnobsAt(Visible(now-.12,now),Tempo,now);}
         internal static Knobs TargetKnobsAt(IEnumerable<Note> notes,TempoMap tempo,double now){
-            var knobs=new Knobs();
+            Note left,right;ActiveLasers(notes,now,out left,out right);
+            return new Knobs{Left=TargetKnob(left,tempo,now),Right=TargetKnob(right,tempo,now)};
+        }
+        // The laser segment each knob follows at now; a slam stays current for 0.12 s so its cursor is seen.
+        internal static void ActiveLasers(IEnumerable<Note> notes,double now,out Note left,out Note right){
+            left=right=null;
             foreach(var n in notes){
                 if(!n.Segment || n.Time>now || (n.Time==n.End?n.End<now-.12:n.End<now))continue;
-                float x=PreviewHighway.PositionAt(tempo,n,now,n.EndX);
-                var state=new KnobState(Math.Max(0,Math.Min(1,x)),Math.Sign(n.EndX-n.X));
-                if(n.Lane==6)knobs.Left=state;else knobs.Right=state;
+                if(n.Lane==6)left=n;else right=n;
             }
-            return knobs;
+        }
+        static KnobState TargetKnob(Note n,TempoMap tempo,double now){
+            if(n==null)return new KnobState();
+            float x=PreviewHighway.PositionAt(tempo,n,now,n.EndX);
+            return new KnobState(Math.Max(0,Math.Min(1,x)),Math.Sign(n.EndX-n.X));
         }
         public static string TimingLabel(double ms){
             if(Math.Abs(ms)<.5)return "0ms";

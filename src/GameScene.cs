@@ -161,7 +161,7 @@ namespace VoltexScope {
             DrawLasers(f,now,vOf);
             if(f.Review)DrawReview(f,vOf);
             DrawLine();
-            DrawCursors(Chart.TargetKnobsAt(f.Lasers,f.Tempo,now));
+            DrawCursors(f,now,vOf);
             DrawJudgements(f,now);
             var tally=Count(chart??f.ReplayChart,f,now);
             DrawHud(f,info,now,tally);
@@ -310,16 +310,38 @@ namespace VoltexScope {
                 Corner(x0,y0,0,0);Corner(x1,y0,1,0);Corner(x1,y1,1,1);Corner(x0,y1,0,1);GL.glEnd();GL.glColor4f(1,1,1,1);
             }
         }
-        void DrawCursors(Knobs knobs){
+        // The laser cursor as the game assembles it: a silver triangle (the left half mirrored) lit from inside with the
+        // laser colour, the SDVX badge and its stand (also mirrored) across the judgement line, and a cone of light opening
+        // towards the player. While a laser is in progress sparks play over it. Sizes were measured in direct captures;
+        // they do not change when the camera zooms. The upright of the cursor leans halfway towards the vanishing point.
+        // As soon as the next laser enters the far end of the lane its cursor waits at the start position.
+        void DrawCursors(Frame f,double now,Func<double,float> vOf){
+            Note left,right;Chart.ActiveLasers(f.Lasers,now,out left,out right);
             foreach(var side in new[]{0,1}){
-                var k=side==0?knobs.Left:knobs.Right;
-                if(!k.Position.HasValue)continue;
-                var p=Floor(KnobU(k.Position.Value,false),0);
-                Add();Sprite(Tex(Effect+(side==0?"ef_cursor_sb":"ef_cursor_sr")),p.X,p.Y-72,182,152,.6f);
-                Sprite(Tex(Effect+(side==0?"cursor_color_blue":"cursor_color_red")),p.X,p.Y-12,98,98);
-                // The native arrow texture is the left half of the marker. Mirror it about the laser centre.
-                Alpha();var arrow=Tex(Effect+"cursor_yaji");
-                Rect(arrow,p.X-27,p.Y-37,27,45);Rect(arrow,p.X+27,p.Y-37,-27,45);
+                var n=side==0?left:right;float fade=1,x;
+                if(n!=null)x=PreviewHighway.PositionAt(f.Tempo,n,now,n.EndX);
+                else{
+                    int lane=6+side;
+                    n=f.Lasers.Where(s=>s.Lane==lane && s.Time>now && vOf(s.Time)<=1).OrderBy(s=>s.Time).FirstOrDefault();
+                    if(n==null)continue;
+                    x=n.X;fade=Math.Min(1,(1-vOf(n.Time))/.1f);
+                }
+                float u=KnobU(Math.Max(0,Math.Min(1,x)),n.Wide);
+                var at=Floor(u,0);var along=new Frame2(at,Floor(u+.25f,0));
+                var far=Floor(u,.02f);float fx=far.X-at.X,fy=far.Y-at.Y,fl=(float)Math.Sqrt(fx*fx+fy*fy);
+                // y in this frame grows downwards, so "up" is -N; blend it with the direction to the vanishing point
+                float ux=-along.Nx+fx/fl,uy=-along.Ny+fy/fl,ul=(float)Math.Sqrt(ux*ux+uy*uy);
+                var c=along;c.Nx=-ux/ul;c.Ny=-uy/ul;
+                string colour=side==0?"b":"r";
+                Add();
+                c.Quad(Tex(Effect+"ef_cursor_s"+colour),-178,178,-20,136,.85f*fade);
+                c.Quad(Tex(Effect+"cursor_color_"+(side==0?"blue":"red")),-68,68,-56,10,fade);
+                if(n.Time<=now && n.End>now)c.Quad(Tex(Effect+"ef_cursor_"+colour+"_"+((int)(now*60)%30).ToString("00")),-64,64,-48,67,.9f);
+                Alpha();
+                // the halves overlap on their 8-texel upright so the ridge stays a single edge
+                var frame=Tex(Effect+"cursor_yaji");c.Quad(frame,-36.5f,2.5f,-44,4,fade);c.Quad(frame,36.5f,-2.5f,-44,4,fade);
+                c.Quad(Tex(Effect+"cursor_sdvx"),-34,34,-4,20,fade);
+                var stand=Tex(Effect+"cursor_dai");c.Quad(stand,-40,0,19,31,fade);c.Quad(stand,40,0,19,31,fade);
             }
         }
         void DrawJudgements(Frame f,double now){
