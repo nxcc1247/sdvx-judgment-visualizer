@@ -72,7 +72,13 @@ static class FrameProbe {
     $fixture=Join-Path $PSScriptRoot 'fixtures/judgments.csv'
     $proc=if($Replay){Start-Process (Join-Path $temp 'VoltexStudio.exe') -PassThru}
           else{Start-Process (Join-Path $temp 'VoltexStudio.exe') -ArgumentList ('"'+$fixture+'"') -PassThru}
-    $null=$proc.WaitForInputIdle(5000);Start-Sleep -Milliseconds 350
+    $null=$proc.WaitForInputIdle(5000)
+    # The process can go idle before its main window exists, so the script waits for the window itself.
+    $appear=[DateTime]::Now.AddSeconds(10)
+    while($proc.Refresh() -or $proc.MainWindowHandle -eq [IntPtr]::Zero){
+        if($proc.HasExited -or [DateTime]::Now -gt $appear){throw 'Studio window did not appear'}
+        Start-Sleep -Milliseconds 50
+    }
     $form=[Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
     $button=$null
     for($attempt=0;$attempt -lt 50 -and !$button;$attempt++){
@@ -88,9 +94,16 @@ static class FrameProbe {
     if($logs.Count -ne $expected){throw ('Missing painted frames: '+($logs.Name -join ', '))}
 }finally{
     $env:VOLTEX_REPLAY_DIR=$priorProfile
-    if($proc -and !$proc.HasExited){$null=$proc.CloseMainWindow();$null=$proc.WaitForExit(4500)}
-    Start-Sleep -Milliseconds 350
+    # The measured copy is closed, and ended if it does not close in time, so no test window stays on screen.
+    if($proc -and !$proc.HasExited){$null=$proc.CloseMainWindow();if(!$proc.WaitForExit(4500)){$proc.Kill();$null=$proc.WaitForExit(2000)}}
     $target=[IO.Path]::GetFullPath($temp)
+    # Its --workspace-guard helper runs from the same folder and exits within about a second of the studio, releasing the
+    # program and NAudio.dll; the folder is removed after every process started from it has exited.
+    $until=[DateTime]::Now.AddSeconds(5)
+    while(@(Get-Process -Name VoltexStudio -ErrorAction SilentlyContinue | Where-Object {$_.Path -and $_.Path.StartsWith($target+'\',[StringComparison]::OrdinalIgnoreCase)}).Count){
+        if([DateTime]::Now -gt $until){throw "Processes started from $target are still running"}
+        Start-Sleep -Milliseconds 100
+    }
     if([IO.Path]::GetDirectoryName($target) -eq [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') -and
         [IO.Path]::GetFileName($target) -match '^voltex-frame-[0-9a-f]{32}$'){Remove-Item -LiteralPath $target -Recurse -Force}
 }
