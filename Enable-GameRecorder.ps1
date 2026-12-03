@@ -1,4 +1,4 @@
-﻿param([string]$SpiceConfig)
+﻿param([string]$SpiceConfig,[switch]$NativeWorkbench)
 $ErrorActionPreference='Stop'
 $user=[Security.Principal.WindowsIdentity]::GetCurrent()
 if(!([Security.Principal.WindowsPrincipal]$user).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
@@ -65,6 +65,10 @@ if($SpiceConfig){
         }finally{if(Test-Path -LiteralPath $temp){Remove-Item -LiteralPath $temp}}
         Write-Output "SpiceAPI 配置已更新，下次启动游戏时生效。原配置备份：$backup"
     }
+}
+if($NativeWorkbench){
+    if(!$detected -or !$SpiceConfig){throw '请先在工作台中选择本机 SDVX 曲库，并指定游戏使用的 spice2x 配置。'}
+    & (Join-Path $PSScriptRoot 'setup/Enable-NativeWorkbench.ps1') -GameRoot $detected -SpiceConfig $configPath
 }
 $name='VoltexStudio Game Recorder'
 $action=New-ScheduledTaskAction -Execute $studio -Argument '--background' -WorkingDirectory $PSScriptRoot

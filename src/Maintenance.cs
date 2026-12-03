@@ -117,7 +117,31 @@ namespace VoltexScope {
             game=Installation.Nearby(Path.GetDirectoryName(cfg))??game;
             foreach(string name in new[]{"spice64.exe","spice.exe"})VoltexLoopbackFilter.Remove(Path.Combine(game,name),port);
         }
+        static void RemoveNativeWorkbench(){
+            string receipt=Path.Combine(DataFolder,"native-workbench-install.txt");
+            if(!File.Exists(receipt))return;
+            var installed=File.ReadAllLines(receipt);
+            if(installed.Length!=3 || !string.Equals(Path.GetFileName(installed[1]),"VoltexNativeWorkbench.dll",StringComparison.OrdinalIgnoreCase))
+                throw new IOException("原生工作台安装记录无效。");
+            if(File.Exists(installed[0])){
+                var original=Hash(installed[0]);var doc=Document(installed[0]);
+                var entry=doc.SelectSingleNode(Options+"/option[@name='k']/@value");
+                if(entry!=null){
+                    string name=Path.GetFileName(installed[1]);
+                    var words=entry.Value.Split((char[])null,StringSplitOptions.RemoveEmptyEntries);
+                    if(words.Contains(name,StringComparer.OrdinalIgnoreCase)){
+                        entry.Value=string.Join(" ",words.Where(w=>!w.Equals(name,StringComparison.OrdinalIgnoreCase)));
+                        string tmp=installed[0]+"."+Guid.NewGuid().ToString("N")+".tmp";
+                        try{doc.Save(tmp);if(Hash(installed[0])!=original)throw new IOException("游戏配置已变更，请重试。");File.Replace(tmp,installed[0],null);}
+                        finally{if(File.Exists(tmp))File.Delete(tmp);}
+                    }
+                }
+            }
+            if(File.Exists(installed[1]) && Hash(installed[1])==installed[2])File.Delete(installed[1]);
+            File.Delete(receipt);
+        }
         internal static void RestoreGameOptions(){
+            RemoveNativeWorkbench();
             string game=Library.ConfiguredRoot()??Library.DefaultRoot(),cfg=ControllerBindings.FindFile(game);
             if(cfg==null || !File.Exists(cfg))return;
             game=Installation.Nearby(Path.GetDirectoryName(cfg))??game;

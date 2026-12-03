@@ -27,6 +27,10 @@ NAudio.dll
 README.md
 setup/accuracy/WorkbenchGrades.inl
 setup/Build-GradeProvider.ps1
+setup/Build-NativeWorkbench.ps1
+setup/Enable-NativeWorkbench.ps1
+setup/native/WorkbenchOverlay.c
+setup/VoltexNativeWorkbench.dll
 setup/Enable-GameGrades.ps1
 setup/LoopbackFilter.cs
 setup/package-files.txt
@@ -43,6 +47,8 @@ src/GameSpeed.cs
 src/GameUi.cs
 src/GameView.cs
 src/GameWorkspace.cs
+src/NativeDeskSession.cs
+src/NativeDesk.cs
 src/GlNative.cs
 src/Installation.cs
 src/LaneCamera.cs
@@ -77,6 +83,7 @@ src/WorkspaceGuard.cs
 tests/fixtures/IX-EXH.rar
 tests/fixtures/judgments.csv
 tests/frame-timing.ps1
+tests/native-workbench.ps1
 tests/run.ps1
 tests/Verify.cs
 tests/windows.ps1

@@ -61,6 +61,7 @@ namespace VoltexScope {
         readonly System.Windows.Forms.Timer monitor=new System.Windows.Forms.Timer{Interval=2000};
         readonly GameRecorder recorder;
         IntPtr shown,main; Process game,starting;
+        NativeDeskSession nativeDesk;
         bool enterPending,liveView;
         bool? windowed;
         long nextProbe,nextMuteRecovery;
@@ -103,6 +104,7 @@ namespace VoltexScope {
             return IntPtr.Zero;
         }
         void ForgetGame(){
+            if(nativeDesk!=null){nativeDesk.Dispose();nativeDesk=null;}
             if(game!=null){game.Dispose();game=null;}
             main=IntPtr.Zero;windowed=null;nextProbe=0;
         }
@@ -111,8 +113,18 @@ namespace VoltexScope {
                 PostMessage(shown,LeaveGameView,IntPtr.Zero,IntPtr.Zero);
                 if(minimize)GamePicture.ShowWindow(shown,7);
             }
-            if(minimize && GamePicture.IsWindow(main))SetForegroundWindow(main);
+            if(minimize)ReturnToGame();
             shown=IntPtr.Zero;enterPending=liveView=false;monitor.Interval=2000;
+        }
+        void ReturnToGame(){
+            if(!GamePicture.IsWindow(main) && game!=null && !game.HasExited)main=GamePicture.Find(game.Id,"- Main Screen",true);
+            if(!GamePicture.IsWindow(main))return;
+            if(GamePicture.IsIconic(main))GamePicture.ShowWindow(main,9);
+            SetForegroundWindow(main);
+        }
+        bool GameInFront(){
+            uint pid;GetWindowThreadProcessId(GetForegroundWindow(),out pid);
+            return game!=null && !game.HasExited && pid==game.Id;
         }
         // The D3D9 parameters printed before spice2x overrides them still say Windowed: 0.
         // Read the effective launcher switch or the final swap-chain mode instead.
@@ -149,6 +161,7 @@ namespace VoltexScope {
             if(main!=IntPtr.Zero && !windowed.HasValue && Stopwatch.GetTimestamp()>=nextProbe){
                 windowed=ReadWindowMode(game);nextProbe=Stopwatch.GetTimestamp()+5*Stopwatch.Frequency;
             }
+            if(nativeDesk!=null){nativeDesk.Poll(GameInFront());if(!nativeDesk.Visible && shown==IntPtr.Zero)monitor.Interval=2000;}
             if(windowed==true)GamePicture.Fullscreen(main);
             if(starting!=null){
                 shown=GamePicture.Find(starting.Id,StudioTitle,false);
@@ -185,7 +198,19 @@ namespace VoltexScope {
             if(game==null || game.HasExited){RefreshWindows();if(game==null || game.HasExited)return;}
             if(shown!=IntPtr.Zero && !GamePicture.IsIconic(shown)){Leave(true);return;}
             if(shown!=IntPtr.Zero)Leave(false);
+            if(nativeDesk!=null && nativeDesk.Visible){nativeDesk.Close();monitor.Interval=2000;return;}
+            if(windowed!=true && GameInFront()){
+                if(nativeDesk==null)nativeDesk=NativeDeskSession.Connect(game.Id);
+                if(nativeDesk!=null && nativeDesk.Available){
+                    try{nativeDesk.Open();monitor.Interval=150;return;}
+                    catch(System.ComponentModel.Win32Exception){}catch(IOException){}catch(UnauthorizedAccessException){}
+                }
+            }
             shown=FindStudio(IntPtr.Zero);
+            if(shown!=IntPtr.Zero){
+                uint owner,active;GetWindowThreadProcessId(shown,out owner);GetWindowThreadProcessId(GetForegroundWindow(),out active);
+                if(owner==active){Leave(true);return;}
+            }
             if(shown==IntPtr.Zero)starting=Process.Start(new ProcessStartInfo(AppPath,"--game-view"){UseShellExecute=false});
             else if(GamePicture.IsIconic(shown))GamePicture.ShowWindow(shown,9);
             enterPending=true;monitor.Interval=350;RefreshWindows();

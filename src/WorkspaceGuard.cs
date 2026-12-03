@@ -162,7 +162,9 @@ namespace VoltexScope {
         Process helper;
         int state; long nextProbe;
         static bool HasFocus(int pid){int active;GetWindowThreadProcessId(GameWorkspace.GetForegroundWindow(),out active);return active==pid;}
-        internal WorkspaceGuard(){
+        readonly int nativeGame;
+        internal WorkspaceGuard(int nativeGame=0){
+            this.nativeGame=nativeGame;
             int pid=Process.GetCurrentProcess().Id;string name=Name(pid);
             map=MemoryMappedFile.CreateNew(name,16);view=map.CreateViewAccessor();
             wake=new EventWaitHandle(false,EventResetMode.AutoReset,name+".changed");
@@ -175,7 +177,7 @@ namespace VoltexScope {
                 if(!helper.HasExited)return;
                 helper.Dispose();helper=null;view.Write(4,0);
             }
-            if(!watch.Enabled || !HasFocus(parent))return;
+            if(!watch.Enabled || !HasFocus(nativeGame==0?parent:nativeGame))return;
             if(probe==null){
                 if(Stopwatch.GetTimestamp()<nextProbe)return;
                 nextProbe=Stopwatch.GetTimestamp()+Stopwatch.Frequency;
@@ -184,13 +186,13 @@ namespace VoltexScope {
             if(!probe.IsCompleted)return;
             var finished=probe;probe=null;
             if(finished.IsFaulted){var ignored=finished.Exception;return;}
-            if(finished.Result==0)return;
+            if(finished.Result==0 || (nativeGame!=0 && finished.Result!=nativeGame))return;
             view.Write(8,finished.Result);
             helper=Process.Start(new ProcessStartInfo(Application.ExecutablePath,"--workspace-guard "+parent){UseShellExecute=false,CreateNoWindow=true});
         }
         internal void Update(int flags){
             if(flags==state)return;
-            state=flags;view.Write(0,flags);wake.Set();
+            state=flags;view.Write(0,nativeGame!=0 && flags>0?flags|32:flags);wake.Set();
             watch.Enabled=flags>=0 && (flags&VisibleWindow)!=0 && (flags&(Audio|Input))!=0;
             if(watch.Enabled)CheckGame();
         }
@@ -222,7 +224,7 @@ namespace VoltexScope {
                         if(game.HasExited)break;
                         int flags=view.ReadInt32(0);bool closed=owner.HasExited || flags<0;
                         if(closed)flags=0;
-                        bool inside=(flags&VisibleWindow)!=0 && HasFocus(parent);
+                        bool inside=(flags&VisibleWindow)!=0 && HasFocus((flags&32)!=0?game.Id:parent);
                         int want=inside?flags&(Input|Audio):0;
                         if(want!=0 && !acquired)try{acquired=mutex.WaitOne(0);}catch(AbandonedMutexException){acquired=true;}
                         long now=Stopwatch.GetTimestamp(),hz=Stopwatch.Frequency;

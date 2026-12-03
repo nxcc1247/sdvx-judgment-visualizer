@@ -359,8 +359,8 @@ namespace VoltexScope {
         protected override void OnPaint(PaintEventArgs e){
             try{DrawFrame(e.Graphics);}finally{pacer.Painted();}
         }
-        void DrawFrame(Graphics g){
-            noteAreas.Clear();inputAreas.Clear();var f=Current; g.Clear(Palette.Bg);
+        internal void DrawFrame(Graphics g){
+            noteAreas.Clear();inputAreas.Clear();var f=Current; using(var background=new SolidBrush(Palette.Bg))g.FillRectangle(background,ClientRectangle);
             if(f==null)return;
             if(InputOnly){
                 if(Width<4 || InputJudge<8)return;

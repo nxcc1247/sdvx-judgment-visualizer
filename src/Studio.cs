@@ -160,10 +160,14 @@ namespace VoltexScope {
                 try{BackgroundTask.Configure(args[1]);}catch(Exception e){MessageBox.Show(e.Message,"软件维护");Environment.ExitCode=1;}return;
             }
             SetProcessDPIAware();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+            int gameId,generation;if(args.Length==3 && args[0]=="--native-workbench" && int.TryParse(args[1],out gameId) && int.TryParse(args[2],out generation)){NativeDesk.Run(gameId,generation);return;}
             if(args.Length==1 && args[0]=="--background"){GameWorkspace.Run();return;}
             Application.Run(new Studio(args.Length==1?args[0]:null));
         }
-        public Studio(string file) {
+        readonly bool nativePlayback;
+        Frame nativeFrame;
+        public Studio(string file,bool nativePlayback=false) {
+            this.nativePlayback=nativePlayback;
             uiScale=DeviceDpi/96f; // fixed pixel sizes below are written for 96 DPI
             if(file=="--game-started"){WindowState=FormWindowState.Minimized;file=null;}
             Text="SDVX 判定工作台";BackColor=ReplayArt.Page;ForeColor=Palette.Text;
@@ -250,7 +254,7 @@ namespace VoltexScope {
             Shown+=delegate{guard=new WorkspaceGuard();GuardState();if(!gameDesk && file!="--game-view"){
                 SetChart(chart,mode,false);if(file!=null && file!="--standalone")LoadPath(file);else if(!OpenLatestGame())ShowLibrary(false);}
                 try{LocalTakes.MigrateLast();}catch(Exception e){message="旧回放迁移失败："+e.Message;}};
-            timer.Interval=16;timer.Tick+=delegate{UpdateView();};timer.Start();
+            timer.Interval=16;timer.Tick+=delegate{UpdateView();};if(!nativePlayback)timer.Start();
             playbackFrame=PlaybackFrame;
         }
         void LoadSkin(string path){
@@ -407,10 +411,10 @@ namespace VoltexScope {
                     if(audioIssue.Length>0)message=audioIssue;
                     UpdateView();
                 };
-                if(sectionOnly)open();
+                if(sectionOnly || nativePlayback)open();
                 else Transition(new ShutterCard{Title=song.Title,Artist=song.Artist??"",Kind=selection.Kind,
                     Level=selection.Level>0?selection.Level.ToString("0.#",System.Globalization.CultureInfo.InvariantCulture):""},open);
-            }catch(Exception e){MessageBox.Show(this,e.Message,"载入曲目失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+            }catch(Exception e){if(nativePlayback)throw;MessageBox.Show(this,e.Message,"载入曲目失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
         }
         void OpenSectionPreview(Song song,SongChart selection){
             if(chart.Measures.Length<2){message="这份谱面缺少小节时间。";return;}
@@ -456,7 +460,7 @@ namespace VoltexScope {
                         if(difficulty.Audio!=null)music.Open(difficulty.Audio);
                     }else message="本局回放已载入，本机曲库未找到对应音轨。";}
             }
-            catch(Exception e){MessageBox.Show(this,e.Message,"打开失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+            catch(Exception e){if(nativePlayback)throw;MessageBox.Show(this,e.Message,"打开失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
         }
         void SetChart(Chart value,string name,bool autoPlay){
             ClosePicture();ShowSettings(false);
@@ -552,7 +556,7 @@ namespace VoltexScope {
         void UpdateView(){
             if(showingGame){timer.Interval=150;UpdateGameTools();return;}
             timer.Interval=running || (trackFullscreen && seek.Capture)?24:180;
-            if(!running && (WindowState==FormWindowState.Minimized || !root.Visible) && channel==null)return;
+            if(!nativePlayback && !running && (WindowState==FormWindowState.Minimized || !root.Visible) && channel==null)return;
             if(Stopwatch.GetTimestamp()-statusChecked>Hz*2){
                 statusChecked=Stopwatch.GetTimestamp();
                 linkStatus.Set(0,guard==null?"":StatusValue(guard.Status(GuardOptions),""));
@@ -595,6 +599,7 @@ namespace VoltexScope {
             var hits=feedback.Where(h=>h.At<=now && h.At>=now-1.5).OrderByDescending(h=>h.At).Take(3).ToArray();
             frame.Latest=hits.Length==0?"":hits[0].Text;
             frame.KeyActions=review?frame.InputEdges.Where(a=>a.Problem).Take(4096).ToArray():actions;
+            if(nativePlayback){nativeFrame=frame;return;}
             RefreshReview(review,frame.Strict);
             seek.SetTake(digest,review,Earliest,Duration);
             var side=(game || trackFullscreen) && review?frame.Side:InputSide.Hidden;

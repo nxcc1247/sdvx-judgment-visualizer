@@ -44,6 +44,19 @@ namespace VoltexScope {
         protected override void OnPaintBackground(PaintEventArgs e){} // the GL frame covers every pixel
         protected override void OnPaint(PaintEventArgs e){
             if(rc==IntPtr.Zero || scene==null || ClientSize.Width<2 || ClientSize.Height<2){e.Graphics.Clear(Color.Black);return;}
+            DrawScene();GL.SwapBuffers(dc);pacer.Painted();
+        }
+        internal bool ReadScene(Bitmap pixels,Frame frame){
+            Size=pixels.Size;var handle=Handle;
+            if(rc==IntPtr.Zero || scene==null)return false;
+            current=frame;DrawScene();
+            var data=pixels.LockBits(new Rectangle(Point.Empty,pixels.Size),System.Drawing.Imaging.ImageLockMode.WriteOnly,System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+            try{ReadPixels(0,0,pixels.Width,pixels.Height,0x80E1,0x1401,data.Scan0);}finally{pixels.UnlockBits(data);}
+            return true;
+        }
+        [System.Runtime.InteropServices.DllImport("opengl32.dll",EntryPoint="glReadPixels")]
+        static extern void ReadPixels(int x,int y,int width,int height,int format,int type,IntPtr pixels);
+        void DrawScene(){
             GL.wglMakeCurrent(dc,rc);
             int cw=ClientSize.Width,ch=ClientSize.Height;
             GL.glViewport(0,0,cw,ch);GL.glClearColor(0,0,0,1);GL.glClear(GL.COLOR_BUFFER_BIT);
@@ -56,8 +69,7 @@ namespace VoltexScope {
                 GL.glBlendFunc(GL.SRC_ALPHA,GL.ONE_MINUS_SRC_ALPHA);
                 scene.Draw(current,Chart,Info,stage.Height/GameScene.H);
             }
-            GL.SwapBuffers(dc);
-            pacer.Painted();
+
         }
     }
 }
