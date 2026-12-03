@@ -59,12 +59,16 @@ namespace VoltexScope {
             foreach(var n in Notes)if(chart.MissedHead(n,CaptureEnd))MissedHeads.Add(n);
         }
         public double ScreenTime {get{return Time+(Moving?ClockRate*Math.Min(.16,Math.Max(0,(Stopwatch.GetTimestamp()-Stamp)/(double)Stopwatch.Frequency)):0);}}
-        public double Units(double t){return FixedLane>0?t*FixedLane/60:Tempo==null?t*ScrollSpeed*8/2.6:(Scroll??Tempo).BeatAt(t)*HiSpeed;}
+        // Scroll units (beats times hi-speed) from the judgement line to the far end of every track. LANE-SPEED is
+        // BPM times hi-speed over 100, so a note crosses the lane in 0.6*LaneUnits/LANE-SPEED seconds: 4.4 s at
+        // LANE-SPEED 1. SOUND VOLTEX ∇ captures at LANE-SPEED 6.20-8.33 and BPM 140-222 give 4.38-4.43 s.
+        internal const double LaneUnits=4.4*100/60;
+        public double Units(double t){return FixedLane>0?t*FixedLane/60:Tempo==null?t*ScrollSpeed*LaneUnits/2.6:(Scroll??Tempo).BeatAt(t)*HiSpeed;}
         // Position on the track plane, before the selected camera projects it.
-        public float ScrollDepth(double time,double originUnits){return (float)(1-(Units(time)-originUnits)/8);}
-        internal double TimeAt(double u){return FixedLane>0?u*60/FixedLane:Tempo==null?u*2.6/(8*ScrollSpeed):(Scroll??Tempo).TimeAt(u/HiSpeed);}
-        public double Ahead {get{return TimeAt(Units(Time)+8)-Time;}}
-        public double Behind {get{return Time-TimeAt(Units(Time)-8*.55/2.6);}}
+        public float ScrollDepth(double time,double originUnits){return (float)(1-(Units(time)-originUnits)/LaneUnits);}
+        internal double TimeAt(double u){return FixedLane>0?u*60/FixedLane:Tempo==null?u*2.6/(LaneUnits*ScrollSpeed):(Scroll??Tempo).TimeAt(u/HiSpeed);}
+        public double Ahead {get{return TimeAt(Units(Time)+LaneUnits)-Time;}}
+        public double Behind {get{return Time-TimeAt(Units(Time)-LaneUnits*.55/2.6);}}
         public string Source="", Latest="";
         public List<Note> Notes=new List<Note>();
         Note[] objects,lasers;
@@ -419,7 +423,7 @@ namespace VoltexScope {
                 if(demo)DrawPreviewHolds(g,f,left,unit,top,judge,y);
                 if(light!=null){
                     light.Flush();
-                    PreviewHighway.DrawLasers(light,f,left+w/2,w,f.TimeAt(units+8*(1-camera.FootTravel)),f.TimeAt(units+8),units,camera);
+                    PreviewHighway.DrawLasers(light,f,left+w/2,w,f.TimeAt(units+Frame.LaneUnits*(1-camera.FootTravel)),f.TimeAt(units+Frame.LaneUnits),units,camera);
                 }
                 var labels=new List<RectangleF>();
                 foreach(var n in f.Objects){

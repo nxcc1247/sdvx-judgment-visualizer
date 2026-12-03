@@ -23,7 +23,7 @@ namespace VoltexScope {
         // The slam has a short face along the floor. Projecting its four corners
         // makes the front edge wider than the back, just like the lane under it.
         internal float RibbonAspect {get{return perspective?2.5f:1;}}
-        internal float UnitsPerFloorPixel {get{return 8*depthRatio/height;}}
+        internal float UnitsPerFloorPixel {get{return (float)Frame.LaneUnits*depthRatio/height;}}
         internal float RibbonWidth(float width){return width*PreviewHighway.LaserWidthRatio;}
         internal PointF RibbonCenter(float cx,float width,float x,float travel){
             float offset=(x-.5f)*width;

@@ -169,8 +169,8 @@ namespace VoltexScope {
 
         internal void Draw(Frame f,Chart chart,HudInfo info,float scale){
             if(Math.Abs(scale-pixelScale)>.01f){foreach(var l in labels.Values){int id=l.Id;GL.glDeleteTextures(1,ref id);}labels.Clear();pixelScale=scale;}
-            double now=f.ScreenTime;float origin=(float)f.Units(now);
-            Func<double,float> vOf=t=>(float)((f.Units(t)-origin)/8);
+            double now=f.ScreenTime,origin=f.Units(now);
+            Func<double,float> vOf=t=>1-f.ScrollDepth(t,origin); // the side track and the other views share this depth
             var source=chart??f.ReplayChart;
             if(source==null)SetLens(0,ReferenceZoom,0);
             else{var camera=source.Camera;SetLens(camera.PitchAt(now),camera.ZoomAt(now),camera.RollAt(now));}
