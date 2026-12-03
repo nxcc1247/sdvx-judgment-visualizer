@@ -658,7 +658,15 @@ namespace VoltexScope {
             Check(recorded.VoxHash==c.VoxHash && frame.LaserMisses.Single().Wide &&
                 frame.LaserMisses[0].X>.7f,"native laser miss retains the wide track projection");
         }
+        static void DrawTestLasers(Graphics target,Frame f,float cx,float width,double from,double until,double origin,TrackProjection camera,float top,float bottom){
+            var profiles=new[]{new[]{0x0080c8},new[]{0x0080c8},new[]{0xc80070},new[]{0xc80070}};
+            using(var light=new LaserLightSurface(profiles)){
+                light.Begin(new RectangleF(0,top,cx*2,bottom-top)).Clear(Color.Black);
+                light.Flush();PreviewHighway.DrawLasers(light,f,cx,width,from,until,origin,camera);light.Present(target);
+            }
+        }
         static void CheckLaserRibbon(){
+            CheckLaserMix();
             foreach(int lane in new[]{6,7}){
                 Func<double,double,float,float,Note> segment=(a,b,x,endX)=>new Note{
                     Lane=lane,Time=a,End=b,X=x,EndX=endX,Segment=true};
@@ -668,7 +676,7 @@ namespace VoltexScope {
                 using(var image=new Bitmap(240,220))
                 using(var g=Graphics.FromImage(image)){
                     g.Clear(Color.Black);
-                    PreviewHighway.DrawLasers(g,f,120,200,0,10,0,new TrackProjection(0,210,220,false),0,220);
+                    DrawTestLasers(g,f,120,200,0,10,0,new TrackProjection(0,210,220,false),0,220);
                     Func<int,int,bool> ink=(x,y)=>{
                         var color=image.GetPixel(x,y);
                         return lane==6?color.B>90 && color.B>color.R+30:color.R>90 && color.R>color.G+30;
@@ -685,23 +693,60 @@ namespace VoltexScope {
                 var straight=new Frame{FixedLane=480,Notes=new List<Note>{segment(0,2,.5f,.5f)}};
                 using(var image=new Bitmap(500,480))
                 using(var g=Graphics.FromImage(image)){
-                    PreviewHighway.DrawLasers(g,straight,250,400,.95,2,8,camera,20,470);
+                    DrawTestLasers(g,straight,250,400,.95,2,8,camera,20,470);
                     foreach(int y in new[]{24,75,220,390,448}){
-                        int pixels=Enumerable.Range(210,80).Count(x=>image.GetPixel(x,y).A>125);
+                        int pixels=Enumerable.Range(210,80).Count(x=>Math.Max(image.GetPixel(x,y).R,image.GetPixel(x,y).B)>125);
                         float trackWidth=400*(.14f+.86f*(y-20)/380f);
                         Check(Math.Abs(pixels-trackWidth*.065f)<=2,"laser keeps its fraction of the lane from far end to foot");
                     }
                     float begin=lane==6?.2f:.8f,end=1-begin;
                     var slam=new Frame{FixedLane=480,Notes=new List<Note>{segment(1,1,begin,end)}};
                     g.Clear(Color.Transparent);
-                    PreviewHighway.DrawLasers(g,slam,250,400,.95,2,8,camera,20,470);
+                    DrawTestLasers(g,slam,250,400,.95,2,8,camera,20,470);
                     int exitX=(int)(250+(end-.5f)*400*camera.ScaleAt(365));
                     int entryX=(int)(250+(begin-.5f)*400*camera.ScaleAt(450));
-                    Check(image.GetPixel(exitX,365).A>125 && image.GetPixel(entryX,450).A>125 &&
-                          image.GetPixel(250,355).A<50 && image.GetPixel(250,450).A<50 &&
-                          image.GetPixel(250,400).A>125 && image.GetPixel(250,400).A<235,
-                          "isolated slam has a translucent face with distinct entry and exit in both directions");
+                    Func<int,int,int> intensity=(x,y)=>{var p=image.GetPixel(x,y);return Math.Max(p.R,p.B);};
+                    Check(intensity(exitX,365)==200 && intensity(entryX,450)==200 &&
+                          intensity(250,355)==0 && intensity(250,450)==0 && intensity(250,400)==200,
+                          "isolated slam lights its face and its two lips once in both directions");
                 }
+            }
+        }
+        static void CheckLaserMix(){
+            var notes=new List<Note>();
+            foreach(int lane in new[]{6,7}){
+                float start=lane==6?.18f:.82f;
+                notes.Add(new Note{Lane=lane,Time=.05,End=.25,X=start,EndX=.38f,Segment=true});
+                notes.Add(new Note{Lane=lane,Time=.25,End=.75,X=.38f,EndX=.38f,Segment=true});
+                notes.Add(new Note{Lane=lane,Time=.75,End=.75,X=.38f,EndX=start,Segment=true});
+                notes.Add(new Note{Lane=lane,Time=.9,End=.9,X=start,EndX=1-start,Segment=true});
+            }
+            using(var blue=new Bitmap(1,1))using(var pink=new Bitmap(1,1))
+            using(var view=new Highway{Size=new Size(600,640)})
+            using(var empty=new Bitmap(600,640))using(var left=new Bitmap(600,640))
+            using(var right=new Bitmap(600,640))using(var pair=new Bitmap(600,640)){
+                blue.SetPixel(0,0,Color.FromArgb(128,30,180,240));pink.SetPixel(0,0,Color.FromArgb(255,145,7,74));
+                view.SetLaserSkin(id=>id.Contains("_00_")?blue:pink);
+                Action<Bitmap,int> render=(img,mask)=>{
+                    view.Current=new Frame{KnobTargets=true,FixedLane=480,Time=.4,
+                        Notes=notes.Where(n=>(mask&(1<<(n.Lane-6)))!=0).ToList()};
+                    view.DrawToBitmap(img,view.ClientRectangle);
+                };
+                render(empty,0);render(left,1);render(right,2);render(pair,3);
+                int sameBody=0,sameSlam=0,sameCursor=0;
+                for(int y=40;y<480;y++)for(int x=215;x<385;x++){
+                    var bg=empty.GetPixel(x,y);var l=left.GetPixel(x,y);var r=right.GetPixel(x,y);
+                    if(l==bg || r==bg)continue;
+                    var both=pair.GetPixel(x,y);
+                    Check(both.R==Math.Min(255,l.R+r.R-bg.R) && both.G==Math.Min(255,l.G+r.G-bg.G) &&
+                        both.B==Math.Min(255,l.B+r.B-bg.B),"straight lasers add both contributions to the underlying track");
+                    if(l.R-bg.R==15 && l.G-bg.G==90 && l.B-bg.B==120 && r.R-bg.R==145){
+                        if(y<240)sameSlam++;else sameBody++;
+                    }
+                    if(both.R==255 && both.G==255 && both.B==255 && y>360)sameCursor++;
+                }
+                Check(sameBody>100 && sameSlam>50 && sameCursor>4,"body, crossing slam and coincident cursors use the skin and additive light");
+                render(pair,0);Check(pair.GetPixel(278,328)==empty.GetPixel(278,328),"seek clears previous laser light");
             }
         }
         static void CheckLaserFeedback(){

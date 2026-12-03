@@ -1,8 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.Linq;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 
 namespace VoltexScope {
     // Rail taper and longitudinal foreshortening are independent. Strongly tapered
@@ -41,54 +42,134 @@ namespace VoltexScope {
             return top+height*depth;
         }
     }
+    // The game adds each texture's alpha-weighted RGB to the track. GDI+ only
+    // offers source-over, so rasterize the narrow strips over the painted grid.
+    internal sealed class LaserLightSurface : IDisposable {
+        readonly int[][] profiles;
+        Bitmap image;
+        Graphics background;
+        GCHandle pin;
+        int[] pixels;
+        Rectangle bounds;
+
+        internal LaserLightSurface(int[][] profiles){this.profiles=profiles;}
+        internal Graphics Begin(RectangleF clip){
+            var area=Rectangle.FromLTRB((int)Math.Floor(clip.Left),(int)Math.Floor(clip.Top),
+                (int)Math.Ceiling(clip.Right),(int)Math.Ceiling(clip.Bottom));
+            if(image==null || bounds.Size!=area.Size){
+                Dispose();
+                pixels=new int[area.Width*area.Height];
+                pin=GCHandle.Alloc(pixels,GCHandleType.Pinned);
+                image=new Bitmap(area.Width,area.Height,area.Width*4,PixelFormat.Format32bppPArgb,pin.AddrOfPinnedObject());
+                background=Graphics.FromImage(image);
+            }
+            bounds=area;background.ResetTransform();background.ResetClip();background.Clear(Palette.Bg);
+            background.TranslateTransform(-area.X,-area.Y);
+            return background;
+        }
+        internal void Flush(){background.Flush(System.Drawing.Drawing2D.FlushIntention.Sync);}
+        internal void Present(Graphics target){
+            Flush();
+            target.DrawImage(image,bounds,new Rectangle(Point.Empty,bounds.Size),GraphicsUnit.Pixel);
+        }
+        internal static int Emission(Color c){
+            return ((c.R*c.A+127)/255<<16) | ((c.G*c.A+127)/255<<8) | (c.B*c.A+127)/255;
+        }
+        static int Add(int dst,int light){
+            return unchecked((int)0xff000000) | Math.Min(255,((dst>>16)&255)+(light>>16))<<16 |
+                Math.Min(255,((dst>>8)&255)+((light>>8)&255))<<8 | Math.Min(255,(dst&255)+(light&255));
+        }
+        internal void Ribbon(PointF a,PointF b,PointF c,PointF d,int lane,bool slam){
+            // a-b and d-c are the two cross sections. A slam samples the
+            // texture from top to bottom even when its direction reverses.
+            var profile=profiles[(lane-6)*2+(slam?1:0)];
+            bool invert=slam && a.Y>b.Y;
+            Raster(a,b,c,d,profile,invert,0);
+        }
+        internal void Cursor(float x,float y,Color color){
+            var tip=new PointF(x,y-8);
+            Raster(tip,tip,new PointF(x+5,y+1),new PointF(x-5,y+1),null,false,Emission(color));
+        }
+        // Intersect each pixel-centre scanline with the quad and interpolate
+        // the texture coordinate between its two edges. Half-open spans give
+        // adjoining pieces one owner for every pixel, including at slam joints.
+        void Raster(PointF a,PointF b,PointF c,PointF d,int[] profile,bool invert,int solid){
+            int first=Math.Max(bounds.Top,(int)Math.Ceiling(Math.Min(Math.Min(a.Y,b.Y),Math.Min(c.Y,d.Y))-.5f));
+            int end=Math.Min(bounds.Bottom,(int)Math.Ceiling(Math.Max(Math.Max(a.Y,b.Y),Math.Max(c.Y,d.Y))-.5f));
+            for(int y=first;y<end;y++){
+                float left=float.PositiveInfinity,right=float.NegativeInfinity,u0=0,u1=0,row=y+.5f;
+                Edge(a,b,0,1,row,ref left,ref right,ref u0,ref u1);
+                Edge(b,c,1,1,row,ref left,ref right,ref u0,ref u1);
+                Edge(c,d,1,0,row,ref left,ref right,ref u0,ref u1);
+                Edge(d,a,0,0,row,ref left,ref right,ref u0,ref u1);
+                if(right<=left)continue;
+                int start=Math.Max(bounds.Left,(int)Math.Ceiling(left-.5f));
+                int stop=Math.Min(bounds.Right,(int)Math.Ceiling(right-.5f));
+                float step=(u1-u0)/(right-left),u=u0+(start+.5f-left)*step;
+                if(invert){u=1-u;step=-step;}
+                int i=(y-bounds.Y)*bounds.Width+start-bounds.X;
+                for(int x=start;x<stop;x++,i++,u+=step){
+                    int light=profile==null?solid:profile[Math.Max(0,Math.Min(profile.Length-1,(int)(u*(profile.Length-1)+.5f)))];
+                    pixels[i]=Add(pixels[i],light);
+                }
+            }
+        }
+        static void Edge(PointF p,PointF q,float a,float b,float y,ref float left,ref float right,ref float u0,ref float u1){
+            if(y<Math.Min(p.Y,q.Y) || y>=Math.Max(p.Y,q.Y))return;
+            float t=(y-p.Y)/(q.Y-p.Y),x=p.X+(q.X-p.X)*t,u=a+(b-a)*t;
+            if(x<left){left=x;u0=u;}
+            if(x>right){right=x;u1=u;}
+        }
+        public void Dispose(){
+            if(background!=null){background.Dispose();background=null;}
+            if(image!=null){image.Dispose();image=null;}
+            if(pin.IsAllocated)pin.Free();
+            pixels=null;
+        }
+    }
+
     internal static class PreviewHighway {
         internal const float LaserWidthRatio=.065f;
-        internal static void DrawLasers(Graphics g,Frame frame,float cx,float width,double from,double until,
-                                        double origin,TrackProjection camera,float top,float bottom){
+        internal static void DrawLasers(LaserLightSurface light,Frame frame,float cx,float width,double from,double until,
+                                        double origin,TrackProjection camera){
             if(frame.Lasers.Length==0)return;
             // A slam face may still cross the edge after its center has passed it.
             float ribbonWidth=camera.RibbonWidth(width);
             double padding=ribbonWidth*2*camera.RibbonAspect*camera.UnitsPerFloorPixel;
             from=frame.TimeAt(frame.Units(from)-padding);until=frame.TimeAt(frame.Units(until)+padding);
             Func<float,double,PointF> floor=(x,t)=>camera.RibbonCenter(cx,width,x,frame.ScrollDepth(t,origin));
-            var state=g.Save();
-            try{
-                var clip=g.VisibleClipBounds;
-                g.SetClip(new RectangleF(clip.Left,top,clip.Width,bottom-top),CombineMode.Intersect);
-                g.SmoothingMode=SmoothingMode.AntiAlias;
-                for(int lane=6;lane<=7;lane++){
-                    var points=new List<PointF>();
-                    Note last=null;
-                    foreach(var n in frame.Lasers){
-                        if(n.Lane!=lane || n.End<from || n.Time>until)continue;
-                        double a=Math.Max(from,n.Time),b=Math.Min(until,n.End);
-                        if(a==b && n.End>n.Time)continue;
-                        var start=floor(PositionAt(frame.Tempo,n,a,n.X),a);
-                        var end=floor(PositionAt(frame.Tempo,n,b,n.EndX),b);
-                        if(start==end)continue;
-                        if(last!=null && (last.End!=n.Time || last.EndX!=n.X)){
-                            PaintRibbon(g,points,last,cx,width,camera);
-                            points.Clear();
-                        }
-                        if(points.Count==0){
-                            // Square lips show entry and exit even on an isolated slam.
-                            if(n.End==n.Time)points.Add(new PointF(start.X,start.Y+ribbonWidth));
-                            points.Add(start);
-                        }
-                        if(frame.Tempo!=null && (frame.Scroll!=null || frame.FixedLane>0) && n.X!=n.EndX && a<b){
-                            IEnumerable<double> changes=frame.Tempo.ChangesBetween(a,b);
-                            if(frame.Scroll!=null)changes=changes.Union(frame.Scroll.ChangesBetween(a,b)).OrderBy(t=>t);
-                            foreach(double t in changes){
-                                var p=floor(PositionAt(frame.Tempo,n,t,n.X),t);
-                                if(p!=points[points.Count-1] && p!=end)points.Add(p);
-                            }
-                        }
-                        points.Add(end);
-                        last=n;
+            for(int lane=6;lane<=7;lane++){
+                var points=new List<PointF>();
+                Note last=null;
+                foreach(var n in frame.Lasers){
+                    if(n.Lane!=lane || n.End<from || n.Time>until)continue;
+                    double a=Math.Max(from,n.Time),b=Math.Min(until,n.End);
+                    if(a==b && n.End>n.Time)continue;
+                    var start=floor(PositionAt(frame.Tempo,n,a,n.X),a);
+                    var end=floor(PositionAt(frame.Tempo,n,b,n.EndX),b);
+                    if(start==end)continue;
+                    if(last!=null && (last.End!=n.Time || last.EndX!=n.X)){
+                        PaintRibbon(light,points,last,cx,width,camera);
+                        points.Clear();
                     }
-                    if(points.Count>0)PaintRibbon(g,points,last,cx,width,camera);
+                    if(points.Count==0){
+                        // Square lips show entry and exit even on an isolated slam.
+                        if(n.End==n.Time)points.Add(new PointF(start.X,start.Y+ribbonWidth));
+                        points.Add(start);
+                    }
+                    if(frame.Tempo!=null && (frame.Scroll!=null || frame.FixedLane>0) && n.X!=n.EndX && a<b){
+                        IEnumerable<double> changes=frame.Tempo.ChangesBetween(a,b);
+                        if(frame.Scroll!=null)changes=changes.Union(frame.Scroll.ChangesBetween(a,b)).OrderBy(t=>t);
+                        foreach(double t in changes){
+                            var p=floor(PositionAt(frame.Tempo,n,t,n.X),t);
+                            if(p!=points[points.Count-1] && p!=end)points.Add(p);
+                        }
+                    }
+                    points.Add(end);
+                    last=n;
                 }
-            }finally{g.Restore(state);}
+                if(points.Count>0)PaintRibbon(light,points,last,cx,width,camera);
+            }
         }
         internal static float PositionAt(TempoMap tempo,Note n,double time,float instant){
             if(n.End==n.Time)return instant;
@@ -103,7 +184,7 @@ namespace VoltexScope {
             float dx=b.X-a.X,dy=b.Y-a.Y,length=(float)Math.Sqrt(dx*dx+dy*dy);
             return new PointF(-dy/length,dx/length);
         }
-        static void PaintRibbon(Graphics g,List<PointF> points,Note last,float cx,float width,TrackProjection camera){
+        static void PaintRibbon(LaserLightSurface light,List<PointF> points,Note last,float cx,float width,TrackProjection camera){
             float radius=camera.RibbonWidth(width)*.5f;
             if(last.Time==last.End){
                 var tail=points[points.Count-1];points.Add(new PointF(tail.X,tail.Y-2*radius));
@@ -118,45 +199,26 @@ namespace VoltexScope {
                 // Split a near reversal rather than stretching a corner into a spike.
                 if(dot<-.8f && i>0 && i+1<points.Count){
                     offsets[i]=new PointF(previous.X*radius,previous.Y*radius);
-                    PaintStrip(g,points,offsets,first,i-first+1,last.Lane,cx,camera);
+                    PaintStrip(light,points,offsets,first,i-first+1,last.Lane,cx,camera);
                     first=i;previous=next;dot=1;
                 }
                 float factor=radius/(1+dot);
                 offsets[i]=new PointF((previous.X+next.X)*factor,(previous.Y+next.Y)*factor);
                 previous=next;
             }
-            PaintStrip(g,points,offsets,first,points.Count-first,last.Lane,cx,camera);
-            for(int end=0;end<2;end++){
-                int i=end==0?0:points.Count-1;
-                var p=points[i];var v=offsets[i];
-                var a=camera.RibbonPoint(cx,p.X-v.X,p.Y-v.Y);
-                var b=camera.RibbonPoint(cx,p.X+v.X,p.Y+v.Y);
-                float dx=b.X-a.X,dy=b.Y-a.Y;
-                float edge=Math.Max(.65f,(float)Math.Sqrt(dx*dx+dy*dy)*.1f);
-                using(var cap=new Pen(last.Lane==6?Color.FromArgb(182,173,246,255):Color.FromArgb(182,255,189,230),edge))
-                    g.DrawLine(cap,a,b);
-            }
+            PaintStrip(light,points,offsets,first,points.Count-first,last.Lane,cx,camera);
         }
-        static void PaintStrip(Graphics g,List<PointF> points,PointF[] offsets,int first,int count,int lane,float cx,TrackProjection camera){
-            bool left=lane==6;
-            var outline=new PointF[count*2];
-            Action<float,float,Color> band=(lo,hi,color)=>{
-                for(int j=0;j<count;j++){
-                    var p=points[first+j];var v=offsets[first+j];
-                    outline[j]=camera.RibbonPoint(cx,p.X+lo*v.X,p.Y+lo*v.Y);
-                    outline[2*count-1-j]=camera.RibbonPoint(cx,p.X+hi*v.X,p.Y+hi*v.Y);
-                }
-                using(var brush=new SolidBrush(color))g.FillPolygon(brush,outline,FillMode.Winding);
-            };
-            Color ink=left?Color.FromArgb(0,177,255):Color.FromArgb(255,10,160);
-            Color rim=left?Color.FromArgb(161,246,255):Color.FromArgb(255,179,226);
-            band(-1.36f,1.36f,Color.FromArgb(20,ink));
-            band(-1.16f,1.16f,Color.FromArgb(54,ink));
-            band(-1,1,Color.FromArgb(157,ink));
-            band(-1,-.48f,Color.FromArgb(29,rim));
-            band(.56f,1,Color.FromArgb(32,rim));
-            band(-1,-.83f,Color.FromArgb(209,rim));
-            band(.81f,1,Color.FromArgb(166,rim));
+        static void PaintStrip(LaserLightSurface light,List<PointF> points,PointF[] offsets,int first,int count,int lane,float cx,TrackProjection camera){
+            var p=points[first];var off=offsets[first];
+            var a=camera.RibbonPoint(cx,p.X-off.X,p.Y-off.Y);
+            var b=camera.RibbonPoint(cx,p.X+off.X,p.Y+off.Y);
+            for(int i=first+1;i<first+count;i++){
+                bool slam=p.Y==points[i].Y;
+                p=points[i];off=offsets[i];
+                var c=camera.RibbonPoint(cx,p.X+off.X,p.Y+off.Y);
+                var d=camera.RibbonPoint(cx,p.X-off.X,p.Y-off.Y);
+                light.Ribbon(a,b,c,d,lane,slam);a=d;b=c;
+            }
         }
     }
 }

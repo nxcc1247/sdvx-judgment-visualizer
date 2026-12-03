@@ -278,7 +278,7 @@ try {
         $null=[VoltexWindowTest]::SendMessage($levels,0x101,[intptr]35,[intptr]1)
         if(!(FindControl 'Lv. 20') -or (Description (FindControl '演示谱面')) -notmatch 'MXM\s+20'){throw 'Lv. 20 did not select MXM'}
         Press 'NOV  7'
-        if((FindControl '游戏内练习') -or (Description (FindControl '片段演示')) -notmatch 'NOV\s+7' -or (Description (FindControl '演示谱面')) -notmatch 'NOV\s+7'){throw 'Expected only whole-chart and section preview for the selected lower difficulty'}
+        if((FindControl '游戏内练习') -or (FindControl '片段演示') -or (Description (FindControl '演示谱面')) -notmatch 'NOV\s+7'){throw 'Expected only the full-chart demo for the selected lower difficulty'}
         $null=[VoltexWindowTest]::SendMessage($levels,0x100,[intptr]36,[intptr]1)
         $null=[VoltexWindowTest]::SendMessage($levels,0x101,[intptr]36,[intptr]1)
         $null=[VoltexWindowTest]::SetText($editHandle,12,[intptr]::Zero,'Powerless 0001')
@@ -326,19 +326,13 @@ try {
         Press '本地选曲';WaitForShutter
         AssertWindowButtons 'song select after replay'
         if($TestPreview){
-            $pick=FindControl '片段演示'
-            if(!$pick -or (FindControl '游戏内练习') -or (FindControl '手台试打')){throw 'Unexpected gameplay entry in library'}
-            $null=[VoltexWindowTest]::PostMessage([intptr]$pick.Current.NativeWindowHandle,0xf5,0,0)
-            $dialog=$null
-            for($i=0;$i -lt 40 -and !$dialog;$i++){
-                Start-Sleep -Milliseconds 100
-                $dialog=FindControl '演示此段'
+            if(!$Maximized -and !$StudioId){
+                $null=[VoltexWindowTest]::SetWindowPos($studio.MainWindowHandle,[intptr]::Zero,0,0,720,980,0x16)
+                $page=$form.Current.BoundingRectangle
+                $button=(FindControl '演示谱面').Current.BoundingRectangle
+                if($page.Height -le $page.Width -or $button.Width -le 0 -or [Math]::Abs(($button.Left+$button.Right)-($page.Left+$page.Right)) -gt 4){throw "Expected a centered full-chart demo in portrait song select. Page=$page Button=$button"}
             }
-            if(!$dialog -or (FindControl '游戏内片段练习') -or (FindControl '应用到游戏') -or (FindControl '切到游戏')){throw 'Expected a local-only preview range picker'}
-            $null=[VoltexWindowTest]::PostMessage([intptr]$dialog.Current.NativeWindowHandle,0xf5,0,0)
-            Start-Sleep -Milliseconds 450
-            if(!(FindControl '暂停')){throw 'Segment preview did not start'}
-            Press '暂停';Press '本地选曲';WaitForShutter
+            if(!(FindControl '演示谱面') -or (FindControl '片段演示') -or (FindControl '游戏内练习') -or (FindControl '手台试打')){throw 'Expected only the full-chart demo after returning to the library'}
         }
     }
     if(FindControl '键盘试打'){throw 'Keyboard play is still available'}

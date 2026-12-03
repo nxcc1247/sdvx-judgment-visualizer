@@ -19,7 +19,7 @@ namespace VoltexScope {
         readonly SongList list;
         readonly AccessibleCaption titleCaption=new AccessibleCaption();
         readonly Label count=new Label(),status=new Label();
-        readonly GameButton play=new GameButton("演示谱面",GameButtonLook.Primary),section=new GameButton("片段演示",GameButtonLook.Secondary),
+        readonly GameButton play=new GameButton("演示谱面",GameButtonLook.Primary),
             preview=new GameButton("试听"),rootButton=new GameButton("曲库位置"),importButton=new GameButton("导入文件…"),backButton=new GameButton("返回工作台");
         readonly Timer delay=new Timer{Interval=320},finish=new Timer();
         readonly SongAudio sample=new SongAudio();
@@ -56,10 +56,10 @@ namespace VoltexScope {
             foreach(var l in new[]{count,status}){l.BackColor=Color.Transparent;l.ForeColor=UiSkin.Muted;l.AutoEllipsis=true;}
             count.TextAlign=ContentAlignment.MiddleRight;status.TextAlign=ContentAlignment.MiddleLeft;
             rootButton.Click+=delegate{PickRoot();};importButton.Click+=delegate{import();};backButton.Click+=delegate{back();};
-            preview.Click+=delegate{TogglePreview();};play.Click+=delegate{SelectChart(false);};section.Click+=delegate{SelectChart(true);};
-            Controls.AddRange(new Control[]{search,kind,level,list,count,status,play,section,preview,rootButton,importButton,backButton,titleCaption});
+            preview.Click+=delegate{TogglePreview();};play.Click+=delegate{SelectChart();};
+            Controls.AddRange(new Control[]{search,kind,level,list,count,status,play,preview,rootButton,importButton,backButton,titleCaption});
             search.TextChanged+=delegate{Filter(true);};kind.SelectedIndexChanged+=delegate{Filter();};level.SelectedIndexChanged+=delegate{Filter();};
-            list.SelectedIndexChanged+=delegate{if(!filtering)ShowSong();};list.Activated+=delegate{SelectChart(false);};
+            list.SelectedIndexChanged+=delegate{if(!filtering)ShowSong();};list.Activated+=delegate{SelectChart();};
             delay.Tick+=delegate{delay.Stop();StartSample();};finish.Tick+=delegate{StopSample();};
             retry.Tick+=delegate{if(!active || loading)return;var found=Library.DefaultRoot();if(found!=null)Scan(found);};
         }
@@ -106,14 +106,14 @@ namespace VoltexScope {
             ox=(ClientSize.Width-DesignWidth*k)/2;oy=(ClientSize.Height-DesignHeight*k)/2;
             if(portrait){
                 Place(rootButton,60,110,190,46);Place(importButton,264,110,190,46);Place(backButton,468,110,190,46);
-                Place(preview,450,476,236,52);Place(play,60,760,470,92);Place(section,550,760,470,92);
+                Place(preview,450,476,236,52);Place(play,305,760,470,92);
                 Place(search,94,922,500,30);
                 Place(kind,640,914,190,40);Place(level,840,914,190,40);
                 Place(count,620,966,400,28);Place(status,60,868,960,28);
                 Place(list,40,1000,1000,850);Place(titleCaption,450,222,570,56);
             }else{
                 Place(rootButton,1140,26,180,46);Place(importButton,1334,26,180,46);Place(backButton,1528,26,180,46);
-                Place(preview,572,316,236,52);Place(play,56,926,360,92);Place(section,430,926,360,92);
+                Place(preview,572,316,236,52);Place(play,243,926,360,92);
                 Place(search,914,136,500,30);
                 Place(kind,1462,132,190,40);Place(level,1666,132,190,40);
                 Place(count,1460,192,400,28);Place(status,60,890,740,28);
@@ -234,9 +234,9 @@ namespace VoltexScope {
         void ShowChart(){
             StopSample();var c=Chart;
             foreach(var p in plates){p.Selected=p.Tag==c;p.Invalidate();}
-            play.AccessibleDescription=section.AccessibleDescription=c==null?"":Current.Title+"，"+c;
+            play.AccessibleDescription=c==null?"":Current.Title+"，"+c;
             if(cover!=null){cover.Dispose();cover=null;}
-            play.Enabled=section.Enabled=c!=null;preview.Enabled=c!=null && (c.Audio!=null || c.Preview!=null);
+            play.Enabled=c!=null;preview.Enabled=c!=null && (c.Audio!=null || c.Preview!=null);
             status.Text=c==null?"":c.Audio==null?"此谱面缺少完整音轨。":"";
             if(c!=null)cover=LoadImage(c.Jacket,0);
             list.ClearRows();layer.Dirty();Invalidate();
@@ -303,7 +303,7 @@ namespace VoltexScope {
                 finish.Interval=Math.Max(1,(int)(duration*1000)+150);finish.Start();preview.Text="停止试听";preview.On=true;preview.Invalidate();
             }catch(Exception e){StopSample();status.Text=e.Message;}
         }
-        void SelectChart(bool sectionOnly){if(Current!=null && Chart!=null){StopSample();choose(Current,Chart,sectionOnly);}}
+        void SelectChart(){if(Current!=null && Chart!=null){StopSample();choose(Current,Chart,false);}}
         protected override void Dispose(bool disposing){
             if(disposing){active=false;generation++;if(scanStop!=null)scanStop.Cancel();retry.Dispose();StopSample();delay.Dispose();finish.Dispose();
                 if(cover!=null)cover.Dispose();foreach(var image in thumbs.Values)if(image!=null)image.Dispose();layer.Dispose();

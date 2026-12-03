@@ -349,7 +349,7 @@ namespace VoltexScope {
         void Schedule(){pacer.Update(IsHandleCreated && Visible && current!=null && current.Moving);}
         readonly Font small=new Font("Microsoft YaHei UI",9), mono=new Font("Consolas",10,FontStyle.Bold);
         readonly Dictionary<string,Bitmap> tags=new Dictionary<string,Bitmap>();
-        protected override void Dispose(bool disposing){if(disposing && !released){released=true;current=null;pacer.Dispose();small.Dispose();mono.Dispose();if(laserErrorFont!=null)laserErrorFont.Dispose();noteTip.Dispose();foreach(var tag in tags.Values)tag.Dispose();foreach(var strip in laserStrips)if(strip!=null)strip.Dispose();}base.Dispose(disposing);}
+        protected override void Dispose(bool disposing){if(disposing && !released){released=true;current=null;pacer.Dispose();small.Dispose();mono.Dispose();if(laserErrorFont!=null)laserErrorFont.Dispose();noteTip.Dispose();foreach(var tag in tags.Values)tag.Dispose();foreach(var strip in laserStrips)if(strip!=null)strip.Dispose();if(laserSurface!=null)laserSurface.Dispose();}base.Dispose(disposing);}
         protected override void OnPaintBackground(PaintEventArgs e){} // DrawFrame covers the entire double buffer.
         public Highway(){DoubleBuffered=true;ResizeRedraw=true;BackColor=Palette.Bg;TabStop=false;
             pacer=new FramePacer(this);VisibleChanged+=delegate{Schedule();};}
@@ -408,10 +408,19 @@ namespace VoltexScope {
                     g.DrawString(f.KnobTargets?f.Source+" · 谱面旋钮":f.Source,small,muted,new RectangleF(infoLeft,5,canvasWidth-2*infoLeft-61,22));
                     g.DrawString(time,mono,white,canvasWidth-infoLeft-g.MeasureString(time,mono).Width,7);
                 }
-                var old=g.Save();g.SetClip(mainClip,CombineMode.Intersect);
+                var target=g;var old=target.Save();target.SetClip(mainClip,CombineMode.Intersect);
+                LaserLightSurface light=null;
+                if(f.Lasers.Length>0){
+                    if(laserStrips[0]==null)SetLaserSkin(null);
+                    if(laserSurface==null)laserSurface=new LaserLightSurface(laserProfiles);
+                    light=laserSurface;g=light.Begin(mainClip);g.SetClip(mainClip);
+                }
                 DrawGrid(g,track,f,now,y);
                 if(demo)DrawPreviewHolds(g,f,left,unit,top,judge,y);
-                PreviewHighway.DrawLasers(g,f,left+w/2,w,f.TimeAt(units+8*(1-camera.FootTravel)),f.TimeAt(units+8),units,camera,top,bottom);
+                if(light!=null){
+                    light.Flush();
+                    PreviewHighway.DrawLasers(light,f,left+w/2,w,f.TimeAt(units+8*(1-camera.FootTravel)),f.TimeAt(units+8),units,camera);
+                }
                 var labels=new List<RectangleF>();
                 foreach(var n in f.Objects){
                     if(f.Review && (n.Lane>=6 || n.Tick && (!n.Hit.HasValue || n.Feedback(f.Strict)=="")))continue;
@@ -436,11 +445,13 @@ namespace VoltexScope {
                     noteAreas.Add(new KeyValuePair<RectangleF,Note>(new RectangleF(x,py-4,Math.Max(34,head.Width),22),n));
                 }
                 g.DrawLine(mint,left,judge,right,judge);
-                if(demo){
-                    DrawPreviewCursor(g,knobs.Left,left,w,judge,Palette.Blue);
-                    DrawPreviewCursor(g,knobs.Right,left,w,judge,Palette.Pink);
+                if(demo && light!=null){
+                    light.Flush();
+                    if(knobs.Left.Position.HasValue)light.Cursor(left+w*knobs.Left.Position.Value,judge,Palette.Blue);
+                    if(knobs.Right.Position.HasValue)light.Cursor(left+w*knobs.Right.Position.Value,judge,Palette.Pink);
                 }
                 DrawLaserMisses(g,track,mainClip,f,y,camera);
+                if(light!=null){light.Present(target);g=target;}
                 g.Restore(old);
                 if(showInput){
                     track.X=inputLeft;track.Width=sideWidth;
@@ -486,12 +497,6 @@ namespace VoltexScope {
                 }
             }
         }
-        static void DrawPreviewCursor(Graphics g,KnobState knob,float left,float width,float judge,Color color){
-            if(!knob.Position.HasValue)return;
-            float cx=left+knob.Position.Value*width;
-            using(var brush=new SolidBrush(color))g.FillPolygon(brush,new[]{new PointF(cx,judge-8),
-                new PointF(cx-5,judge+1),new PointF(cx+5,judge+1)});
-        }
         void DrawLaserMisses(Graphics g,RectangleF track,RectangleF bounds,Frame f,Func<double,float> y,TrackProjection camera){
             float[] previous={float.PositiveInfinity,float.PositiveInfinity};
             foreach(var m in f.LaserMisses){
@@ -535,6 +540,8 @@ namespace VoltexScope {
             return new RectangleF(cx-width/2,y-height/2,width,height);
         }
         readonly Bitmap[] laserStrips=new Bitmap[4];
+        readonly int[][] laserProfiles=new int[4][];
+        LaserLightSurface laserSurface;
         Font laserErrorFont;
         internal void SetLaserSkin(Func<string,Bitmap> source){
             for(int i=0;i<laserStrips.Length;i++){
@@ -542,12 +549,14 @@ namespace VoltexScope {
                 var image=source==null?null:source(GameLaser.Texture(lane,slam));
                 if(laserStrips[i]!=null)laserStrips[i].Dispose();
                 var strip=new Bitmap(slam?2:64,slam?64:2);
-                for(int p=0;p<64;p++){
+                var profile=new int[64];
+                for(int p=0;p<profile.Length;p++){
                     Color c;
                     if(image!=null){
                         int sx=slam?image.Width/2:p*(image.Width-1)/63;
                         int sy=slam?p*(image.Height-1)/63:image.Height/2;
                         c=image.GetPixel(sx,sy);
+                        profile[p]=LaserLightSurface.Emission(c);
                         // The game blends these textures additively. Preserve light on the dark grid
                         // and turn black texels transparent on the GDI surface.
                         int peak=Math.Max(c.R,Math.Max(c.G,c.B));
@@ -555,10 +564,11 @@ namespace VoltexScope {
                     }else{
                         var tint=lane==6?Color.DeepSkyBlue:Color.DeepPink;
                         c=p<6 || p>57?Color.FromArgb(230,ControlPaint.Light(tint)):Color.FromArgb(200,tint);
+                        profile[p]=LaserLightSurface.Emission(c);
                     }
                     for(int j=0;j<2;j++)strip.SetPixel(slam?j:p,slam?p:j,c);
                 }
-                laserStrips[i]=strip;
+                laserStrips[i]=strip;laserProfiles[i]=profile;
             }
         }
         void DrawInputTrack(Graphics g,RectangleF track,Frame f,double now,Func<double,float> y){
