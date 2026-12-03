@@ -26,25 +26,44 @@ namespace VoltexScope {
         bool gameLinkSettings;
         readonly GameButton fullButton=new GameButton("全屏");
         bool trackFullscreen;
-        Point dragAnchor;PointF? floatedSide;
+        Point dragAnchor;PointF? landscapeSide,portraitSide;
+        PointF? FloatedSide {
+            get{return root.Width>=root.Height?landscapeSide:portraitSide;}
+            set{if(root.Width>=root.Height)landscapeSide=value;else portraitSide=value;}
+        }
+        string fullscreenMonitor;
+        Rectangle previousWorkArea;
+        Screen FullscreenScreen(){
+            return Screen.AllScreens.FirstOrDefault(s=>s.DeviceName==fullscreenMonitor)??Screen.FromControl(this);
+        }
         FormWindowState beforeFullscreenState;
         FormBorderStyle beforeFullscreenBorder;
         Rectangle beforeFullscreenBounds;
         internal void SetTrackFullscreen(bool on){
             if(trackFullscreen==on || on && (showingGame || !root.Visible || chart==Chart.Empty))return;
-            var screen=Screen.FromControl(this).Bounds;
+            var screen=on?Screen.FromControl(this):FullscreenScreen();
             if(on){
+                fullscreenMonitor=screen.DeviceName;previousWorkArea=screen.WorkingArea;
                 beforeFullscreenState=WindowState;beforeFullscreenBorder=FormBorderStyle;
                 beforeFullscreenBounds=WindowState==FormWindowState.Normal?Bounds:RestoreBounds;
             }
-            trackFullscreen=on;floatedSide=null;gameInputs.Capture=false;
+            if(seek.Capture)seek.Capture=false;
+            trackFullscreen=on;landscapeSide=portraitSide=null;gameInputs.Capture=false;
+            highway.DetachedInputs=on;
             WindowState=FormWindowState.Normal;
             FormBorderStyle=on?FormBorderStyle.None:beforeFullscreenBorder;
-            Bounds=on?screen:beforeFullscreenBounds;
+            if(on || (gameDesk && beforeFullscreenBorder==FormBorderStyle.None))Bounds=screen.Bounds;
+            else if(screen.WorkingArea==previousWorkArea)Bounds=beforeFullscreenBounds;
+            else{
+                var area=screen.WorkingArea;
+                int w=Math.Min(beforeFullscreenBounds.Width,area.Width),h=Math.Min(beforeFullscreenBounds.Height,area.Height);
+                Bounds=new Rectangle(Math.Max(area.Left,Math.Min(area.Right-w,beforeFullscreenBounds.X)),
+                    Math.Max(area.Top,Math.Min(area.Bottom-h,beforeFullscreenBounds.Y)),w,h);
+            }
             if(!on)WindowState=beforeFullscreenState;
             foreach(var panel in new Control[]{leftPanel,settingsPanel})Motion.Stop(panel,false);
             if(on){openDrawers.Clear();trackHost.BringToFront();ActiveControl=null;}
-            foreach(Control c in new Control[]{libraryButton,takesButton,settings,fullButton,play,clockText,seek,statusLine})
+            foreach(Control c in new Control[]{libraryButton,takesButton,settings,fullButton,play,clockText,statusLine})
                 c.Visible=!on;
             pictureButton.Visible=!on && gameDesk;
             PlaceWindowButtons();LayoutReplay();UpdateView();
@@ -64,22 +83,14 @@ namespace VoltexScope {
         float GameLayoutWidth {get{return GameScene.W+(gameSide==InputSide.Hidden?0:2*(SideGutter+InputWidth));}}
         void LayoutTrackViews(){
             if(trackFullscreen){
-                float aspect=layoutGame?GameScene.W/(GameScene.TrackBottom-GameScene.TrackTop):696f/655;
-                float width=Math.Min(trackHost.Width,trackHost.Height*aspect),height=width/aspect;
-                var main=new Rectangle((int)((trackHost.Width-width)/2),(int)((trackHost.Height-height)/2),(int)width,(int)height);
+                var area=trackHost.ClientSize;
+                var main=layoutGame?PlaybackLayout.Fit(area,GameScene.ScreenSize):Highway.WorkbenchBounds(area,true);
                 highway.Bounds=main;
                 if(gameView!=null)gameView.Bounds=main;
                 if(gameSide!=InputSide.Hidden){
-                    float line=layoutGame?(GameScene.CritY-GameScene.TrackTop)/(GameScene.TrackBottom-GameScene.TrackTop):Highway.FullJudge;
-                    int widthSide=Math.Max(48,(int)Math.Min(width*.28f,trackHost.Width*.23f)),sh=(int)(height*.70f);
-                    int edge=Math.Max(4,(int)(width*.018f));
-                    gameInputs.InputJudge=(int)(sh/1.21);
-                    gameInputs.SetBounds(gameSide==InputSide.Left?edge:trackHost.Width-edge-widthSide,
-                        Math.Max(0,Math.Min(trackHost.Height-sh,main.Top+(int)(height*line)-gameInputs.InputJudge)),widthSide,sh);
-                    if(floatedSide.HasValue){
-                        var pos=floatedSide.Value;
-                        gameInputs.Location=new Point((int)(pos.X*(trackHost.Width-widthSide)),(int)(pos.Y*(trackHost.Height-sh)));
-                    }
+                    float lineFraction=layoutGame?GameScene.CritY/GameScene.H:Highway.WorkbenchJudgeFraction;
+                    var box=PlaybackLayout.FloatingInput(area,main,gameSide,lineFraction,FloatedSide);
+                    gameInputs.InputJudge=PlaybackLayout.InputJudge(box.Height);gameInputs.Bounds=box;
                     gameInputs.BringToFront();
                 }
                 return;
@@ -113,7 +124,7 @@ namespace VoltexScope {
                 var pt=trackHost.PointToClient(gameInputs.PointToScreen(e.Location));
                 int mx=Math.Max(1,trackHost.Width-gameInputs.Width),my=Math.Max(1,trackHost.Height-gameInputs.Height);
                 int x=Math.Max(0,Math.Min(mx,pt.X-dragAnchor.X)),y=Math.Max(0,Math.Min(my,pt.Y-dragAnchor.Y));
-                floatedSide=new PointF((float)x/mx,(float)y/my);gameInputs.Location=new Point(x,y);
+                FloatedSide=new PointF((float)x/mx,(float)y/my);gameInputs.Location=new Point(x,y);
             };
             gameInputs.MouseUp+=delegate{gameInputs.Capture=false;};
             root.Dock=DockStyle.Fill;Controls.Add(root);
@@ -141,7 +152,13 @@ namespace VoltexScope {
             var size=root.ClientSize;if(size.Width<50 || size.Height<50)return;
             if(trackFullscreen){
                 foreach(var c in new Control[]{leftPanel,settingsPanel,strip,problemsToggle})c.Visible=false;
-                trackHost.Bounds=root.ClientRectangle;LayoutTrackViews();return;
+                float barScale=Math.Max(.65f,Math.Min(1.15f,Math.Min(size.Width,size.Height)/1000f));
+                int barHeight=(int)Math.Ceiling(56*barScale),pad=(int)Math.Ceiling(6*barScale);
+                int inset=(int)Math.Min(42*barScale,size.Width*.035f);
+                int stageHeight=Math.Max(1,size.Height-barHeight-2*pad);
+                trackHost.SetBounds(0,0,size.Width,stageHeight);
+                seek.SetScale(barScale);seek.SetBounds(inset,stageHeight+pad,size.Width-2*inset,barHeight);
+                seek.BringToFront();LayoutTrackViews();return;
             }
             bool portrait=size.Height>size.Width;
             float k=portrait?Math.Min(size.Width/1080f,size.Height/1920f):Math.Min(size.Width/1920f,size.Height/1080f);

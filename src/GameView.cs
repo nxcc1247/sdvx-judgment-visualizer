@@ -48,15 +48,13 @@ namespace VoltexScope {
             int cw=ClientSize.Width,ch=ClientSize.Height;
             GL.glViewport(0,0,cw,ch);GL.glClearColor(0,0,0,1);GL.glClear(GL.COLOR_BUFFER_BIT);
             if(current!=null){
-                float top=current.TrackOnly?GameScene.TrackTop:0,bottom=current.TrackOnly?GameScene.TrackBottom:GameScene.H;
-                float scale=Math.Min(cw/GameScene.W,ch/(bottom-top));
-                int w=(int)Math.Round(GameScene.W*scale),h=(int)Math.Round((bottom-top)*scale);
-                GL.glViewport((cw-w)/2,(ch-h)/2,w,h);
-                GL.glMatrixMode(GL.PROJECTION);GL.glLoadIdentity();GL.glOrtho(0,GameScene.W,bottom,top,-1,1);
+                var stage=PlaybackLayout.Fit(ClientSize,GameScene.ScreenSize);
+                GL.glViewport(stage.X,ch-stage.Bottom,stage.Width,stage.Height);
+                GL.glMatrixMode(GL.PROJECTION);GL.glLoadIdentity();GL.glOrtho(0,GameScene.W,GameScene.H,0,-1,1);
                 GL.glMatrixMode(GL.MODELVIEW);GL.glLoadIdentity();
                 GL.glHint(GL.PERSPECTIVE_CORRECTION_HINT,GL.NICEST);GL.glEnable(GL.BLEND);
                 GL.glBlendFunc(GL.SRC_ALPHA,GL.ONE_MINUS_SRC_ALPHA);
-                scene.Draw(current,Chart,Info,scale);
+                scene.Draw(current,Chart,Info,stage.Height/GameScene.H);
             }
             GL.SwapBuffers(dc);
             pacer.Painted();

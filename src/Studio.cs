@@ -68,7 +68,7 @@ namespace VoltexScope {
         bool Reviewing {get{return chart.Replay || chart.Estimated;}}
         string mode="本地选曲",message="";
         double baseTime=0,clockRate=1; long origin;
-        bool running,adjusting;
+        bool running,adjusting,resumeAfterScrub;
         FrameChannel channel; Process hud;
         System.Threading.EventWaitHandle hudStop;
         string token;
@@ -145,6 +145,12 @@ namespace VoltexScope {
                 ClosePicture();message=m.WParam==IntPtr.Zero?"等待 SDVX 启动。":"当前为独占全屏。请用窗口模式重新启动 SDVX。";UpdateView();return;
             }
             base.WndProc(ref m);
+            if(trackFullscreen && (m.Msg==0x007e || m.Msg==0x02e0) && !Disposing && IsHandleCreated){
+                // Fit the borderless window after Windows applies the new display mode or DPI.
+                BeginInvoke((Action)delegate{
+                    if(trackFullscreen && !IsDisposed)Bounds=FullscreenScreen().Bounds;
+                });
+            }
         }
         [STAThread] static void Main(string[] args){
             int parent;if(args.Length==2 && args[0]=="--workspace-guard" && int.TryParse(args[1],out parent)){WorkspaceGuard.Run(parent);return;}
@@ -213,6 +219,7 @@ namespace VoltexScope {
             monitor.Items.AddRange(Screen.AllScreens.Select((s,i)=>"显示器 "+(i+1)+(s.Primary?"（主）":"")).ToArray());monitor.SelectedIndex=0;
             monitor.BackColor=Color.FromArgb(18,30,36);monitor.ForeColor=Color.White;Chrome.Dark(monitor,"DarkMode_CFD");
             StyleButton(play,"暂停",delegate{TogglePlay();});
+            seek.ScrubbingChanged+=ScrubPlayback;
             seek.ValueChanged+=delegate{if(!adjusting)Seek(Earliest+(Duration-Earliest)*seek.Value/10000.0);};
             BuildReplayPage();
             browser=new SongBrowser(PickSong,delegate{Transition(null,delegate{CloseLibrary();UpdateView();});},OpenFile){Visible=false};Controls.Add(browser);
@@ -471,6 +478,18 @@ namespace VoltexScope {
             }
             baseTime=t;origin=Stopwatch.GetTimestamp();clockRate=1;lastMusicPoll=0;
         }
+        void ScrubPlayback(bool starting){
+            if(!trackFullscreen)return;
+            if(starting){
+                resumeAfterScrub=running;
+                if(running){ReadMusicClock();baseTime=At(Stopwatch.GetTimestamp());running=false;StopMusic();}
+                timer.Interval=24;
+            }else{
+                double end=previewUntil>0?previewUntil:Duration;
+                if(resumeAfterScrub && baseTime<end){running=true;Seek(baseTime);}
+                resumeAfterScrub=false;UpdateView();
+            }
+        }
         void ReadMusicClock(){
             if(!musicPlaying)return;
             try{
@@ -530,7 +549,7 @@ namespace VoltexScope {
         }
         void UpdateView(){
             if(showingGame){timer.Interval=150;UpdateGameTools();return;}
-            timer.Interval=running?24:180;
+            timer.Interval=running || (trackFullscreen && seek.Capture)?24:180;
             if(!running && (WindowState==FormWindowState.Minimized || !root.Visible) && channel==null)return;
             if(Stopwatch.GetTimestamp()-statusChecked>Hz*2){
                 statusChecked=Stopwatch.GetTimestamp();
@@ -552,7 +571,7 @@ namespace VoltexScope {
             if(fixedRecordedLane>0){hi=fixedRecordedLane/bpm;lane=fixedRecordedLane;}
             bool review=Reviewing;
             bool game=(review?replayView.SelectedIndex==1:previewView.SelectedIndex==2) && gameView!=null && !gameView.Failed;
-            var frame=new Frame{TrackOnly=trackFullscreen,Time=now,Stamp=frameStamp,ClockRate=clockRate,Moving=running,Tempo=chart.Tempo,Scroll=chart.Scroll,HiSpeed=hi,Side=(InputSide)inputSide.SelectedIndex,
+            var frame=new Frame{Time=now,Stamp=frameStamp,ClockRate=clockRate,Moving=running,Tempo=chart.Tempo,Scroll=chart.Scroll,HiSpeed=hi,Side=(InputSide)inputSide.SelectedIndex,
                 Perspective=!review && previewView.SelectedIndex!=0,Strict=judgment.SelectedIndex==1,KnobTargets=!chart.Replay && !chart.Estimated,
                 FixedLane=fixedRecordedLane>0 || chart.Tempo==null?lane:0,Source=mode,
                 Knobs=chart.KnobsAt(now),Mask=chart.MaskAt(now),Corner=corner.SelectedIndex,Monitor=monitor.SelectedIndex};

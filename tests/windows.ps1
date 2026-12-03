@@ -105,7 +105,33 @@ function CheckTrackFullscreen([bool]$side) {
     Press '全屏'
     $name=if(FindControl '游戏画面回放'){'游戏画面回放'}else{'谱面与实际按键双轨'}
     if(!(FindControl $name) -or (FindControl '我的回放') -or (FindControl '问题操作') -or (FindControl '本局概览') -or (FindControl '播放') -or (FindControl '暂停')){throw 'Fullscreen must contain only the main track and optional input track'}
-    if(([bool](FindControl '独立实际按键副轨')) -ne $side){throw 'Fullscreen input track visibility differs from selection'}
+    $inputTrack=FindControl '独立实际按键副轨'
+    if(([bool]$inputTrack) -ne $side){throw 'Fullscreen input track visibility differs from selection'}
+    $main=(FindControl $name).Current.BoundingRectangle
+    if($name -eq '游戏画面回放' -and [Math]::Abs($main.Width-$main.Height*9/16) -gt 1.1){throw 'Fullscreen cropped the native 9:16 game composition'}
+    if($side){
+        $inset=$inputTrack.Current.BoundingRectangle
+        if($inset.Height -gt $main.Height*.33+1 -or $inset.Width -gt $main.Width*.245+1){throw 'Floating input track is too large'}
+    }
+    $barHandle=[VoltexWindowTest]::Trackbar($studio.MainWindowHandle)
+    if($barHandle -eq [intptr]::Zero){throw 'Fullscreen timeline is missing'}
+    $bounds=[Windows.Automation.AutomationElement]::FromHandle($barHandle).Current.BoundingRectangle
+    if($bounds.Top -lt $main.Bottom-1 -or $bounds.Bottom -gt $form.Current.BoundingRectangle.Bottom+1 -or
+        $bounds.Height -lt 26 -or $bounds.Width -lt $form.Current.BoundingRectangle.Width*.85 -or
+        ($side -and $bounds.Top -lt $inset.Bottom-1)){throw 'Fullscreen timeline overlaps the game, floats above the bottom or is too small'}
+    $startAt=[VoltexWindowTest]::SendMessage($barHandle,0x400,0,0).ToInt32()
+    $point={param([double]$f) [intptr](([int]($bounds.Height*.6) -shl 16) -bor [int]($bounds.Width*$f))}
+    $a=&$point .24;$b=&$point .67
+    $null=[VoltexWindowTest]::SendMessage($barHandle,0x201,1,$a)
+    $clicked=[VoltexWindowTest]::SendMessage($barHandle,0x400,0,0).ToInt32()
+    $null=[VoltexWindowTest]::SendMessage($barHandle,0x200,1,$b)
+    $null=[VoltexWindowTest]::SendMessage($barHandle,0x202,0,$b)
+    Start-Sleep -Milliseconds 250
+    $dragged=[VoltexWindowTest]::SendMessage($barHandle,0x400,0,0).ToInt32()
+    if($clicked -lt 2100 -or $clicked -gt 2700 -or $dragged -lt 6450 -or $dragged -gt 7250){throw "Fullscreen click or drag did not seek: $clicked / $dragged"}
+    $restore=&$point ($startAt/10000.0)
+    $null=[VoltexWindowTest]::SendMessage($barHandle,0x201,1,$restore)
+    $null=[VoltexWindowTest]::SendMessage($barHandle,0x202,0,$restore)
     $handle=[intptr]$studio.MainWindowHandle
     if(([VoltexWindowTest]::GetWindowLong($handle,-16) -band 0xC00000) -ne 0){throw 'Fullscreen kept its window caption'}
     $null=[VoltexWindowTest]::PostMessage($handle,0x100,[intptr]27,[intptr]1)

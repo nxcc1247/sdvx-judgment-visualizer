@@ -511,7 +511,33 @@ namespace VoltexScope {
                 }
             }
         }
+        static void CheckFullscreenLayout(){
+            var cabinet=new Size(1080,1920);
+            foreach(var size in new[]{new Size(2560,1440),new Size(3440,1440),new Size(1440,2560),new Size(1080,2400),new Size(768,1024)}){
+                var screen=new Rectangle(Point.Empty,size);var main=PlaybackLayout.Fit(size,cabinet);
+                Check(screen.Contains(main) && (main.Width==size.Width || main.Height==size.Height) &&
+                    Math.Abs(main.Width-main.Height*9/16.0)<=1 && Math.Abs(2*main.X+main.Width-size.Width)<=1 &&
+                    Math.Abs(2*main.Y+main.Height-size.Height)<=1,"complete centred portrait game frame");
+                const float line=1355f/1920;
+                foreach(var side in new[]{InputSide.Left,InputSide.Right}){
+                    var popup=PlaybackLayout.FloatingInput(size,main,side,line,null);
+                    Check(screen.Contains(popup) && popup.Height<=main.Height*.33 && popup.Width<=main.Width*.245+1 &&
+                        (side==InputSide.Left?popup.Right<=size.Width/2:popup.Left>=size.Width/2),"compact floating input on selected side");
+                    if(size.Width>size.Height){
+                        Check(!popup.IntersectsWith(main) && Math.Abs(popup.Top+PlaybackLayout.InputJudge(popup.Height)-
+                            (main.Top+main.Height*line))<=1,"widescreen inset aligns with the judge in the side margin");
+                    }else if(main.IntersectsWith(popup)){
+                        Check(popup.Top>=main.Top+main.Height*.28 && popup.Bottom<=main.Top+main.Height*line,
+                            "portrait inset clears the HUD, judgement line and controller");
+                    }
+                    var moved=PlaybackLayout.FloatingInput(size,main,side,line,new PointF(1,1));
+                    Check(moved.Bottom==size.Height && moved.Right==size.Width && moved.Size==popup.Size,
+                        "floating input remains on screen after resizing");
+                }
+            }
+        }
         static void CheckScrollSpeed(){
+            CheckFullscreenLayout();
             var normal=Highway.WorkbenchBounds(new Size(1000,717));var full=Highway.WorkbenchBounds(new Size(1080,1680));
             var small=Highway.WorkbenchBounds(new Size(430,420));
             Check(normal.Size==full.Size && full.Width==752 && full.Left*2+full.Width==1080 && Math.Abs(small.Height*696.0/655-small.Width)<1,"proportional workbench");

@@ -572,6 +572,8 @@ namespace VoltexScope {
         ReviewDigest digest=ReviewDigest.Empty;bool review;double start,end;
         Bitmap plot;
         const int WM_LBUTTONDOWN=0x201,WM_LBUTTONUP=0x202,WM_LBUTTONDBLCLK=0x203,WM_MOUSEMOVE=0x200;
+        bool dragging;
+        internal event Action<bool> ScrubbingChanged;
         internal TimelineBar(){
             SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);
             AutoSize=false;Maximum=10000;TickStyle=TickStyle.None;SmallChange=50;LargeChange=500;Cursor=Cursors.Hand;AccessibleName="回放进度";
@@ -592,13 +594,19 @@ namespace VoltexScope {
         protected override void WndProc(ref Message m){
             switch(m.Msg){
                 case WM_LBUTTONDOWN:case WM_LBUTTONDBLCLK:
-                    if(CanFocus)Focus();Capture=true;SeekTo(unchecked((short)m.LParam.ToInt64()));return;
+                    if(CanFocus)Focus();
+                    if(!dragging){Capture=true;dragging=Capture;if(dragging && ScrubbingChanged!=null)ScrubbingChanged(true);}
+                    SeekTo(unchecked((short)m.LParam.ToInt64()));return;
                 case WM_MOUSEMOVE:
                     if(Capture){SeekTo(unchecked((short)m.LParam.ToInt64()));return;}break;
                 case WM_LBUTTONUP:
-                    if(Capture){Capture=false;return;}break;
+                    if(Capture){SeekTo(unchecked((short)m.LParam.ToInt64()));Capture=false;return;}break;
             }
             base.WndProc(ref m);
+        }
+        protected override void OnMouseCaptureChanged(EventArgs e){
+            base.OnMouseCaptureChanged(e);
+            if(dragging && !Capture){dragging=false;if(ScrubbingChanged!=null)ScrubbingChanged(false);}
         }
         protected override void OnPaintBackground(PaintEventArgs e){} // the plot covers the control
         protected override void OnPaint(PaintEventArgs e){

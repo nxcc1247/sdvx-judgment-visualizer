@@ -23,7 +23,6 @@ namespace VoltexScope {
         public long Stamp;
         public double ClockRate=1;
         public bool Moving, Strict, KnobTargets, Review, Perspective;
-        internal bool TrackOnly {get;set;}
         // In-process playback can sample the recorded hand state on the display
         // clock, between the less frequent chart-window/IPC snapshots.
         public Chart ReplayChart {get;set;}
@@ -264,6 +263,31 @@ namespace VoltexScope {
         }
         public void Dispose(){if(ending)return;animating=false;lock(wake){ending=true;wake.Set();}}
     }
+    internal static class PlaybackLayout {
+        internal static Rectangle Fit(Size area,Size design,float limit=float.MaxValue){
+            float scale=Math.Min(limit,Math.Min(area.Width/(float)design.Width,area.Height/(float)design.Height));
+            int w=(int)Math.Round(design.Width*scale),h=(int)Math.Round(design.Height*scale);
+            return new Rectangle((area.Width-w)/2,(area.Height-h)/2,w,h);
+        }
+        internal static Rectangle FloatingInput(Size area,Rectangle main,InputSide side,float judge,PointF? dragged){
+            int gap=Math.Max(4,(int)Math.Round(main.Width*.018f));
+            int w=Math.Max(1,(int)Math.Round(Math.Min(main.Width*.24f,main.Height*.15f)));
+            bool left=side==InputSide.Left;
+            int room=left?main.Left:area.Width-main.Right;
+            bool outside=room>=w+gap*2;
+            if(!outside)w=Math.Max(1,(int)Math.Round(Math.Min(w,main.Width*.19f)));
+            int h=Math.Max(1,(int)Math.Round(Math.Min(w*2.25f,main.Height*.32f)));
+            int x=outside?(left?main.Left-gap-w:main.Right+gap):(left?gap:area.Width-gap-w);
+            // In the side margin the two judgement lines align. On a portrait screen
+            // the compact inset sits below the song HUD and above the judgement line.
+            int y=main.Top+(int)Math.Round(outside?main.Height*judge-InputJudge(h):main.Height*.30f);
+            int mx=Math.Max(0,area.Width-w),my=Math.Max(0,area.Height-h);
+            if(dragged.HasValue){x=(int)Math.Round(dragged.Value.X*mx);y=(int)Math.Round(dragged.Value.Y*my);}
+            return new Rectangle(Math.Max(0,Math.Min(mx,x)),Math.Max(0,Math.Min(my,y)),w,h);
+        }
+        internal static int InputJudge(int height){return (int)Math.Round(height/1.21);}
+    }
+
     internal class Highway : Control {
         // Normal desktop review is the reference layout. Fit the complete canvas
         // once, so the camera, deck, side track and hit testing scale together.
@@ -271,13 +295,24 @@ namespace VoltexScope {
         internal bool WorkbenchCanvas {get;set;}
         internal bool InputOnly {get;set;}
         internal int InputJudge {get;set;}
-        internal const float FullJudge=.84f;
+        internal bool DetachedInputs {get;set;}
         Size Canvas {get{return WorkbenchCanvas?designSize:ClientSize;}}
         float CanvasScale {get{return WorkbenchCanvas?Math.Min(Width/(float)designSize.Width,Height/(float)designSize.Height):1;}}
-        internal static Rectangle WorkbenchBounds(Size area){
-            float scale=Math.Min(1.08f,Math.Min(area.Width/(float)designSize.Width,area.Height/(float)designSize.Height));
-            int w=(int)Math.Round(designSize.Width*scale),h=(int)Math.Round(designSize.Height*scale);
-            return new Rectangle((area.Width-w)/2,(area.Height-h)/2,w,h);
+        internal static Rectangle WorkbenchBounds(Size area,bool fullscreen=false){
+            return PlaybackLayout.Fit(area,designSize,fullscreen?float.MaxValue:1.08f);
+        }
+        static float KeySize(Size canvas){
+            return (float)Math.Floor(Math.Max(19,Math.Min(54,Math.Min((canvas.Width-18)/5.2f,canvas.Height*.064f))));
+        }
+        static float TrackBottom(int height,float dialRadius,float keySize,float fxHeight){
+            return height-(2*dialRadius+keySize+fxHeight+45)-24;
+        }
+        static float JudgeY(float bottom){return 31+(bottom-31)/(1+.55f/2.6f);}
+        internal static float WorkbenchJudgeFraction {
+            get {
+                float key=KeySize(designSize);
+                return JudgeY(TrackBottom(designSize.Height,Math.Max(9,key*.30f),key,Math.Max(14,key*.47f)))/designSize.Height;
+            }
         }
         bool CompareInputs {get{return Canvas.Width>=300;}}
         Frame current;
@@ -334,20 +369,19 @@ namespace VoltexScope {
             if(Height<100 || Width<140)return;
             float zoom=CanvasScale;if(zoom!=1)g.ScaleTransform(zoom,zoom);
             int canvasWidth=Canvas.Width,canvasHeight=Canvas.Height;
-            float mainOffset=WorkbenchCanvas && !f.TrackOnly?14:0;
+            float mainOffset=WorkbenchCanvas?14:0;
             if(f.KnobTargets && !f.Review){PreviewHighway.Draw(g,new Rectangle(Point.Empty,Canvas),f,small,mainOffset);return;}
             g.SmoothingMode=SmoothingMode.None;
-            float keySize=(float)Math.Floor(Math.Max(19,Math.Min(54,Math.Min((canvasWidth-18)/5.2f,canvasHeight*.064f))));
+            float keySize=KeySize(Canvas);
             float dialRadius=Math.Max(9,keySize*.30f),fxHeight=Math.Max(14,keySize*.47f);
-            float deckHeight=2*dialRadius+keySize+fxHeight+45;
-            float top=f.TrackOnly?2:31,bottom=f.TrackOnly?canvasHeight-2:canvasHeight-deckHeight-24,h=bottom-top;
+            float top=31,bottom=TrackBottom(canvasHeight,dialRadius,keySize,fxHeight),h=bottom-top;
             if(h<45)return;
-            bool sideVisible=!f.TrackOnly && CompareInputs && f.Review && f.Side!=InputSide.Hidden;
+            bool sideVisible=!DetachedInputs && CompareInputs && f.Review && f.Side!=InputSide.Hidden;
             float gap=(float)Math.Round(Math.Min(56,canvasWidth*.06f));
-            float judge=f.TrackOnly?canvasHeight*FullJudge:top+h/(1+.55f/2.6f);
+            float judge=JudgeY(bottom);
             float footprint=1+PreviewHighway.LaserWidthRatio*1.4f;
             float available=sideVisible?(canvasWidth-20-2*gap)/(2+footprint):(canvasWidth-20)/footprint;
-            float w=(float)Math.Floor(Math.Min(available,(f.TrackOnly?h*.54f:Math.Min(290,h*.38f)))),sideWidth=w;
+            float w=(float)Math.Floor(Math.Min(available,Math.Min(290,h*.38f))),sideWidth=w;
             float margin=(float)Math.Ceiling((footprint-1)*w/2)+2;
             var camera=new TrackProjection(top,judge,bottom,false);
             float left=(float)Math.Round((canvasWidth-w)/2f-mainOffset),right=left+w;
@@ -364,11 +398,11 @@ namespace VoltexScope {
                 float infoLeft=Math.Max(6,Math.Min(left,(canvasWidth-276)/2));
                 string time=Chart.Clock(now);
                 var track=new RectangleF(left,top,w,h);
-                if(!f.TrackOnly && CompareInputs){
+                if(CompareInputs){
                     g.DrawString("主轨 · 谱面",small,white,left,6);
                     if(showInput)g.DrawString("副轨 · 实际按键",small,white,inputLeft,6);
                     if(w>=145 && !f.Review)g.DrawString(time,mono,muted,right-g.MeasureString(time,mono).Width,7);
-                }else if(!f.TrackOnly){
+                }else{
                     g.DrawString(f.KnobTargets?f.Source+" · 谱面旋钮":f.Source,small,muted,new RectangleF(infoLeft,5,canvasWidth-2*infoLeft-61,22));
                     g.DrawString(time,mono,white,canvasWidth-infoLeft-g.MeasureString(time,mono).Width,7);
                 }
@@ -414,9 +448,8 @@ namespace VoltexScope {
                     int? score=f.ReplayChart.ReplayChain.ScoreAt(now);
                     string digits=score.HasValue?score.Value.ToString("D8"):"—";
                     float x=right-g.MeasureString(digits,mono).Width;
-                    if(score.HasValue || !f.TrackOnly)g.DrawString(digits,mono,white,x,f.TrackOnly?4:7);
+                    g.DrawString(digits,mono,white,x,7);
                 }
-                if(f.TrackOnly)return;
                 float pitch=keySize*1.26f,deckLeft=(canvasWidth-4*pitch)/2-mainOffset;
                 float dialY=bottom+9+dialRadius;
                 DrawKnob(g,"VOL-L",knobs.Left,Palette.Blue,deckLeft+pitch,dialY,dialRadius,2*pitch);
