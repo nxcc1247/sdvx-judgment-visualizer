@@ -64,6 +64,16 @@ public static class VoltexWindowTest {
         if(!GetMonitorInfo(MonitorFromWindow(h,2),ref info))return false;
         return r.Left>=info.Monitor.Left && r.Top>=info.Monitor.Top && r.Right<=info.Monitor.Right && r.Bottom<=info.Monitor.Bottom;
     }
+    [DllImport("user32.dll")] static extern bool EnumWindows(Visitor callback,IntPtr param);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h,int command);
+    // True while the page-change shutter is on screen: a visible layered, click-through window owned by the studio.
+    public static bool ShutterOpen(IntPtr owner){
+        bool found=false;
+        EnumWindows(delegate(IntPtr h,IntPtr arg){
+            if(IsWindowVisible(h) && GetWindow(h,4)==owner && (GetWindowLong(h,-20)&0x80020)==0x80020){found=true;return false;} // GW_OWNER; WS_EX_LAYERED | WS_EX_TRANSPARENT
+            return true;
+        },IntPtr.Zero);return found;
+    }
 }
 '@
 $null=[VoltexWindowTest]::SetThreadDpiAwarenessContext([intptr](-2))
@@ -95,6 +105,15 @@ function Press([string]$name) {
     if(!$b){throw "Missing control $name"}
     $reply=[intptr]::Zero
     if(![VoltexWindowTest]::SendMessageTimeout([intptr]$b.Current.NativeWindowHandle,0xF5,[intptr]::Zero,[intptr]::Zero,2,6000,[ref]$reply)){throw "Window stopped responding at $name"}
+}
+# Page changes run under the shutter, a window owned by the studio that closes about a second after the click. A UI Automation
+# search that runs while it closes can stop early and miss controls that are on the page, so the test waits until it has closed.
+function WaitForShutter {
+    $until=[DateTime]::Now.AddSeconds(5)
+    while([VoltexWindowTest]::ShutterOpen($studio.MainWindowHandle)){
+        if([DateTime]::Now -gt $until){throw 'Page transition did not finish'}
+        Start-Sleep -Milliseconds 30
+    }
 }
 function StepView([string]$groupName,[int]$key) {
     for($i=0;$i -lt 30;$i++){
@@ -198,7 +217,7 @@ try {
     Start-Sleep -Milliseconds 100
     if($PreviewPng){Snapshot $studio.MainWindowHandle $PreviewPng}
     if($TestLibrary){
-        Press '本地选曲';Start-Sleep -Milliseconds 750
+        Press '本地选曲';WaitForShutter
         for($i=0;$i -lt 60 -and !(FindControl 'ALBIDA Powerless Mix');$i++){Start-Sleep -Milliseconds 100}
         if(!(FindControl 'ALBIDA Powerless Mix')){throw 'Expected installed ALBIDA chart in the song library'}
         AssertWindowButtons 'song select'
@@ -237,7 +256,7 @@ try {
         $plate=FindControl 'EXH  13'
         if(!$plate){throw 'Level filter hid alternative chart'}
         Press 'EXH  13'
-        Press '演示谱面';Start-Sleep -Milliseconds 700
+        Press '演示谱面';WaitForShutter
         if(!(FindControl '暂停') -or (FindControl '本地曲库')){throw 'Song did not open in workbench'}
         if($Maximized -and (Description (FindControl '本局概览')) -notmatch 'EXH 13'){throw 'Preview did not open the chosen alternative chart'}
         AssertWindowButtons 'replay'
@@ -257,7 +276,7 @@ try {
             StepView '演示轨道' 40
             Press '收起设置'
         }
-        Press '本地选曲';Start-Sleep -Milliseconds 1100
+        Press '本地选曲';WaitForShutter
         AssertWindowButtons 'song select after replay'
         if($TestPreview){
             $pick=FindControl '游戏内练习'
@@ -273,7 +292,7 @@ try {
             $null=[VoltexWindowTest]::PostMessage([intptr]$demo.Current.NativeWindowHandle,0xf5,0,0)
             Start-Sleep -Milliseconds 450
             if(!(FindControl '暂停')){throw 'Segment preview did not start'}
-            Press '暂停';Press '本地选曲';Start-Sleep -Milliseconds 150
+            Press '暂停';Press '本地选曲';WaitForShutter
         }
     }
     if(FindControl '键盘试打'){throw 'Keyboard play is still available'}

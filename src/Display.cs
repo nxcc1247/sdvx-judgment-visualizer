@@ -42,7 +42,7 @@ namespace VoltexScope {
             if(Review && !recording){
                 if(Side!=InputSide.Hidden)KnobRibbons=chart.KnobStrokes(begin,end).ToArray();
                 LaserOutcomes=chart.ReplayChain.LasersBetween(begin,end).ToArray();
-                LaserMisses=LaserOutcomes.Where(o=>!o.Hit).Select(o=>new LaserMiss{Lane=o.Lane,Time=o.Target,X=o.X}).ToArray();
+                LaserMisses=LaserOutcomes.Where(o=>!o.Hit).Select(o=>new LaserMiss{Lane=o.Lane,Time=o.Target,X=o.X,Wide=o.Wide}).ToArray();
             }else if(recording)LaserMisses=chart.LaserMisses(begin,end,Time).ToArray();
             if(!HasKeys)return;
             CaptureStart=chart.Keys[0].Time;

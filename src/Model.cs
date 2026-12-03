@@ -90,6 +90,7 @@ namespace VoltexScope {
         public double TickBeats {get;set;} // Optional VOX judgement spacing for a chart preview.
         public float X, EndX;
         public bool Segment, Tick;
+        public bool Wide; // a VOX laser drawn across twice the usual range
         public double? Hit, Offset;
         public string Grade = "";
         public bool Chip { get { return Lane < 6 && !Tick && !Segment && End == Time; } }
@@ -124,7 +125,7 @@ namespace VoltexScope {
         public readonly double Duration;
         public readonly bool Replay;
         public bool Estimated;
-        public string AutoTiming="";
+        public string AutoTiming="",VoxHash="";
         public string PracticeSound="";
         public TempoMap Tempo;
         public TempoMap Scroll;
@@ -135,6 +136,16 @@ namespace VoltexScope {
         internal ReplayChain ReplayChain {get{return replayChain??(replayChain=new ReplayChain(this));}}
         PreviewChain previewChain;
         internal PreviewChain PreviewChain {get{return previewChain??(previewChain=new PreviewChain(this));}}
+        LaneCamera camera;
+        // VOX charts carry their own camera; any other chart still rolls with its lasers.
+        internal LaneCamera Camera {
+            get{
+                if(camera==null)camera=new LaneCamera();
+                camera.EnsureRoll(Notes,Tempo);
+                return camera;
+            }
+            set{camera=value;}
+        }
         public int SongId;
         public string Difficulty="";
         public double HiSpeed=3,FixedLane,EndOfTake=0;
@@ -329,9 +340,29 @@ namespace VoltexScope {
             if(turn.State.Left.Direction!=0 || turn.State.Right.Direction!=0)first=down==null && hit==null?turn.Time:Math.Min(first,turn.Time);
             return Math.Max(Keys.Count==0?0:Math.Min(0,Keys[0].Time),first-.25);
         }}
+        internal bool RestoreCameraFrom(Chart source){
+            if(VoxHash!=""){
+                if(!string.Equals(VoxHash,source.VoxHash,StringComparison.OrdinalIgnoreCase))return false;
+            }else{
+                // Older takes lack a VOX fingerprint. Match the recorded lanes, endpoints and times
+                // before borrowing camera settings. Game judgement ticks are independent of the geometry.
+                var recorded=Notes.Where(n=>!n.Tick).OrderBy(n=>n.Lane).ToArray();
+                var installed=source.Notes.Where(n=>!n.Tick).OrderBy(n=>n.Lane).ToArray();
+                if(recorded.Length==0 || recorded.Length!=installed.Length)return false;
+                for(int i=0;i<recorded.Length;i++){
+                    var a=recorded[i];var b=installed[i];
+                    if(a.Lane!=b.Lane || a.Chip!=b.Chip || a.Segment!=b.Segment ||
+                        Math.Abs(a.Time-b.Time)>.002 || Math.Abs(a.End-b.End)>.002 ||
+                        a.X!=b.X || a.EndX!=b.EndX)return false;
+                }
+                for(int i=0;i<recorded.Length;i++)recorded[i].Wide=installed[i].Wide;
+            }
+            Camera=source.Camera;
+            return true;
+        }
         public Chart CopyForInput() {
             return new Chart(Title,Notes.Select(n=>new Note{Lane=n.Lane,Time=n.Time,End=n.End,X=n.X,EndX=n.EndX,
-                Segment=n.Segment,Tick=n.Tick,TickBeats=n.TickBeats}).ToList(),false){Estimated=true,Measures=Measures,CatalogChain=CatalogChain,Tempo=Tempo,Scroll=Scroll,ReferenceBpm=ReferenceBpm,SongId=SongId,Difficulty=Difficulty,HiSpeed=HiSpeed,FixedLane=FixedLane,SpeedMode=SpeedMode,SpeedValue=SpeedValue};
+                Segment=n.Segment,Tick=n.Tick,Wide=n.Wide,TickBeats=n.TickBeats}).ToList(),false){Estimated=true,camera=camera,VoxHash=VoxHash,Measures=Measures,CatalogChain=CatalogChain,Tempo=Tempo,Scroll=Scroll,ReferenceBpm=ReferenceBpm,SongId=SongId,Difficulty=Difficulty,HiSpeed=HiSpeed,FixedLane=FixedLane,SpeedMode=SpeedMode,SpeedValue=SpeedValue};
         }
         int missCursor;
         public void MarkMisses(double now){
@@ -343,14 +374,21 @@ namespace VoltexScope {
         }
         public Knobs TargetKnobsAt(double now){return TargetKnobsAt(Visible(now-.12,now),Tempo,now);}
         internal static Knobs TargetKnobsAt(IEnumerable<Note> notes,TempoMap tempo,double now){
-            var knobs=new Knobs();
+            Note left,right;ActiveLasers(notes,now,out left,out right);
+            return new Knobs{Left=TargetKnob(left,tempo,now),Right=TargetKnob(right,tempo,now)};
+        }
+        // The laser segment each knob follows at now; a slam stays current for 0.12 s so its cursor is seen.
+        internal static void ActiveLasers(IEnumerable<Note> notes,double now,out Note left,out Note right){
+            left=right=null;
             foreach(var n in notes){
                 if(!n.Segment || n.Time>now || (n.Time==n.End?n.End<now-.12:n.End<now))continue;
-                float x=PreviewHighway.PositionAt(tempo,n,now,n.EndX);
-                var state=new KnobState(Math.Max(0,Math.Min(1,x)),Math.Sign(n.EndX-n.X));
-                if(n.Lane==6)knobs.Left=state;else knobs.Right=state;
+                if(n.Lane==6)left=n;else right=n;
             }
-            return knobs;
+        }
+        static KnobState TargetKnob(Note n,TempoMap tempo,double now){
+            if(n==null)return new KnobState();
+            float x=PreviewHighway.PositionAt(tempo,n,now,n.EndX);
+            return new KnobState(Math.Max(0,Math.Min(1,x)),Math.Sign(n.EndX-n.X));
         }
         public static string TimingLabel(double ms){
             if(Math.Abs(ms)<.5)return "0ms";

@@ -7,6 +7,7 @@ namespace VoltexScope {
         public int Lane;
         public double Time;
         public float X;
+        public bool Wide;
     }
 
     internal sealed class LaserJudgment {
@@ -79,7 +80,7 @@ namespace VoltexScope {
                     if(g.End-g.Start>2*Grace){from=Math.Max(from,g.Start);to=Math.Min(to,g.End);}
                     if(to<=through && TurnInWindow(n.Lane,Math.Sign(n.EndX-n.X),from,to)==false){
                         double part=n.End==n.Time?.5:(t-n.Time)/(n.End-n.Time);
-                        yield return new LaserMiss{Lane=n.Lane,Time=t,X=(float)(n.X+part*(n.EndX-n.X))};
+                        yield return new LaserMiss{Lane=n.Lane,Time=t,Wide=n.Wide,X=(float)(n.X+part*(n.EndX-n.X))};
                     }
                     if(g.Step==0)break;
                 }

@@ -9,7 +9,7 @@ namespace VoltexScope {
         public int Lane;
         public double Time,Target;
         public float X;
-        public bool Hit;
+        public bool Hit,Wide;
     }
 
     // This index belongs to a completed take. A seek and uninterrupted playback
@@ -87,7 +87,7 @@ namespace VoltexScope {
                 if(n.Lane>=6){
                     var segment=n.Segment?n:chart.Visible(tick.Time-.001,tick.Time+.001).FirstOrDefault(s=>s.Segment && s.Lane==n.Lane);
                     outcomes.Add(new LaserOutcome{Lane=n.Lane,Time=at,Target=tick.Time,Hit=points>0,
-                        X=segment!=null?PreviewHighway.PositionAt(chart.Tempo,segment,tick.Time,segment.EndX):n.Lane==6?.08f:.92f});
+                        Wide=segment!=null && segment.Wide,X=segment!=null?PreviewHighway.PositionAt(chart.Tempo,segment,tick.Time,segment.EndX):n.Lane==6?.08f:.92f});
                 }
             }
             lasers=outcomes.OrderBy(o=>o.Time).ToArray();
