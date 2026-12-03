@@ -26,6 +26,8 @@ namespace VoltexScope {
         // In-process playback can sample the recorded hand state on the display
         // clock, between the less frequent chart-window/IPC snapshots.
         public Chart ReplayChart {get;set;}
+        internal Chart PreviewChart {get;set;}
+        internal int ButtonMaskAt(double at){return ReplayChart!=null?ReplayChart.MaskAt(at):PreviewChart!=null?PreviewChart.PreviewMaskAt(at):Mask;}
         internal PreviewChain PreviewChain {get;set;}
         public KeySpan[] Presses=new KeySpan[0];
         public KeyAction[] InputEdges=new KeyAction[0];
@@ -370,7 +372,7 @@ namespace VoltexScope {
             float zoom=CanvasScale;if(zoom!=1)g.ScaleTransform(zoom,zoom);
             int canvasWidth=Canvas.Width,canvasHeight=Canvas.Height;
             float mainOffset=WorkbenchCanvas?14:0;
-            if(f.KnobTargets && !f.Review){PreviewHighway.Draw(g,new Rectangle(Point.Empty,Canvas),f,small,mainOffset);return;}
+            bool demo=f.KnobTargets && !f.Review;
             g.SmoothingMode=SmoothingMode.None;
             float keySize=KeySize(Canvas);
             float dialRadius=Math.Max(9,keySize*.30f),fxHeight=Math.Max(14,keySize*.47f);
@@ -389,8 +391,8 @@ namespace VoltexScope {
             float inputLeft=f.Side==InputSide.Left?Math.Max(4,mainClip.Left-gap-sideWidth):mainClip.Right+gap;
             bool showInput=sideVisible;
             double now=f.ScreenTime,units=f.Units(now);
-            int mask=f.ReplayChart==null?f.Mask:f.ReplayChart.MaskAt(now);
-            var knobs=f.ReplayChart==null?f.Knobs:f.ReplayChart.KnobsAt(now);
+            int mask=f.ButtonMaskAt(now);
+            var knobs=demo?Chart.TargetKnobsAt(f.Lasers,f.Tempo,now):f.ReplayChart==null?f.Knobs:f.ReplayChart.KnobsAt(now);
             float unit=w/4;
             Func<double,float> y=t=>camera.Row(f.ScrollDepth(t,units));
             using(var muted=new SolidBrush(Palette.Muted))
@@ -408,6 +410,7 @@ namespace VoltexScope {
                 }
                 var old=g.Save();g.SetClip(mainClip,CombineMode.Intersect);
                 DrawGrid(g,track,f,now,y);
+                if(demo)DrawPreviewHolds(g,f,left,unit,top,judge,y);
                 PreviewHighway.DrawLasers(g,f,left+w/2,w,f.TimeAt(units+8*(1-camera.FootTravel)),f.TimeAt(units+8),units,camera,top,bottom);
                 var labels=new List<RectangleF>();
                 foreach(var n in f.Objects){
@@ -433,6 +436,10 @@ namespace VoltexScope {
                     noteAreas.Add(new KeyValuePair<RectangleF,Note>(new RectangleF(x,py-4,Math.Max(34,head.Width),22),n));
                 }
                 g.DrawLine(mint,left,judge,right,judge);
+                if(demo){
+                    DrawPreviewCursor(g,knobs.Left,left,w,judge,Palette.Blue);
+                    DrawPreviewCursor(g,knobs.Right,left,w,judge,Palette.Pink);
+                }
                 DrawLaserMisses(g,track,mainClip,f,y,camera);
                 g.Restore(old);
                 if(showInput){
@@ -463,8 +470,27 @@ namespace VoltexScope {
                     float cx=deckLeft+(1+i*2)*pitch;
                     DrawKey(g,new RectangleF(cx-keySize*.73f,fxY,keySize*1.46f,fxHeight),4+i,mask,f.TapMask);
                 }
-                g.DrawString(CompareInputs && w<145?time+"  "+f.Latest:f.Latest,small,white,infoLeft,canvasHeight-20);
+                string status=demo && f.PreviewChain!=null?"CHAIN  "+f.PreviewChain.At(now):f.Latest;
+                g.DrawString(CompareInputs && w<145?time+"  "+status:status,small,white,infoLeft,canvasHeight-20);
             }
+        }
+        static void DrawPreviewHolds(Graphics g,Frame frame,float left,float unit,float top,float judge,Func<double,float> y){
+            using(var bt=new SolidBrush(Color.FromArgb(157,201,218,242)))
+            using(var fx=new SolidBrush(Color.FromArgb(145,255,133,23))){
+                foreach(var n in frame.Objects){
+                    if(n.Lane>=6 || n.Tick || n.End<=n.Time)continue;
+                    float far=Math.Max(top,y(n.End)),near=Math.Min(judge,y(n.Time));
+                    if(far>=near)continue;
+                    var head=ButtonHead(left,unit,n.Lane,near);
+                    g.FillRectangle(n.Lane<4?bt:fx,head.Left,far,head.Width,near-far);
+                }
+            }
+        }
+        static void DrawPreviewCursor(Graphics g,KnobState knob,float left,float width,float judge,Color color){
+            if(!knob.Position.HasValue)return;
+            float cx=left+knob.Position.Value*width;
+            using(var brush=new SolidBrush(color))g.FillPolygon(brush,new[]{new PointF(cx,judge-8),
+                new PointF(cx-5,judge+1),new PointF(cx+5,judge+1)});
         }
         void DrawLaserMisses(Graphics g,RectangleF track,RectangleF bounds,Frame f,Func<double,float> y,TrackProjection camera){
             float[] previous={float.PositiveInfinity,float.PositiveInfinity};

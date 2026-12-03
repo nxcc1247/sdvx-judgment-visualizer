@@ -176,7 +176,7 @@ namespace VoltexScope {
             else{var camera=source.Camera;SetLens(camera.PitchAt(now),camera.ZoomAt(now),camera.RollAt(now));}
             DrawStage(now);
             DrawTrack();
-            var pressed=f.ReplayChart==null?f.Mask:f.ReplayChart.MaskAt(now);
+            var pressed=f.ButtonMaskAt(now);
             Add();
             for(int lane=0;!f.Review && lane<6;lane++)if((pressed&1<<lane)!=0){float u=LaneU(lane),half=lane<4?.5f:1f;
                 GL.glColor4f(1,1,1,.55f);FloorQuad(Tex(Lane+"beam_gre"),u-half,u+half,0,.35f);}
