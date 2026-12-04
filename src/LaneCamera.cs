@@ -17,9 +17,13 @@ namespace VoltexScope {
         internal const double RollStep=1/240.0;
         const double RollTail=8,LongestTrace=1800;
         readonly Ramp[] pitch,zoom;
-        readonly double[] modeTimes;
-        readonly int[] modes;
-        readonly float[] amplitudes={36.12f*DegreesPerTiltUnit,60.12f*DegreesPerTiltUnit,110.12f*DegreesPerTiltUnit};
+        readonly double openingPullbackEnd;
+        readonly KeyValuePair<double,int>[] tilt;
+        readonly float[] tiltUnits={36.12f,60.12f,110.12f};
+        internal IEnumerable<Ramp> PitchChanges {get{return pitch;}}
+        internal IEnumerable<Ramp> ZoomChanges {get{return zoom;}}
+        internal IEnumerable<KeyValuePair<double,int>> TiltChanges {get{return tilt;}}
+        internal IEnumerable<float> TiltUnits {get{return tiltUnits;}}
         float[] roll;
         double rollStart;
 
@@ -28,19 +32,34 @@ namespace VoltexScope {
             // OrderBy is stable, so of two rows at the same time the later one in the file wins.
             this.pitch=pitch.OrderBy(r=>r.Start).ToArray();
             this.zoom=zoom.OrderBy(r=>r.Start).ToArray();
-            var ordered=tiltModes.OrderBy(m=>m.Key).ToArray();
-            modeTimes=ordered.Select(m=>m.Key).ToArray();
-            modes=ordered.Select(m=>m.Value).ToArray();
+            if(PitchAt(0)==-1 && ZoomAt(0)==1)openingPullbackEnd=FirstLevelPitch();
+            tilt=tiltModes.OrderBy(m=>m.Key).ToArray();
             if(tiltAmplitudes!=null)
-                for(int i=0;i<amplitudes.Length && i<tiltAmplitudes.Length;i++)amplitudes[i]=tiltAmplitudes[i]*DegreesPerTiltUnit;
+                Array.Copy(tiltAmplitudes,tiltUnits,Math.Min(tiltUnits.Length,tiltAmplitudes.Length));
         }
         internal bool Moves {get{return pitch.Length>0 || zoom.Length>0;}}
         internal float PitchAt(double t){return ValueAt(pitch,t);}
-        // An authored edge-on view can hide every note behind the judgement line.
-        // In replay, ease the lowest half-unit of pitch into a readable range.
-        internal float ReplayPitchAt(double t){
+        // End of the initial negative pitch, including a return that crosses zero partway through a ramp.
+        double FirstLevelPitch(){
+            for(int i=0;i<pitch.Length;i++){
+                var r=pitch[i];
+                double next=i+1<pitch.Length?pitch[i+1].Start:double.PositiveInfinity;
+                if(next<=0 || next==r.Start)continue;
+                if(r.End<=r.Start){if(r.To>=0)return Math.Max(0,r.Start);continue;}
+                if(r.From>=0 && r.Start>=0)return r.Start;
+                if(r.To<0 || r.To<=r.From)continue;
+                double crossing=r.Start+(r.End-r.Start)*(-r.From/(r.To-r.From));
+                if(crossing>=0 && crossing<=next)return crossing;
+            }
+            return double.PositiveInfinity;
+        }
+        internal float ScenePitchAt(double t,bool review){
             float value=PitchAt(t);
-            if(value>=-.5f)return value;
+            // Full pullback at the chart origin (RotX -1, Radi +1). The measured rail intersections in
+            // 1080x1920 are y=738 at -1, 706 at -.5 and 598 at 0. Radi still drives the width independently.
+            if(t>=0 && t<openingPullbackEnd && value<0)
+                return value>=-.5f?value*.28f:-.14f+(Math.Max(-1,value)+.5f)*.084f;
+            if(!review || value>=-.5f)return value;
             float dip=Math.Min(.5f,-.5f-value);
             return -.5f-dip*(1-dip);
         }
@@ -55,10 +74,10 @@ namespace VoltexScope {
         }
         // Largest roll in degrees for the tilt mode in force at t.
         internal float AmplitudeAt(double t){
-            int lo=0,hi=modeTimes.Length;
-            while(lo<hi){int mid=(lo+hi)/2;if(modeTimes[mid]<=t)lo=mid+1;else hi=mid;}
-            int mode=lo==0?0:modes[lo-1];
-            return amplitudes[Math.Max(0,Math.Min(amplitudes.Length-1,mode))];
+            int lo=0,hi=tilt.Length;
+            while(lo<hi){int mid=(lo+hi)/2;if(tilt[mid].Key<=t)lo=mid+1;else hi=mid;}
+            int mode=lo==0?0:tilt[lo-1].Value;
+            return tiltUnits[Math.Max(0,Math.Min(tiltUnits.Length-1,mode))]*DegreesPerTiltUnit;
         }
         // Roll in degrees, positive when the right side of the lane drops.
         internal float RollAt(double t){

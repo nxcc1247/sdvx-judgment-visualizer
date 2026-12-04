@@ -62,7 +62,7 @@ namespace VoltexScope {
         }
         internal Chart WithGeometry(Chart vox){
             return new Chart(vox.Title,Notes.Concat(vox.Notes.Where(n=>!n.Chip && !n.Tick)).ToList(),true){
-                VoxHash=vox.VoxHash,Tempo=vox.Tempo,Scroll=vox.Scroll,ReferenceBpm=vox.ReferenceBpm,Measures=vox.Measures,
+                VoxHash=vox.VoxHash,Camera=vox.StoredCamera,Tempo=vox.Tempo,Scroll=vox.Scroll,ReferenceBpm=vox.ReferenceBpm,Measures=vox.Measures,
                 HiSpeed=vox.HiSpeed,FixedLane=vox.FixedLane,AutoTiming="game"
             };
         }

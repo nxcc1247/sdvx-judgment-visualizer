@@ -33,6 +33,8 @@ namespace VoltexScope {
             var knobs = new List<KnobSample>();
             var measures=new List<double>();
             var raw=new List<KeyPoint>();var tempos=new List<TempoPoint>();var scroll=new List<TempoPoint>();double reference=0;string speedOrigin="";
+            var pitch=new List<LaneCamera.Ramp>();var zoom=new List<LaneCamera.Ramp>();
+            var tilt=new List<KeyValuePair<double,int>>();float[] tiltUnits=null;
             int songId=0,speedMode=-1;string difficulty="",autoTiming="",practiceSound="",voxHash="";double hi=3,fixedLane=0,endOfTake=0,speedValue=3;
             Dictionary<string,int> cols=null;
             bool local=false, readingKnobs=false,gameGrades=false;
@@ -61,6 +63,22 @@ namespace VoltexScope {
                             measures.Add(time);continue;
                         }
                         if(privateRecord && row[0]=="VoxHash" && row.Length==2 && row[1].Length==64 && row[1].All(Uri.IsHexDigit)){voxHash=row[1];continue;}
+                        if(privateRecord && (row[0]=="CAM_RotX" || row[0]=="CAM_Radi") && row.Length==5){
+                            double start=Number(row[1]),end=Number(row[2]),from=Number(row[3]),to=Number(row[4]);
+                            if(start<0 || end<start || Math.Abs(from)>10 || Math.Abs(to)>10)throw new FormatException("镜头时间或位置无效。");
+                            (row[0]=="CAM_RotX"?pitch:zoom).Add(new LaneCamera.Ramp(start,end,(float)from,(float)to));
+                            continue;
+                        }
+                        if(privateRecord && row[0]=="TiltMode" && row.Length==3){
+                            double start=Number(row[1]);int mode=Int(row[2]);
+                            if(start<0 || mode<0 || mode>2)throw new FormatException("轨道倾斜模式无效。");
+                            tilt.Add(new KeyValuePair<double,int>(start,mode));continue;
+                        }
+                        if(privateRecord && row[0]=="TiltUnits" && row.Length==4){
+                            tiltUnits=row.Skip(1).Select(s=>(float)Number(s)).ToArray();
+                            if(tiltUnits.Any(x=>x<0 || x>1000))throw new FormatException("轨道倾斜幅度无效。");
+                            continue;
+                        }
                         if(privateRecord && row[0]=="GameGrades"){gameGrades=true;continue;}
                         if(privateRecord && row[0]=="AutoTiming" && row.Length==2 && (row[1]=="scene" || row[1]=="matched" || row[1]=="game")){autoTiming=row[1];continue;}
                         if(privateRecord && row[0]=="PracticeSound" && row.Length==2 && System.Text.RegularExpressions.Regex.IsMatch(row[1],@"\A[0-9a-f]{64}\z")){practiceSound=row[1];continue;}
@@ -128,6 +146,7 @@ namespace VoltexScope {
                 SongId=songId,Difficulty=difficulty,HiSpeed=hi,FixedLane=fixedLane,EndOfTake=endOfTake,SpeedMode=speedMode,SpeedValue=speedValue};
             if(tempos.Count>0)chart.Tempo=new TempoMap(tempos.ToArray());
             if(scroll.Count>0)chart.Scroll=new TempoMap(true,scroll.ToArray());
+            if(tiltUnits!=null || pitch.Count+zoom.Count+tilt.Count>0)chart.Camera=new LaneCamera(pitch,zoom,tilt,tiltUnits);
             chart.Measures=measures.ToArray();chart.ReferenceBpm=reference;chart.SpeedOrigin=speedOrigin;
             foreach(var k in raw)chart.RecordKeys(k.Time,k.Mask,k.Baseline);
             foreach(var k in knobs)chart.RecordKnobs(k.Time,k.State);
@@ -141,9 +160,20 @@ namespace VoltexScope {
         static string KnobFields(KnobState k){
             return (k.Position.HasValue?k.Position.Value.ToString("R",Inv):"")+","+(k.Known?k.Direction.ToString(Inv):"");
         }
+        static void WriteCamera(StreamWriter writer,string command,IEnumerable<LaneCamera.Ramp> ramps){
+            foreach(var r in ramps)writer.WriteLine(string.Join(",",command,r.Start.ToString("R",Inv),r.End.ToString("R",Inv),
+                r.From.ToString("R",Inv),r.To.ToString("R",Inv)));
+        }
         internal static void WriteRecord(Chart chart,Stream stream) {
             using(var w=new StreamWriter(stream,new System.Text.UTF8Encoding(false),8192,true)){
                 if(chart.VoxHash!="")w.WriteLine("VoxHash,"+chart.VoxHash);
+                var camera=chart.StoredCamera;
+                if(camera!=null){
+                    WriteCamera(w,"CAM_RotX",camera.PitchChanges);
+                    WriteCamera(w,"CAM_Radi",camera.ZoomChanges);
+                    foreach(var mode in camera.TiltChanges)w.WriteLine("TiltMode,"+mode.Key.ToString("R",Inv)+","+mode.Value.ToString(Inv));
+                    w.WriteLine("TiltUnits,"+string.Join(",",camera.TiltUnits.Select(x=>x.ToString("R",Inv))));
+                }
                 if(!chart.Estimated)w.WriteLine("GameGrades,1");
                 if(chart.AutoTiming!="")w.WriteLine("AutoTiming,"+chart.AutoTiming);
                 if(chart.PracticeSound!="")w.WriteLine("PracticeSound,"+chart.PracticeSound);

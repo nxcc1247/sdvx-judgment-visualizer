@@ -704,10 +704,20 @@ namespace VoltexScope {
             var edgeOn=new LaneCamera(new[]{new LaneCamera.Ramp(0,0,0,-1),new LaneCamera.Ramp(0,6,-1,-1),
                 new LaneCamera.Ramp(6,7,-1,-.5f),new LaneCamera.Ramp(7,8,-.5f,0)},new LaneCamera.Ramp[0],
                 new KeyValuePair<double,int>[0],null);
-            Check(edgeOn.PitchAt(1.5)==-1 && edgeOn.ReplayPitchAt(0)==-.75f && edgeOn.ReplayPitchAt(5.99)==-.75f &&
-                edgeOn.ReplayPitchAt(6.5)>-.75f && edgeOn.ReplayPitchAt(6.5)<-.5f &&
-                edgeOn.ReplayPitchAt(7)==edgeOn.PitchAt(7) && edgeOn.ReplayPitchAt(7.5)==edgeOn.PitchAt(7.5),
+            Check(edgeOn.PitchAt(1.5)==-1 && edgeOn.ScenePitchAt(0,true)==-.75f && edgeOn.ScenePitchAt(5.99,true)==-.75f &&
+                edgeOn.ScenePitchAt(6.5,true)>-.75f && edgeOn.ScenePitchAt(6.5,true)<-.5f &&
+                edgeOn.ScenePitchAt(7,true)==edgeOn.PitchAt(7) && edgeOn.ScenePitchAt(7.5,true)==edgeOn.PitchAt(7.5),
                 "replay keeps edge-on opening notes visible and rejoins the authored camera ramp");
+            var pullback=new LaneCamera(new[]{new LaneCamera.Ramp(0,0,0,-1),new LaneCamera.Ramp(0,6,-1,-1),
+                new LaneCamera.Ramp(6,7,-1,-.5f),new LaneCamera.Ramp(7,9,-.5f,.5f),
+                new LaneCamera.Ramp(10,10,0,-.25f)},new[]{new LaneCamera.Ramp(0,0,0,1),new LaneCamera.Ramp(1,6,1,.25f)},
+                new KeyValuePair<double,int>[0],null);
+            foreach(bool review in new[]{true,false})
+                Check(Math.Abs(pullback.ScenePitchAt(0,review)+.182f)<.0001 && pullback.ZoomAt(6)==.25f &&
+                    pullback.ScenePitchAt(7,review)==-.14f && pullback.ScenePitchAt(7.5,review)==-.07f &&
+                    pullback.ScenePitchAt(8,review)==0 && pullback.ScenePitchAt(10,review)==-.25f &&
+                    pullback.ScenePitchAt(1,review)==pullback.ScenePitchAt(0,review),
+                    "game camera opening, intervening zoom, authored return through neutral and backward seek");
             Check(camera.PitchAt(1)==0 && Math.Abs(camera.PitchAt(3)-.25)<1e-6 && camera.PitchAt(5)==.5f &&
                 camera.ZoomAt(1.9)==0 && camera.ZoomAt(2)==-.25f && camera.ZoomAt(9)==-.25f,"lane pitch ramps and zoom steps; a malformed row is skipped");
             var lasers=c.Notes.Where(n=>n.Segment).ToList();
@@ -719,7 +729,16 @@ namespace VoltexScope {
             Check(copy.Camera==camera && copy.Notes.Count(n=>n.Wide)==1,"input copy keeps the camera and laser widths");
             using(var stream=new MemoryStream()){
                 Readers.WriteRecord(c,stream);stream.Position=0;var take=Readers.ReadCsv(stream,"take",true);
-                Check(take.Camera.PitchAt(5)==0 && Math.Abs(take.Camera.RollAt(1)-10)<.3,"a take without its chart still rolls with its lasers");
+                Check(take.Camera.PitchAt(3)==camera.PitchAt(3) && take.Camera.ZoomAt(5)==-.25f &&
+                    take.Camera.AmplitudeAt(6.5)==camera.AmplitudeAt(6.5) && take.Camera.RollAt(6.5)==camera.RollAt(6.5),
+                    "camera from the game-opened VOX survives without the installed chart");
+                string legacy=string.Join("\n",System.Text.Encoding.UTF8.GetString(stream.ToArray()).Split('\n')
+                    .Where(line=>!line.StartsWith("CAM_") && !line.StartsWith("Tilt")));
+                using(var oldStream=new MemoryStream(System.Text.Encoding.UTF8.GetBytes(legacy))){
+                    var old=Readers.ReadCsv(oldStream,"legacy take",true);
+                    Check(old.Camera.PitchAt(5)==0 && old.RestoreCameraFrom(c) && old.Camera.PitchAt(5)==.5f,
+                        "older takes recover camera commands from the matching local game chart");
+                }
                 Check(take.VoxHash==c.VoxHash && take.VoxHash.Length==64 && take.Notes.Count(n=>n.Wide)==1,"camera provenance and wide laser survive a local save");
                 File.AppendAllText(path,"\n// revised VOX\n");
                 Check(!take.RestoreCameraFrom(Readers.Load(path)) && take.RestoreCameraFrom(c) && take.Camera==camera,"only the recorded VOX supplies the camera");
@@ -734,7 +753,7 @@ namespace VoltexScope {
             var recorded=grades.WithGeometry(c);
             var frame=new Frame{Review=true,Time=6.1,FixedLane=480};
             frame.ReadInputTrack(recorded,false);
-            Check(recorded.VoxHash==c.VoxHash && frame.LaserMisses.Single().Wide &&
+            Check(recorded.StoredCamera==c.Camera && recorded.VoxHash==c.VoxHash && frame.LaserMisses.Single().Wide &&
                 frame.LaserMisses[0].X>.7f,"native laser miss retains the wide track projection");
         }
         static void DrawTestLasers(Graphics target,Frame f,float cx,float width,double origin,TrackProjection camera,float top,float bottom){

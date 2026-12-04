@@ -127,6 +127,7 @@ namespace VoltexScope {
         PreviewChain previewChain;
         internal PreviewChain PreviewChain {get{return previewChain??(previewChain=new PreviewChain(this));}}
         LaneCamera camera;
+        internal LaneCamera StoredCamera {get{return camera;}}
         // VOX charts carry their own camera; any other chart still rolls with its lasers.
         internal LaneCamera Camera {
             get{

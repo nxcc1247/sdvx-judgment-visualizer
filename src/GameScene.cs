@@ -41,8 +41,8 @@ namespace VoltexScope {
             float w=1+depth*v,r=1/w,x=u*laneAtCrit*r,y=horizon+(CritY-horizon)*r-(float)CentreY;
             return new P{X=W/2+x*rollCos-y*rollSin,Y=(float)CentreY+x*rollSin+y*rollCos,Wc=w};
         }
-        // CAM_RotX below zero closes the angle between the lane and the line of sight until the lane is edge-on at -1;
-        // above zero it opens 14 degrees per unit. CAM_Radi moves the camera along the ray to the judgement line, which
+        // Negative lens pitch closes the angle between the lane and the line of sight. Positive pitch opens it by
+        // 14 degrees per unit. CAM_Radi moves the camera along the ray to the judgement line, which
         // scales the lane by exp(-0.611 per unit) and leaves the horizon in place. The depth factor carries an extra
         // exp(-0.55*pitch) seen in the captures.
         void SetLens(float pitch,float zoom,float roll){
@@ -119,6 +119,13 @@ namespace VoltexScope {
             GL.glTexCoord2f(1,bottom);GL.glVertex2f(x+w,y+h*bottom);GL.glTexCoord2f(0,bottom);GL.glVertex2f(x,y+h*bottom);GL.glEnd();GL.glColor4f(1,1,1,1);
         }
         static void Sprite(GlTexture t,float cx,float cy,float w,float h,float alpha=1){Rect(t,cx-w/2,cy-h/2,w,h,alpha);}
+        const float NoteTimingHeight=38,HitTimingHeight=45;
+        // In the 42 px atlases the solid ERROR letters occupy 27 rows; EARLY and LATE occupy 12.
+        static SizeF ErrorSize(GlTexture texture,float timingHeight){
+            if(texture==null)return SizeF.Empty;
+            float height=timingHeight*12/27;
+            return new SizeF(height*texture.W/texture.H,height);
+        }
         static void Fill(float x,float y,float w,float h,float r,float g,float b,float a){
             GL.glDisable(GL.TEXTURE_2D);GL.glColor4f(r,g,b,a);
             GL.glBegin(GL.QUADS);GL.glVertex2f(x,y);GL.glVertex2f(x+w,y);GL.glVertex2f(x+w,y+h);GL.glVertex2f(x,y+h);GL.glEnd();GL.glColor4f(1,1,1,1);
@@ -179,7 +186,7 @@ namespace VoltexScope {
             if(source==null)SetLens(0,ReferenceZoom,0);
             else{
                 var camera=source.Camera;
-                SetLens(f.Review?camera.ReplayPitchAt(now):camera.PitchAt(now),camera.ZoomAt(now),camera.RollAt(now));
+                SetLens(camera.ScenePitchAt(now,f.Review),camera.ZoomAt(now),camera.RollAt(now));
             }
             DrawStage(now);
             DrawTrack();
@@ -418,19 +425,25 @@ namespace VoltexScope {
                 float u=LaneU(n.Lane),half=n.Lane<4?.5f:1f,v=vOf(n.Time);
                 if(v<Math.Max(near,-.04f) || v>.95f)continue;
                 var p=Floor(u+half,v);float sc=scaleAt(v);
-                float labelWidth=(grade=="NEAR" && n.Offset.HasValue?250:190)*sc;
+                var errorTexture=grade=="MISS"?Tex(Effect+"ef_error"):null;
+                var errorSize=ErrorSize(errorTexture,NoteTimingHeight*sc);
+                float labelWidth=grade=="MISS"?errorSize.Width+12*sc:(grade=="NEAR" && n.Offset.HasValue?250:190)*sc;
                 p.X=Math.Min(p.X,W-labelWidth);
                 var box=new RectangleF(p.X,p.Y-22*sc,labelWidth,40*sc);
                 if(used.Any(box.IntersectsWith))continue;used.Add(box);
                 if(grade=="CRITICAL"){Text(grade,UiSkin.Latin,(float)Math.Round(23*sc),Color.PaleGoldenrod,p.X+5*sc,p.Y-4*sc);continue;}
-                if(grade=="MISS"){Fill(p.X+4*sc,p.Y-19*sc,136*sc,32*sc,0,0,0,.62f);Sprite(Tex(Effect+"ef_error"),p.X+70*sc,p.Y-4*sc,140*sc,29*sc);continue;}
+                if(grade=="MISS"){
+                    Fill(p.X+4*sc,p.Y-4*sc-errorSize.Height/2-2*sc,errorSize.Width+4*sc,errorSize.Height+4*sc,0,0,0,.62f);
+                    Rect(errorTexture,p.X+6*sc,p.Y-4*sc-errorSize.Height/2,errorSize.Width,errorSize.Height);
+                    continue;
+                }
                 if(!n.Offset.HasValue){Text("NEAR",UiSkin.Latin,(float)Math.Round(21*sc),Color.White,p.X+7*sc,p.Y-4*sc);continue;}
                 double ms=n.Offset.Value;var c=ms<0?early:late;
                 Fill(p.X+4*sc,p.Y-19*sc,245*sc,32*sc,0,0,0,.62f);
                 Text("NEAR",UiSkin.Latin,(float)Math.Round(21*sc),c,p.X+7*sc,p.Y-4*sc);
                 var word=Tex(Hud+(ms<0?"font_early":"font_late"));
                 // EARLY/LATE glyphs occupy rows 13-27 of the 42 px texture; the number shares that centre line
-                float wordCentre=p.Y-4*sc,wordHeight=38*sc;
+                float wordCentre=p.Y-4*sc,wordHeight=NoteTimingHeight*sc;
                 Sprite(word,p.X+115*sc,wordCentre,92*sc,wordHeight);
                 float glyphMid=wordCentre-wordHeight/2+wordHeight*20f/42;
                 Text((ms>0?"+":"")+Math.Round(ms)+"ms","Continuum Medium",(float)Math.Round(20*sc),c,p.X+163*sc,glyphMid);
@@ -505,9 +518,12 @@ namespace VoltexScope {
                 var p=Floor(LaneU(n.Lane),0);if(used.Any(x=>Math.Abs(x-p.X)<200))continue;used.Add(p.X);
                 int frame=Math.Min(34,(int)((now-at)*60));
                 if(grade=="CRITICAL"){Alpha();Text(grade,UiSkin.Latin,30,Color.PaleGoldenrod,p.X,p.Y-128,1);Add();continue;}
-                if(grade=="MISS"){Alpha();Sprite(Tex(Effect+"ef_error"),p.X,p.Y-128,170,36,1-frame/40f);Add();continue;}
+                if(grade=="MISS"){
+                    var texture=Tex(Effect+"ef_error");var size=ErrorSize(texture,HitTimingHeight);
+                    Alpha();Sprite(texture,p.X,p.Y-128,size.Width,size.Height,1-frame/40f);Add();continue;
+                }
                 Sprite(Tex(Effect+(grade=="NEAR"?"ef_near_":"ef_critical_")+frame.ToString("00")),p.X,p.Y-20,250,188);
-                if(grade=="NEAR" && n.Offset.HasValue){Alpha();Sprite(Tex(Hud+(n.Offset.Value<0?"font_early":"font_late")),p.X,p.Y-150,110,45);Add();}
+                if(grade=="NEAR" && n.Offset.HasValue){Alpha();Sprite(Tex(Hud+(n.Offset.Value<0?"font_early":"font_late")),p.X,p.Y-150,110,HitTimingHeight);Add();}
             }
             Alpha();
         }
