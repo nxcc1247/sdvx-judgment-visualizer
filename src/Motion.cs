@@ -37,16 +37,16 @@ namespace VoltexScope {
             if(subscribers.Count==0)active=false;
         }
         static void Run(){
+            var cadence=new FrameCadence();
             while(true){
                 if(!active){wake.WaitOne();continue;}
                 long stamp=Stopwatch.GetTimestamp();
-                // without a compositor wait (DwmFlush failed or returned at once) the clock falls back to about 250 Hz
-                if(DwmFlush()!=0 || Stopwatch.GetTimestamp()-stamp<Stopwatch.Frequency/1000)wake.WaitOne(4);
+                if(DwmFlush()!=0 || Stopwatch.GetTimestamp()-stamp<Stopwatch.Frequency/5000)wake.WaitOne(4);
                 if(!active)continue;
                 // a native modal loop (moving or sizing the window, a message box) never raises Idle; release after 100 ms
                 if(Volatile.Read(ref state)==2 && Stopwatch.GetTimestamp()-Interlocked.Read(ref handled)>Stopwatch.Frequency/10)
                     Interlocked.CompareExchange(ref state,0,2);
-                if(Interlocked.CompareExchange(ref state,1,0)!=0)continue;
+                if(Volatile.Read(ref state)!=0 || !cadence.Due(Stopwatch.GetTimestamp()) || Interlocked.CompareExchange(ref state,1,0)!=0)continue;
                 if(!PostMessage(target,WM_TICK,IntPtr.Zero,IntPtr.Zero))Interlocked.Exchange(ref state,0);
             }
         }

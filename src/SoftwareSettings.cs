@@ -10,7 +10,7 @@ using System.Windows.Forms;
 
 namespace VoltexScope {
     internal sealed class SoftwareOptions {
-        internal bool OpenWithGame, RecordReplay=true;
+        internal bool OpenWithGame, RecordReplay=true, UnlimitedFrames;
         internal int ReplayLimit;
         static string FileName {get{return Path.Combine(LocalTakes.Root,"software-options.txt");}}
         internal static SoftwareOptions Load(){
@@ -20,6 +20,7 @@ namespace VoltexScope {
                 if(line=="recordReplay=0")result.RecordReplay=false;
                 if(line=="replayLimit=20")result.ReplayLimit=20;
                 if(line=="replayLimit=50")result.ReplayLimit=50;
+                if(line=="frameLimit=0")result.UnlimitedFrames=true;
             }}catch(DirectoryNotFoundException){}catch(FileNotFoundException){}
             return result;
         }
@@ -27,7 +28,8 @@ namespace VoltexScope {
             Directory.CreateDirectory(LocalTakes.Root);
             string dest=FileName,tmp=dest+"."+Guid.NewGuid().ToString("N")+".tmp";
             try{
-                File.WriteAllLines(tmp,new[]{"openWithGame="+(OpenWithGame?"1":"0"),"recordReplay="+(RecordReplay?"1":"0"),"replayLimit="+ReplayLimit});
+                File.WriteAllLines(tmp,new[]{"openWithGame="+(OpenWithGame?"1":"0"),"recordReplay="+(RecordReplay?"1":"0"),"replayLimit="+ReplayLimit,
+                    "frameLimit="+(UnlimitedFrames?"0":"120")});
                 if(File.Exists(dest))File.Replace(tmp,dest,null);
                 else try{File.Move(tmp,dest);}catch(IOException){if(!File.Exists(dest))throw;File.Replace(tmp,dest,null);}
             }finally{if(File.Exists(tmp))File.Delete(tmp);}
@@ -97,6 +99,7 @@ namespace VoltexScope {
         readonly Button apply=new Button{Text="保存设置",AutoSize=true},repair=new Button{Text="安装 / 修复后台",AutoSize=true},remove=new Button{Text="完整卸载…",AutoSize=true};
         readonly Button defaults=new Button{Text="恢复出厂设置…",AutoSize=true};
         readonly ComboBox retention=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,AccessibleName="回放保留数量",Width=150};
+        readonly RadioButton capped=new RadioButton{Text="120 帧",AutoSize=true},unlimited=new RadioButton{Text="无上限",AutoSize=true};
         int taskState; bool busy;
         internal SoftwareDialog(){
             Text="软件设置";StartPosition=FormStartPosition.CenterParent;FormBorderStyle=FormBorderStyle.FixedDialog;
@@ -108,10 +111,14 @@ namespace VoltexScope {
             var limits=new FlowLayoutPanel{AutoSize=true,WrapContents=false};
             limits.Controls.Add(new Label{Text="回放保留数量",AutoSize=true,Anchor=AnchorStyles.Left});
             retention.Items.AddRange(new[]{"全部保留","最近 50 局","最近 20 局"});limits.Controls.Add(retention);panel.Controls.Add(limits);
+            var frames=new FlowLayoutPanel{AutoSize=true,WrapContents=false,AccessibleName="工作台帧数限制"};
+            frames.Controls.Add(new Label{Text="帧数限制",AutoSize=true,Anchor=AnchorStyles.Left});
+            frames.Controls.Add(capped);frames.Controls.Add(unlimited);panel.Controls.Add(frames);
             var actions=new FlowLayoutPanel{AutoSize=true,WrapContents=false,Margin=new Padding(0,10,0,0)};
             foreach(var b in new[]{apply,defaults,repair,remove}){b.FlatStyle=FlatStyle.Flat;b.BackColor=Palette.Panel;actions.Controls.Add(b);}
             panel.Controls.Add(actions);AcceptButton=apply;
             var options=SoftwareOptions.Load();open.Checked=options.OpenWithGame;record.Checked=options.RecordReplay;retention.SelectedIndex=options.ReplayLimit==20?2:options.ReplayLimit==50?1:0;
+            unlimited.Checked=options.UnlimitedFrames;capped.Checked=!options.UnlimitedFrames;
             RefreshStatus();
             defaults.Click+=async delegate{await Maintain(false);};
             apply.Click+=async delegate{await Change("save");};
@@ -151,21 +158,29 @@ namespace VoltexScope {
         }
         async Task Change(string action){
             if(busy)return;busy=true;
-            foreach(var c in new Control[]{apply,defaults,repair,remove,open,record,login})c.Enabled=false;
+            var controls=new Control[]{apply,defaults,repair,remove,open,record,login,retention,capped,unlimited};
+            foreach(var c in controls)c.Enabled=false;
             string message="";
             try{
-                    int limit=retention.SelectedIndex==2?20:retention.SelectedIndex==1?50:0;
+                int limit=retention.SelectedIndex==2?20:retention.SelectedIndex==1?50:0;
+                var previous=SoftwareOptions.Load();
+                bool frameOnly=action=="save" && previous.UnlimitedFrames!=unlimited.Checked && previous.ReplayLimit==limit &&
+                    previous.RecordReplay==record.Checked && previous.OpenWithGame==open.Checked && login.Checked==(taskState==1);
+                if(!frameOnly){
                     int extra=limit==0?0:Math.Max(0,LocalTakes.List().Length-limit);
                     if(extra>0 && MessageBox.Show(this,"保存后会永久删除最早的 "+extra+" 局回放，继续吗？","回放保留数量",MessageBoxButtons.OKCancel,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.OK)return;
                     bool needBackground=login.Checked || open.Checked || record.Checked;
                     if(action=="repair" || (taskState>=0 && (taskState==1)!=login.Checked) || (taskState==-1 && needBackground)
                         || (taskState>=0 && needBackground && !GameWorkspace.BackgroundRunning()))
                         await BackgroundTask.Manage(login.Checked?"logon":"manual");
-                    new SoftwareOptions{OpenWithGame=open.Checked,RecordReplay=record.Checked,ReplayLimit=limit}.Save();LocalTakes.TrimToLimit();
+                }
+                new SoftwareOptions{OpenWithGame=open.Checked,RecordReplay=record.Checked,ReplayLimit=limit,UnlimitedFrames=unlimited.Checked}.Save();
+                FrameCadence.Unlimited=unlimited.Checked;
+                if(!frameOnly)LocalTakes.TrimToLimit();
                 message=action=="repair"?"后台已修复。":"设置已保存。";
             }catch(Win32Exception e){message=e.NativeErrorCode==1223?"已取消管理员授权。":e.Message;}
             catch(Exception e){message=e.Message;}
-            finally{busy=false;foreach(var c in new Control[]{apply,defaults,repair,remove,open,record,login})c.Enabled=true;RefreshStatus();status.Text=message+" "+status.Text;}
+            finally{busy=false;foreach(var c in controls)c.Enabled=true;RefreshStatus();status.Text=message+" "+status.Text;}
         }
     }
 }

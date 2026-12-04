@@ -237,6 +237,19 @@ namespace VoltexScope {
             return n.Offset.Value<0?Blue:Amber;
         }
     }
+    // Each producer has its own deadline. Keep the phase across display ticks (e.g. 144 Hz to 120 fps)
+    // and discard missed slots after a stall. This clock never drives audio or recorded input.
+    internal struct FrameCadence {
+        internal static volatile bool Unlimited=true;
+        static readonly long interval=(Stopwatch.Frequency+119)/120;
+        long next;
+        internal bool Due(long now){
+            if(Unlimited){next=0;return true;}
+            if(now<next-interval/24)return false; // tolerate sub-millisecond jitter at exactly 120 Hz
+            next=(next!=0 && now-next<interval?next:now)+interval;
+            return true;
+        }
+    }
     // Repaints a moving view once per display refresh from a background clock. It waits for the compositor
     // (DwmFlush) and invalidates only after the previous frame was painted, so input and timer messages still
     // reach the window between frames.
@@ -256,11 +269,12 @@ namespace VoltexScope {
         internal void Update(bool on){if(on==animating || ending)return;animating=on;wake.Set();}
         internal void Painted(){Interlocked.Exchange(ref pending,0);}
         void Run(){
+            var cadence=new FrameCadence();
             try{while(!ending){
                 if(!animating){wake.WaitOne();continue;}
                 long stamp=Stopwatch.GetTimestamp();
-                if(DwmFlush()!=0 || Stopwatch.GetTimestamp()-stamp<Stopwatch.Frequency/500)wake.WaitOne(5);
-                if(!animating || ending || Interlocked.Exchange(ref pending,1)!=0)continue;
+                if(DwmFlush()!=0 || Stopwatch.GetTimestamp()-stamp<Stopwatch.Frequency/5000)wake.WaitOne(5);
+                if(!animating || ending || Volatile.Read(ref pending)!=0 || !cadence.Due(Stopwatch.GetTimestamp()) || Interlocked.Exchange(ref pending,1)!=0)continue;
                 lock(wake){
                     if(paintWindow==IntPtr.Zero || !InvalidateRect(paintWindow,IntPtr.Zero,false))Interlocked.Exchange(ref pending,0);
                 }
@@ -295,6 +309,7 @@ namespace VoltexScope {
         // once, so the camera, deck, side track and hit testing scale together.
         static readonly Size designSize=new Size(696,655);
         internal bool WorkbenchCanvas {get;set;}
+        internal bool HostPaintsPlayback {get;set;}
         internal bool InputOnly {get;set;}
         internal int InputJudge {get;set;}
         internal bool DetachedInputs {get;set;}
@@ -345,8 +360,9 @@ namespace VoltexScope {
         readonly FramePacer pacer;
         bool released;
         protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);Schedule();}
-        public Frame Current {get{return current;}set{current=value;Schedule();if(!pacer.Animating)Invalidate();}}
-        void Schedule(){pacer.Update(IsHandleCreated && Visible && current!=null && current.Moving);}
+        public Frame Current {get{return current;}set{current=value;Schedule();if(!pacer.Animating && !(HostPaintsPlayback && current!=null && current.Moving))Invalidate();}}
+        internal void SuspendPlayback(){pacer.Update(false);}
+        void Schedule(){pacer.Update(!HostPaintsPlayback && IsHandleCreated && Visible && current!=null && current.Moving);}
         readonly Font small=new Font("Microsoft YaHei UI",9), mono=new Font("Consolas",10,FontStyle.Bold);
         readonly Dictionary<string,Bitmap> tags=new Dictionary<string,Bitmap>();
         protected override void Dispose(bool disposing){if(disposing && !released){released=true;current=null;pacer.Dispose();small.Dispose();mono.Dispose();noteTip.Dispose();foreach(var tag in tags.Values)tag.Dispose();if(inputLaserSurface!=null)inputLaserSurface.Dispose();if(laserSurface!=null)laserSurface.Dispose();}base.Dispose(disposing);}

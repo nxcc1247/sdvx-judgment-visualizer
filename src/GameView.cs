@@ -28,7 +28,8 @@ namespace VoltexScope {
         protected override CreateParams CreateParams {
             get{var p=base.CreateParams;p.ClassStyle|=0x20;p.Style|=0x04000000;return p;} // CS_OWNDC keeps one device context for the GL surface
         }
-        internal Frame Current {get{return current;}set{current=value;Schedule();if(!pacer.Animating)Invalidate();}}
+        internal Frame Current {get{return current;}set{current=value;Schedule();if(!pacer.Animating && !(offscreenLayout && current!=null && current.Moving))Invalidate();}}
+        internal void SuspendPlayback(){pacer.Update(false);}
         protected override void OnHandleCreated(EventArgs e){
             base.OnHandleCreated(e);
             if(offscreenLayout)return;
@@ -48,8 +49,10 @@ namespace VoltexScope {
         }
         protected override void OnPaintBackground(PaintEventArgs e){} // the GL frame covers every pixel
         protected override void OnPaint(PaintEventArgs e){
-            if(rc==IntPtr.Zero || scene==null || ClientSize.Width<2 || ClientSize.Height<2){e.Graphics.Clear(Color.Black);return;}
-            DrawScene();GL.SwapBuffers(dc);pacer.Painted();
+            try{
+                if(rc==IntPtr.Zero || scene==null || ClientSize.Width<2 || ClientSize.Height<2){e.Graphics.Clear(Color.Black);return;}
+                DrawScene();GL.SwapBuffers(dc);
+            }finally{pacer.Painted();}
         }
         internal bool ReadScene(Size size,IntPtr pixels,Frame frame){
             if(Size!=size)Size=size;var handle=Handle;

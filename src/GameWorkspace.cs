@@ -18,7 +18,7 @@ namespace VoltexScope {
         [DllImport("user32",CharSet=CharSet.Unicode)] static extern uint RegisterWindowMessage(string name);
         [DllImport("user32",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string caption);
         [DllImport("user32")] static extern bool ChangeWindowMessageFilterEx(IntPtr h,uint msg,uint action,IntPtr previous);
-        [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
+        [DllImport("user32")] internal static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
         [DllImport("user32")] static extern bool AllowSetForegroundWindow(uint pid);
         const string ControlsTitle="VoltexStudio game controls", StudioTitle="SDVX 判定工作台";
         internal static readonly uint EnterGameView=RegisterWindowMessage("VoltexStudio.EnterInteractiveView.1");

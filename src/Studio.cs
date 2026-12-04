@@ -51,6 +51,10 @@ namespace VoltexScope {
             if(guard!=null)guard.Update(GuardOptions|(Visible && !showingGame && WindowState!=FormWindowState.Minimized?WorkspaceGuard.VisibleWindow:0));
         }
         void OpenSoftwareSettings(){using(var dialog=new SoftwareDialog())if(dialog.ShowDialog(this)==DialogResult.Abort)Close();}
+        static void LoadFrameLimit(){
+            try{FrameCadence.Unlimited=SoftwareOptions.Load().UnlimitedFrames;}
+            catch(IOException){FrameCadence.Unlimited=false;}catch(UnauthorizedAccessException){FrameCadence.Unlimited=false;}
+        }
         void SaveOptions(){
             GuardState();
             try{Directory.CreateDirectory(LocalTakes.Root);File.WriteAllLines(OptionsFile,new[]{GuardOptions.ToString(),(replayView.SelectedIndex==0?"0":"2"),(previewView.SelectedIndex==0?"0":"2")});}
@@ -176,6 +180,7 @@ namespace VoltexScope {
         Func<Bitmap> nativeSnapshot;
         public Studio(string file,bool nativePlayback=false) {
             this.nativePlayback=nativePlayback;
+            highway.HostPaintsPlayback=gameInputs.HostPaintsPlayback=nativePlayback;LoadFrameLimit();
             uiScale=DeviceDpi/96f; // fixed pixel sizes below are written for 96 DPI
             if(file=="--game-started"){WindowState=FormWindowState.Minimized;file=null;}
             Text="SDVX 判定工作台";BackColor=ReplayArt.Page;ForeColor=Palette.Text;
@@ -258,7 +263,7 @@ namespace VoltexScope {
             windowButtons=new WindowButtons(this){PageBelow=()=>browser.Visible?(Control)browser:root};Controls.Add(windowButtons);
             Resize+=delegate{GuardState();PlaceWindowButtons();};VisibleChanged+=delegate{GuardState();};
             browser.VisibleChanged+=delegate{PlaceWindowButtons();};
-            Activated+=delegate{if(guard!=null)guard.FocusChanged();};
+            Activated+=delegate{LoadFrameLimit();if(guard!=null)guard.FocusChanged();};
             Deactivate+=delegate{if(guard!=null)guard.FocusChanged();};
             Shown+=delegate{if(!nativePlayback)guard=new WorkspaceGuard();GuardState();if(!gameDesk && file!="--game-view"){
                 SetChart(chart,mode);if(file!=null && file!="--standalone")LoadPath(file);else if(!OpenLatestGame())ShowLibrary(false);}
@@ -567,10 +572,32 @@ namespace VoltexScope {
                 }
             }catch(Exception e){message="无法读取本机回放："+e.Message;}
         }
+        uint foregroundPid;
+        bool foregroundIsGame;
+        bool GameHasDesktopFocus(){
+            if(nativePlayback)return false;
+            uint pid;GameWorkspace.GetWindowThreadProcessId(GameWorkspace.GetForegroundWindow(),out pid);
+            if(pid!=foregroundPid){
+                foregroundPid=pid;foregroundIsGame=false;
+                if(pid!=0)try{
+                    using(var p=Process.GetProcessById((int)pid)){
+                        string name=p.ProcessName;
+                        foregroundIsGame=(name.Equals("spice64",StringComparison.OrdinalIgnoreCase) || name.Equals("spice",StringComparison.OrdinalIgnoreCase)) && GameRecorder.GameRoot(p)!=null;
+                    }
+                }catch(ArgumentException){}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
+            }
+            return foregroundIsGame;
+        }
         void UpdateView(){
             if(showingGame){timer.Interval=150;UpdateGameTools();return;}
-            timer.Interval=running || (trackFullscreen && seek.Capture)?24:180;
-            if(!running && (WindowState==FormWindowState.Minimized || !root.Visible) && channel==null)return;
+            bool offscreen=WindowState==FormWindowState.Minimized || !root.Visible || GameHasDesktopFocus();
+            timer.Interval=!offscreen && (running || (trackFullscreen && seek.Capture))?24:180;
+            if(offscreen && channel==null){
+                highway.SuspendPlayback();gameInputs.SuspendPlayback();
+                if(gameView!=null)gameView.SuspendPlayback();
+                DisplayClock.Remove(playbackFrame);
+                if(!running)return;
+            }
             if(Stopwatch.GetTimestamp()-statusChecked>Hz*2){
                 statusChecked=Stopwatch.GetTimestamp();
                 linkStatus.Set(0,guard==null?"":StatusValue(guard.Status(GuardOptions),""));
@@ -585,6 +612,7 @@ namespace VoltexScope {
             if(now>=Duration){
                 running=false;StopMusic();now=baseTime=Duration;
             }
+            if(offscreen && channel==null)return;
             double bpm=chart.Tempo==null?120:chart.Tempo.BpmAt(now);
             double hi=(double)speed.Value*100/ReferenceBpm;
             double lane=hi*(chart.Scroll==null?bpm:chart.Scroll.BpmAt(now));
@@ -644,7 +672,7 @@ namespace VoltexScope {
         // While playing, the progress bar and the clock follow the display refresh like the play screen does; the rest of
         // the page keeps its slower refresh in UpdateView.
         void PlaybackFrame(){
-            if(!running || showingGame || !root.Visible){DisplayClock.Remove(playbackFrame);return;}
+            if(!running || showingGame || !root.Visible || WindowState==FormWindowState.Minimized){DisplayClock.Remove(playbackFrame);return;}
             double now=Math.Min(Duration,At(Stopwatch.GetTimestamp()));
             clockText.Set(Chart.Clock(now),Chart.Clock(Duration));
             if(!seek.Capture){adjusting=true;seek.Value=Math.Max(0,Math.Min(10000,(int)(10000*(now-Earliest)/(Duration-Earliest))));adjusting=false;}

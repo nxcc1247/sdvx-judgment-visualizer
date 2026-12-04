@@ -261,19 +261,23 @@ namespace VoltexScope {
             string root=Path.Combine(temp,"software-settings"),folder=Path.Combine(root,"Replays");
             Directory.CreateDirectory(folder);Environment.SetEnvironmentVariable("VOLTEX_REPLAY_DIR",root);
             try{
-                var options=SoftwareOptions.Load();Check(options.RecordReplay && !options.OpenWithGame && options.ReplayLimit==0,"factory software options");
+                var options=SoftwareOptions.Load();Check(options.RecordReplay && !options.OpenWithGame && options.ReplayLimit==0 && !options.UnlimitedFrames,"factory software options");
+                foreach(string legacy in new[]{"recordReplay=1","frameLimit=invalid"}){
+                    File.WriteAllText(Path.Combine(root,"software-options.txt"),legacy);
+                    Check(!SoftwareOptions.Load().UnlimitedFrames,"old and invalid frame settings default to 120");
+                }
                 for(int i=0;i<55;i++)File.WriteAllText(Path.Combine(folder,i.ToString("D3")+".take"),"fixture");
                 LocalTakes.TrimToLimit();Check(LocalTakes.List().Length==55,"unlimited by default");
                 options.OpenWithGame=true;options.RecordReplay=false;
                 foreach(int cap in new[]{50,20}){
-                    options.ReplayLimit=cap;options.Save();var read=SoftwareOptions.Load();
-                    Check(read.OpenWithGame && !read.RecordReplay && read.ReplayLimit==cap,"software settings round trip");
+                    options.UnlimitedFrames=cap==50;options.ReplayLimit=cap;options.Save();var read=SoftwareOptions.Load();
+                    Check(read.OpenWithGame && !read.RecordReplay && read.ReplayLimit==cap && read.UnlimitedFrames==options.UnlimitedFrames,"software settings round trip");
                     LocalTakes.TrimToLimit();
                     Check(LocalTakes.List().Length==cap && Path.GetFileName(LocalTakes.List().Last())==(55-cap).ToString("D3")+".take","keep most recent saves");
                 }
                 Directory.CreateDirectory(Path.Combine(root,"PracticeAudio"));File.WriteAllText(Path.Combine(root,"PracticeAudio","sample.2dx"),"audio");
                 Maintenance.ClearProfile(root,true);
-                Check(LocalTakes.List().Length==20 && SoftwareOptions.Load().ReplayLimit==0 && File.Exists(Path.Combine(root,"PracticeAudio","sample.2dx")),"factory reset retains replay audio");
+                Check(LocalTakes.List().Length==20 && SoftwareOptions.Load().ReplayLimit==0 && !SoftwareOptions.Load().UnlimitedFrames && File.Exists(Path.Combine(root,"PracticeAudio","sample.2dx")),"factory reset retains replay audio");
                 Maintenance.ClearProfile(root,false);Check(!Directory.Exists(root),"explicit full data removal");
             }finally{Environment.SetEnvironmentVariable("VOLTEX_REPLAY_DIR",previous);}
         }
@@ -594,6 +598,21 @@ namespace VoltexScope {
             }
         }
         static void CheckScrollSpeed(){
+            bool previousLimit=FrameCadence.Unlimited;
+            try{
+                foreach(int hz in new[]{60,120,144,240,360}){
+                    var cadence=new FrameCadence();long start=Stopwatch.Frequency;
+                    foreach(bool unlimited in new[]{false,true,false}){
+                        FrameCadence.Unlimited=unlimited;
+                        int count=0;
+                        for(int i=0;i<hz;i++)if(cadence.Due(start+(long)i*Stopwatch.Frequency/hz))count++;
+                        Check(Math.Abs(count-(unlimited?hz:Math.Min(120,hz)))<=1,"animation frame budget at "+hz+" Hz");
+                        start+=Stopwatch.Frequency;
+                    }
+                }
+                var stalled=new FrameCadence();FrameCadence.Unlimited=false;
+                Check(stalled.Due(0) && stalled.Due(Stopwatch.Frequency) && !stalled.Due(Stopwatch.Frequency+1),"missed frames never queue a burst");
+            }finally{FrameCadence.Unlimited=previousLimit;}
             CheckFullscreenLayout();
             var normal=Highway.WorkbenchBounds(new Size(1000,717));var full=Highway.WorkbenchBounds(new Size(1080,1680));
             var small=Highway.WorkbenchBounds(new Size(430,420));

@@ -81,6 +81,7 @@ namespace VoltexScope {
             Frame lastScene; Chart lastChart; HudInfo lastInfo;
             Point lastPoint;
             long lastPaint;
+            FrameCadence cadence;
             bool dirty=true,wholePage=true,displayPaced;
             readonly HashSet<Control> damaged=new HashSet<Control>();
             readonly HashSet<Control> watched=new HashSet<Control>();
@@ -225,8 +226,12 @@ namespace VoltexScope {
                     long now=Stopwatch.GetTimestamp();
                     bool animate=studio.running || (layers.Count>1 && Control.FromHandle(layers[layers.Count-1].Window) is ShutterTransition);
                     Pace(animate);
+                    // The game requests a frame at Present. Keep polling input and the lease, but do
+                    // not start a second animated capture from the input timer between game frames.
+                    if(animate && displayEvent!=null && !displayFrame && !wholePage)return;
                     if(!dirty && !wholePage && !displayFrame && now-lastPaint<Stopwatch.Frequency/(animate?12:16))return;
                     if(!animate && !dirty && !wholePage && damaged.Count==0 && layers.Count==1 && !wasPopup)return;
+                    if(!cadence.Due(now))return;
                     Capture();
                     dirty=!Publish();lastPaint=now;
                 }catch(Exception e){Report(e);if(Current(view,generation))view.Write(4,0);}finally{inFrame=false;}
@@ -365,8 +370,8 @@ namespace VoltexScope {
                     if(target!=IntPtr.Zero){
                         if(pressed!=IntPtr.Zero)Release(pressed,screen);
                         explicitEdit=Control.FromHandle(target) is TextBoxBase;
-                        pressed=target;var btn=Control.FromHandle(target) as Button;
-                        if(btn==null && !(Control.FromHandle(target) is WindowButtons)){
+                        pressed=target;var control=Control.FromHandle(target);
+                        if(!(control is Button) && !(control is RadioButton) && !(control is WindowButtons)){
                             if(target!=studio.Handle && SendMessage(target,0x84,IntPtr.Zero,XY(screen)).ToInt32()==20){
                                 pressed=IntPtr.Zero;PostMessage(target,0x10,IntPtr.Zero,IntPtr.Zero);
                             }else{
@@ -394,9 +399,10 @@ namespace VoltexScope {
                 var caption=control as WindowButtons;
                 if(caption!=null){var point=caption.PointToClient(screen);caption.BeginInvoke((Action)delegate{caption.ActivateAt(point);});return;}
                 var btn=control as Button;
-                if(btn!=null){
-                    if(btn.Enabled && btn.Visible && btn.RectangleToScreen(btn.ClientRectangle).Contains(screen))
-                        btn.BeginInvoke((Action)btn.PerformClick);
+                var radio=control as RadioButton;
+                if(btn!=null || radio!=null){
+                    if(control.Enabled && control.Visible && control.RectangleToScreen(control.ClientRectangle).Contains(screen))
+                        control.BeginInvoke(btn!=null?(Action)btn.PerformClick:(Action)radio.PerformClick);
                 }else SendMouse(w,0x202,screen,0);
             }
             static void SendMouse(IntPtr w,int message,Point screen,int flags){
