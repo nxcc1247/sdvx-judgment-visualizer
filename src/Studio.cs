@@ -261,7 +261,7 @@ namespace VoltexScope {
             Activated+=delegate{if(guard!=null)guard.FocusChanged();};
             Deactivate+=delegate{if(guard!=null)guard.FocusChanged();};
             Shown+=delegate{if(!nativePlayback)guard=new WorkspaceGuard();GuardState();if(!gameDesk && file!="--game-view"){
-                SetChart(chart,mode,false);if(file!=null && file!="--standalone")LoadPath(file);else if(!OpenLatestGame())ShowLibrary(false);}
+                SetChart(chart,mode);if(file!=null && file!="--standalone")LoadPath(file);else if(!OpenLatestGame())ShowLibrary(false);}
                 try{LocalTakes.MigrateLast();}catch(Exception e){message="旧回放迁移失败："+e.Message;}};
             timer.Interval=16;timer.Tick+=delegate{UpdateView();};timer.Start();
             playbackFrame=PlaybackFrame;
@@ -411,7 +411,7 @@ namespace VoltexScope {
                 next.CatalogChain=PreviewChain.CatalogChain(next,selection.MaxExScore);
                 Action open=delegate{
                     next.SongId=song.Id;next.Difficulty=selection.Kind;
-                    SetChart(next,"谱面预览",false);
+                    SetChart(next,"谱面预览");
                     songTitle=song.Title+"  ·  "+selection;
                     string audioIssue="";
                     try{music.Open(selection.Audio);}catch(Exception e){audioIssue=e.Message;}
@@ -438,7 +438,7 @@ namespace VoltexScope {
                 }finally{practiceDialog=null;}
             }
         }
-        void LoadPath(string file,bool privateTake=false){
+        void LoadPath(string file,bool privateTake=false,bool playFromStart=false){
             try{var c=privateTake?LocalTakes.Open(file):Readers.Load(file);
                 Song song=null;
                 if(c.SongId!=0)try{song=browser.FindSong(c.SongId);}
@@ -460,21 +460,26 @@ namespace VoltexScope {
                     }
                 }
                 if(privateTake && c.Estimated && source!=null)c.CatalogChain=PreviewChain.CatalogChain(c,difficulty.MaxExScore);
-                CloseLibrary();SetChart(c,c.AutoTiming=="game"?"游戏逐拍判定":c.AutoTiming=="scene"?"游戏回放（场景粗对时）":c.AutoTiming=="matched"?"游戏回放（打击估算对时）":c.Estimated?"估算回放":c.Replay?"判定记录":"谱面预览",false);
+                CloseLibrary();SetChart(c,c.AutoTiming=="game"?"游戏逐拍判定":c.AutoTiming=="scene"?"游戏回放（场景粗对时）":c.AutoTiming=="matched"?"游戏回放（打击估算对时）":c.Estimated?"估算回放":c.Replay?"判定记录":"谱面预览");
                 stored=privateTake;lastGameTake=privateTake?file:null;
-                if(c.PracticeSound!=""){string track=LocalTakes.PracticeAudioPath(c.PracticeSound);if(File.Exists(track))music.Open(track);else message="本机缺少这次练习的音轨。";}
-                else if(c.SongId!=0){
-                    if(difficulty!=null){
-                        songTitle=song.Title+"  ·  "+difficulty;
-                        if(difficulty.Audio!=null)music.Open(difficulty.Audio);
-                    }else message="本局回放已载入，本机曲库未找到对应音轨。";}
+                string audioPath=null;
+                if(c.PracticeSound!="")audioPath=LocalTakes.PracticeAudioPath(c.PracticeSound);
+                else if(difficulty!=null){
+                    songTitle=song.Title+"  ·  "+difficulty;
+                    audioPath=difficulty.Audio;
+                }
+                if(!string.IsNullOrEmpty(audioPath)){
+                    try{music.Open(audioPath);}
+                    catch(Exception e){message="仅播放谱面，本机音轨无法打开。"+e.Message;}
+                }else if(c.SongId!=0 || c.PracticeSound!="")message="仅播放谱面，本机曲库未找到对应音轨。";
+                if(playFromStart)TogglePlay();else UpdateView();
             }
             catch(Exception e){MessageBox.Show(this,e.Message,"打开失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
         }
-        void SetChart(Chart value,string name,bool autoPlay){
+        void SetChart(Chart value,string name){
             ClosePicture();ShowSettings(false);
             clockRate=1;
-            previewFrom=previewUntil=0;lastGameTake=null;StopMusic();music.Dispose();musicPlaying=false;songTitle=null;chart=value;stored=false;mode=name;baseTime=value.Replay?value.ReviewStart:Earliest;running=autoPlay;origin=Stopwatch.GetTimestamp();
+            previewFrom=previewUntil=0;lastGameTake=null;StopMusic();music.Dispose();musicPlaying=false;songTitle=null;chart=value;stored=false;mode=name;baseTime=0;running=false;origin=Stopwatch.GetTimestamp();
             if(value.ReferenceBpm==0 && value.Tempo!=null)value.ReferenceBpm=value.Tempo.DominantBpm(value.Duration);
             ApplyChartSpeed();LayoutReplay();
             message="在轨道上滚动滚轮可回看或前进，按住 Shift 可精细调整。";
@@ -539,7 +544,7 @@ namespace VoltexScope {
         void TogglePlay(){
             if(chart==Chart.Empty)return;
             if(running){ReadMusicClock();baseTime=At(Stopwatch.GetTimestamp());running=false;StopMusic();}
-            else{running=true;Seek(previewUntil>0 && (baseTime<previewFrom || baseTime>=previewUntil-.001)?previewFrom:baseTime>=Duration-.001?Earliest:baseTime);}
+            else{running=true;Seek(previewUntil>0 && (baseTime<previewFrom || baseTime>=previewUntil-.001)?previewFrom:baseTime>=Duration-.001?0:baseTime);}
             UpdateView();
         }
         void SaveLocal(){
@@ -558,7 +563,7 @@ namespace VoltexScope {
                     var open=new Button{Dock=DockStyle.Bottom,Height=36,Text="观看回放",DialogResult=DialogResult.OK};
                     f.Controls.Add(list);f.Controls.Add(open);f.AcceptButton=open;list.DoubleClick+=delegate{f.DialogResult=DialogResult.OK;};
                     Motion.FadeIn(f);
-                    if(f.ShowDialog(this)==DialogResult.OK && list.SelectedIndex>=0)LoadPath(paths[list.SelectedIndex],true);
+                    if(f.ShowDialog(this)==DialogResult.OK && list.SelectedIndex>=0)LoadPath(paths[list.SelectedIndex],privateTake:true,playFromStart:true);
                 }
             }catch(Exception e){message="无法读取本机回放："+e.Message;}
         }

@@ -308,14 +308,6 @@ namespace VoltexScope {
             for (int i = lo; i < Notes.Count && Notes[i].Time <= end; i++)
                 if (Notes[i].End >= start) yield return Notes[i];
         }
-        public double ReviewStart {get{
-            var down=Actions.FirstOrDefault(a=>a.Down);
-            var turn=KnobTrace.FirstOrDefault(k=>k.State.Left.Direction!=0 || k.State.Right.Direction!=0);
-            var hit=Notes.FirstOrDefault(n=>n.Hit.HasValue);
-            double first=down!=null?down.Time:hit!=null?hit.Time:0;
-            if(turn.State.Left.Direction!=0 || turn.State.Right.Direction!=0)first=down==null && hit==null?turn.Time:Math.Min(first,turn.Time);
-            return Math.Max(Keys.Count==0?0:Math.Min(0,Keys[0].Time),first-.25);
-        }}
         internal bool RestoreCameraFrom(Chart source){
             if(VoxHash!=""){
                 if(!string.Equals(VoxHash,source.VoxHash,StringComparison.OrdinalIgnoreCase))return false;
