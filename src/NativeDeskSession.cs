@@ -28,6 +28,10 @@ namespace VoltexScope {
         struct Rect {public int Left,Top,Right,Bottom;}
         readonly Action<int,int> clicked;
         readonly int game;
+        internal Action<int> Wheel {get;set;}
+        internal bool Held {get{return held;}}
+        bool editing,f11;
+        readonly System.Collections.Generic.Queue<int> characters=new System.Collections.Generic.Queue<int>();
         int lastClick,lastX,lastY;
         bool lastWasRaw,held;
         const int Size=64,Input=0xff;
@@ -38,6 +42,42 @@ namespace VoltexScope {
             CreateHandle(new CreateParams{Parent=new IntPtr(-3)});
             Registered=RegisterRawInputDevices(new[]{new Device{Page=1,Usage=2,Flags=0x100,Target=Handle}},1,
                 (uint)Marshal.SizeOf(typeof(Device)));
+        }
+        [DllImport("user32",CharSet=CharSet.Unicode)] static extern int ToUnicodeEx(uint key,uint scan,byte[] state,System.Text.StringBuilder text,int size,uint flags,IntPtr layout);
+        [DllImport("user32")] static extern IntPtr GetKeyboardLayout(uint thread);
+        [DllImport("user32")] static extern short GetKeyState(int key);
+        bool GameHasFocus(){
+            uint pid;GetWindowThreadProcessId(GameWorkspace.GetForegroundWindow(),out pid);return pid==game;
+        }
+        internal void EditKeys(MemoryMappedViewAccessor view){
+            bool active=GameHasFocus();
+            bool next=active && view.ReadInt32(88)!=0;
+            if(editing!=next){
+                var device=new Device{Page=1,Usage=6,Flags=next?0x100u:1u,Target=next?Handle:IntPtr.Zero};
+                editing=RegisterRawInputDevices(new[]{device},1,(uint)Marshal.SizeOf(typeof(Device))) && next;
+                characters.Clear();
+            }
+            if(editing && characters.Count>0 && view.ReadInt32(100)==view.ReadInt32(92)){
+                view.Write(96,characters.Dequeue());view.Write(92,unchecked(view.ReadInt32(92)+1));
+            }
+            bool key=active && (GetAsyncKeyState(0x7a)&0x8000)!=0;
+            if(key && !f11)view.Write(104,unchecked(view.ReadInt32(104)+1));
+            f11=key;
+        }
+        void TextKey(int header){
+            if(!editing || !GameHasFocus() || characters.Count>64 || (Marshal.ReadInt16(buffer,header+2)&1)!=0)return;
+            uint key=(ushort)Marshal.ReadInt16(buffer,header+6);
+            if(key==8){characters.Enqueue(-3);return;}
+            if((GetAsyncKeyState(17)&0x8000)!=0){
+                if(key==86)characters.Enqueue(-1);else if(key==65)characters.Enqueue(-2);
+                return;
+            }
+            if(key<32 || key>=112 && key<=135 || (GetAsyncKeyState(18)&0x8000)!=0)return;
+            var state=new byte[256];state[16]=(byte)((GetAsyncKeyState(16)&0x8000)!=0?128:0);state[20]=(byte)(GetKeyState(20)&1);
+            var text=new System.Text.StringBuilder(8);uint pid;
+            uint thread=GetWindowThreadProcessId(GameWorkspace.GetForegroundWindow(),out pid);
+            int n=ToUnicodeEx(key,(ushort)Marshal.ReadInt16(buffer,header),state,text,text.Capacity,4,GetKeyboardLayout(thread));
+            for(int i=0;i<n && i<text.Length;i++)if(!char.IsControl(text[i]))characters.Enqueue(text[i]);
         }
         void Click(bool raw){
             IntPtr window=GameWorkspace.GetForegroundWindow();uint pid;
@@ -65,7 +105,8 @@ namespace VoltexScope {
                     Marshal.ReadInt32(buffer)==0){
                     int buttons=Marshal.ReadInt16(buffer,(int)header+4);
                     if((buttons&(SystemInformation.MouseButtonsSwapped?4:1))!=0)Click(true);
-                }
+                    if((buttons&0x400)!=0 && Wheel!=null && GameHasFocus())Wheel(Marshal.ReadInt16(buffer,(int)header+6));
+                }else if(received!=uint.MaxValue && received>=header+16 && Marshal.ReadInt32(buffer)==1)TextKey((int)header);
             }
             base.WndProc(ref message);
         }

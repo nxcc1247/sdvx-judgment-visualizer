@@ -243,7 +243,7 @@ namespace VoltexScope {
             list.ClearRows();layer.Dirty();Invalidate();
             if(active && preview.Enabled)delay.Start();
         }
-        internal static Image LoadImage(string file,int size){
+        static Image LoadImage(string file,int size){
             if(file==null)return null;
             try{using(var image=Image.FromFile(file))return size==0?new Bitmap(image):new Bitmap(image,size,size);}
             catch(ArgumentException){return null;}catch(IOException){return null;}catch(OutOfMemoryException){return null;}

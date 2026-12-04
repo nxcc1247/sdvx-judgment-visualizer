@@ -31,8 +31,9 @@ try{
     $pixels.ReleaseMutex();$hasLock=$false
     Wait-Frame 720 1280
     $view.Write(16,1920);$view.Write(20,1080);Wait-Frame 1280 720
-    # Click the upper-right return button in the landscape layout.
-    $view.Write(48,9500);$view.Write(52,500);$view.Write(44,1)
+    $view.Write(36,9840);$view.Write(40,180)
+    # The original workbench close button returns to the game.
+    $view.Write(48,9840);$view.Write(52,180);$view.Write(44,1)
     if(!$player.WaitForExit(5000) -or $player.ExitCode -ne 0 -or $view.ReadInt32(4) -ne 0){throw 'Return to game failed.'}
     'Native workbench passed: contended frame, portrait, landscape, and return.'
 }finally{

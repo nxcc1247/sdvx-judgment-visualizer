@@ -50,17 +50,19 @@ namespace VoltexScope {
             if(seek.Capture)seek.Capture=false;
             trackFullscreen=on;landscapeSide=portraitSide=null;gameInputs.Capture=false;
             highway.DetachedInputs=on;
-            WindowState=FormWindowState.Normal;
-            FormBorderStyle=on?FormBorderStyle.None:beforeFullscreenBorder;
-            if(on || (gameDesk && beforeFullscreenBorder==FormBorderStyle.None))Bounds=screen.Bounds;
-            else if(screen.WorkingArea==previousWorkArea)Bounds=beforeFullscreenBounds;
-            else{
-                var area=screen.WorkingArea;
-                int w=Math.Min(beforeFullscreenBounds.Width,area.Width),h=Math.Min(beforeFullscreenBounds.Height,area.Height);
-                Bounds=new Rectangle(Math.Max(area.Left,Math.Min(area.Right-w,beforeFullscreenBounds.X)),
-                    Math.Max(area.Top,Math.Min(area.Bottom-h,beforeFullscreenBounds.Y)),w,h);
+            if(!nativePlayback){
+                WindowState=FormWindowState.Normal;
+                FormBorderStyle=on?FormBorderStyle.None:beforeFullscreenBorder;
+                if(on || (gameDesk && beforeFullscreenBorder==FormBorderStyle.None))Bounds=screen.Bounds;
+                else if(screen.WorkingArea==previousWorkArea)Bounds=beforeFullscreenBounds;
+                else{
+                    var area=screen.WorkingArea;
+                    int w=Math.Min(beforeFullscreenBounds.Width,area.Width),h=Math.Min(beforeFullscreenBounds.Height,area.Height);
+                    Bounds=new Rectangle(Math.Max(area.Left,Math.Min(area.Right-w,beforeFullscreenBounds.X)),
+                        Math.Max(area.Top,Math.Min(area.Bottom-h,beforeFullscreenBounds.Y)),w,h);
+                }
+                if(!on)WindowState=beforeFullscreenState;
             }
-            if(!on)WindowState=beforeFullscreenState;
             foreach(var panel in new Control[]{leftPanel,settingsPanel})Motion.Stop(panel,false);
             if(on){openDrawers.Clear();trackHost.BringToFront();ActiveControl=null;}
             foreach(Control c in new Control[]{libraryButton,takesButton,settings,softwareButton,fullButton,play,clockText,statusLine})
@@ -283,7 +285,7 @@ namespace VoltexScope {
 
         // Switches pages under the game-style shutter when the window can be captured; otherwise switches at once.
         void Transition(ShutterCard card,Action change){
-            var shot=ShutterTransition.Allowed && !showingGame && root.IsHandleCreated?ShutterTransition.Snapshot(this):null;
+            var shot=ShutterTransition.Allowed && !showingGame && root.IsHandleCreated?(nativeSnapshot==null?ShutterTransition.Snapshot(this):nativeSnapshot()):null;
             ShutterTransition.Play(this,shot,card,change);
         }
 

@@ -157,6 +157,7 @@ namespace VoltexScope {
             Present();
         }
         // Pixel-for-pixel copy at x (the bitmaps' resolution may differ from the surface's, so no unscaled drawing).
+        internal void DrawInto(Graphics output,Point origin){output.DrawImageUnscaled(surface,origin);}
         void Blit(Bitmap image,int x){g.DrawImage(image,new Rectangle(x,0,image.Width,image.Height),0,0,image.Width,image.Height,GraphicsUnit.Pixel);}
         // Wash, bloom and light streak at the moment the doors meet. The wash and the bloom are smooth gradients, so they
         // are drawn at a quarter of the window's resolution and copied up without filtering (GDI+ filtering of a picture

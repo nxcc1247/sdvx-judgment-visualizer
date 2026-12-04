@@ -237,8 +237,10 @@ namespace VoltexScope {
         protected override void OnMouseLeave(EventArgs e){hover=-1;Invalidate();base.OnMouseLeave(e);}
         protected override void OnMouseClick(MouseEventArgs e){
             base.OnMouseClick(e);
-            if(e.Button!=MouseButtons.Left)return;
-            switch(Index(e.Location)){
+            if(e.Button==MouseButtons.Left)ActivateAt(e.Location);
+        }
+        internal void ActivateAt(Point location){
+            switch(Index(location)){
                 case 0:form.WindowState=FormWindowState.Minimized;break;
                 case 1:form.WindowState=form.WindowState==FormWindowState.Maximized?FormWindowState.Normal:FormWindowState.Maximized;break;
                 case 2:form.Close();break;

@@ -6,28 +6,31 @@ namespace VoltexScope {
     // Hosts the play-screen renderer. The portrait 1080x1920 scene is scaled to fit and centred in the control.
     internal sealed class GameView : Control {
         readonly GameSkin skin;
+        readonly bool offscreenLayout;
         GameScene scene;
         IntPtr dc,rc;
         Frame current;
         internal Chart Chart;
         internal HudInfo Info=new HudInfo();
         internal bool Failed {get;private set;}
+        internal void UseStraightTrack(){Failed=true;}
         readonly FramePacer pacer;
-        internal GameView(GameSkin skin){
-            this.skin=skin;
+        internal GameView(GameSkin skin,bool offscreenLayout=false){
+            this.skin=skin;this.offscreenLayout=offscreenLayout;
             SetStyle(ControlStyles.Opaque|ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint,true);
             DoubleBuffered=false;BackColor=Color.Black;TabStop=false;
             pacer=new FramePacer(this);VisibleChanged+=delegate{Schedule();};
         }
         protected override void Dispose(bool disposing){if(disposing)pacer.Dispose();base.Dispose(disposing);}
         // A moving frame repaints once per display refresh through the pacer; a still frame repaints when it changes.
-        void Schedule(){pacer.Update(IsHandleCreated && Visible && current!=null && current.Moving);}
+        void Schedule(){pacer.Update(!offscreenLayout && IsHandleCreated && Visible && current!=null && current.Moving);}
         protected override CreateParams CreateParams {
             get{var p=base.CreateParams;p.ClassStyle|=0x20;return p;} // CS_OWNDC keeps one device context for the GL surface
         }
         internal Frame Current {get{return current;}set{current=value;Schedule();if(!pacer.Animating)Invalidate();}}
         protected override void OnHandleCreated(EventArgs e){
             base.OnHandleCreated(e);
+            if(offscreenLayout)return;
             dc=GL.GetDC(Handle);rc=GL.CreateContext(dc);
             if(rc==IntPtr.Zero){Failed=true;return;}
             scene=new GameScene(skin);Schedule();
