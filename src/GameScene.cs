@@ -28,6 +28,7 @@ namespace VoltexScope {
         readonly GameSkin skin;
         readonly Dictionary<string,GlTexture> textures=new Dictionary<string,GlTexture>();
         readonly Dictionary<string,GlTexture> labels=new Dictionary<string,GlTexture>();
+        readonly float trackAnisotropy=GL.TrackAnisotropy();
         float pixelScale=1;
         internal string Controller="game_nemsys/nemsys_0047";
         internal GameScene(GameSkin skin){this.skin=skin;}
@@ -65,7 +66,8 @@ namespace VoltexScope {
             GlTexture t;
             if(textures.TryGetValue(id,out t))return t;
             var bmp=skin.Image(id);
-            t=bmp==null?null:new GlTexture{Id=GL.Upload(bmp,repeat),W=bmp.Width,H=bmp.Height};
+            float filtering=id.StartsWith(Notes,StringComparison.Ordinal) || id.StartsWith(Lane,StringComparison.Ordinal)?trackAnisotropy:1;
+            t=bmp==null?null:new GlTexture{Id=GL.Upload(bmp,repeat,filtering),W=bmp.Width,H=bmp.Height};
             textures[id]=t;return t;
         }
         GlTexture File(string path){
@@ -168,6 +170,7 @@ namespace VoltexScope {
         }
 
         internal void Draw(Frame f,Chart chart,HudInfo info,float scale){
+            scale=Math.Max(1,scale);
             if(Math.Abs(scale-pixelScale)>.01f){foreach(var l in labels.Values){int id=l.Id;GL.glDeleteTextures(1,ref id);}labels.Clear();pixelScale=scale;}
             double now=f.ScreenTime,origin=f.Units(now,Frame.GameLaneUnits);
             Func<double,float> vOf=t=>1-f.ScrollDepth(t,origin,Frame.GameLaneUnits);
@@ -179,12 +182,13 @@ namespace VoltexScope {
             DrawTrack();
             if(source!=null)DrawBarLines(source.Measures,f,now,vOf);
             var pressed=f.ButtonMaskAt(now);
+            if(f.Review && source!=null)pressed&=source.PreviewMaskAt(now);
             Add();
-            for(int lane=0;!f.Review && lane<6;lane++)if((pressed&1<<lane)!=0){float u=LaneU(lane),half=lane<4?.5f:1f;
+            for(int lane=0;lane<6;lane++)if((pressed&1<<lane)!=0){float u=LaneU(lane),half=lane<4?.5f:1f;
                 GL.glColor4f(1,1,1,.55f);FloorQuad(Tex(Lane+"beam_gre"),u-half,u+half,0,.35f);}
             GL.glColor4f(1,1,1,1);Alpha();
-            DrawNotes(f,now,vOf);
-            DrawLasers(f,f.TimeAt(origin-Frame.GameLaneUnits*LaserLead/LaserReach,Frame.GameLaneUnits),laserV);
+            DrawNotes(f,now,vOf,pressed);
+            DrawLasers(f,now,f.TimeAt(origin-Frame.GameLaneUnits*LaserLead/LaserReach,Frame.GameLaneUnits),laserV);
             if(f.Review)DrawReview(f,vOf);
             DrawLine();
             DrawCursors(f,now,laserV);
@@ -272,16 +276,17 @@ namespace VoltexScope {
         // ChipDepth + ChipGrowth * depth along the lane, centred on the note's time, so a chip is about 0.014 of the
         // lane long at the judgement line and 0.027 at depth 0.45; the bar line of the same time runs through its middle.
         const float ChipDepth=.0136f,ChipGrowth=.029f;
-        void DrawNotes(Frame f,double now,Func<double,float> vOf){
+        void DrawNotes(Frame f,double now,Func<double,float> vOf,int pressed){
             foreach(var fx in new[]{true,false}){
                 foreach(var n in f.Notes.Where(n=>!n.Segment && !n.Tick && n.Lane<6 && (n.Lane>=4)==fx).OrderByDescending(n=>n.Time)){
                     float u=LaneU(n.Lane),half=fx?1f:.5f,v0=Math.Max(near,vOf(n.Time)),v1=Math.Min(1f,vOf(n.End));
                     if(v1<near || v0>1)continue;
-                    if(n.End>n.Time && !f.Review){
-                        bool holding=n.Time<now && n.End>now;
+                    if(n.End>n.Time){
+                        if(n.End<=now)continue;
+                        bool holding=n.Time<now && (pressed&(1<<n.Lane))!=0;
                         var body=Tex(Notes+(fx?(holding?"notes_FX_long_onlp":"notes_FX_long_lp"):(holding?"notes_BT_long_onlp":"notes_BT_long_lp")));
                         float bw=fx?.98f:.46f;GL.glColor4f(1,1,1,fx?.7f:.9f);FloorQuad(body,u-bw,u+bw,Math.Max(0,v0),v1);GL.glColor4f(1,1,1,1);
-                    }else if(n.Time>=now-.01 || f.Review){
+                    }else if(n.Time>=now-.01){
                         float cv=vOf(n.Time);
                         if(cv<near || cv>1)continue;
                         float reach=(ChipDepth+ChipGrowth*cv)/2;
@@ -304,9 +309,8 @@ namespace VoltexScope {
         // has it, so the top MarkLineRows draw at MarkLineAlpha.
         const float MarkFar=.009f,MarkNear=.105f,MarkWidth=1.7f,MarkSpread=1.053f,MarkLineRows=20f/112,MarkLineAlpha=.5f;
         // atLine: the time whose part of a laser lies on the judgement line.
-        void DrawLasers(Frame f,double atLine,Func<double,float> vOf){
+        void DrawLasers(Frame f,double now,double atLine,Func<double,float> vOf){
             Add();
-            double now=f.ScreenTime;
             foreach(int lane in new[]{6,7}){
                 var segments=f.Lasers.Where(s=>s.Lane==lane).OrderBy(s=>s.Time).ThenBy(s=>s.End).ToList();
                 // A laser is a run of segments, each starting where the previous one ends.

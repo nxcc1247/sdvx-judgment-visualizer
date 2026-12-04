@@ -66,17 +66,87 @@ namespace VoltexScope {
             if(address!=-1 && (address<0 || address>3))Marshal.GetDelegateForFunctionPointer<SwapIntervalProc>(swap)(1);
             return rc;
         }
-        internal static int Upload(Bitmap bmp,bool repeat){
+        [DllImport(L)] static extern IntPtr glGetString(int name);
+        [DllImport(L)] static extern void glGetFloatv(int name,out float value);
+        [DllImport(L)] static extern void glTexParameterf(int target,int name,float value);
+        internal static float TrackAnisotropy(){
+            string extensions=" "+Marshal.PtrToStringAnsi(glGetString(0x1f03))+" ";
+            if(!extensions.Contains(" GL_EXT_texture_filter_anisotropic ") &&
+                !extensions.Contains(" GL_ARB_texture_filter_anisotropic "))return 1;
+            float limit;glGetFloatv(0x84ff,out limit);return Math.Min(4,limit);
+        }
+        internal static int Upload(Bitmap bmp,bool repeat,float anisotropy=1){
             var d=bmp.LockBits(new Rectangle(0,0,bmp.Width,bmp.Height),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
             try{
                 int id;glGenTextures(1,out id);glBindTexture(TEXTURE_2D,id);
                 glTexParameteri(TEXTURE_2D,GENERATE_MIPMAP,1);
                 glTexParameteri(TEXTURE_2D,TEXTURE_MIN_FILTER,LINEAR_MIPMAP_LINEAR);glTexParameteri(TEXTURE_2D,TEXTURE_MAG_FILTER,LINEAR);
+                if(anisotropy>1)glTexParameterf(TEXTURE_2D,0x84fe,anisotropy);
                 int wrap=repeat?REPEAT:CLAMP_TO_EDGE;
                 glTexParameteri(TEXTURE_2D,TEXTURE_WRAP_S,wrap);glTexParameteri(TEXTURE_2D,TEXTURE_WRAP_T,wrap);
                 glTexImage2D(TEXTURE_2D,0,RGBA,bmp.Width,bmp.Height,0,BGRA,UNSIGNED_BYTE,d.Scan0);
                 return id;
             }finally{bmp.UnlockBits(d);}
+        }
+    }
+
+    // Render small play screens at higher resolution, then resolve on the GPU before
+    // SwapBuffers or native fullscreen readback. Large screens keep all their pixels.
+    internal sealed class SceneTarget : IDisposable {
+        const int Framebuffer=0x8D40,ReadFramebuffer=0x8CA8,DrawFramebuffer=0x8CA9,
+            Renderbuffer=0x8D41,ColorAttachment=0x8CE0,Rgba8=0x8058,Complete=0x8CD5;
+        delegate void Gen(int count,out int id);
+        delegate void Bind(int target,int id);
+        delegate void Delete(int count,ref int id);
+        delegate void Storage(int target,int format,int w,int h);
+        delegate void Attach(int target,int point,int type,int id);
+        delegate int Status(int target);
+        delegate void Blit(int x0,int y0,int x1,int y1,int dx0,int dy0,int dx1,int dy1,int mask,int filter);
+        static T Proc<T>(string name) where T:class {
+            var address=GL.wglGetProcAddress(name);long n=address.ToInt64();
+            return n==-1 || n>=0 && n<=3?null:Marshal.GetDelegateForFunctionPointer(address,typeof(T)) as T;
+        }
+        readonly Gen genFrame=Proc<Gen>("glGenFramebuffers"),genBuffer=Proc<Gen>("glGenRenderbuffers");
+        readonly Delete deleteFrame=Proc<Delete>("glDeleteFramebuffers"),deleteBuffer=Proc<Delete>("glDeleteRenderbuffers");
+        readonly Bind bindFrame=Proc<Bind>("glBindFramebuffer"),bindBuffer=Proc<Bind>("glBindRenderbuffer");
+        readonly Storage storage=Proc<Storage>("glRenderbufferStorage");
+        readonly Attach attach=Proc<Attach>("glFramebufferRenderbuffer");
+        readonly Status status=Proc<Status>("glCheckFramebufferStatus");
+        readonly Blit blit=Proc<Blit>("glBlitFramebuffer");
+        int frame,buffer;Size size;
+        bool available,active;
+        internal SceneTarget(){
+            available=genFrame!=null && genBuffer!=null && deleteFrame!=null && deleteBuffer!=null &&
+                bindFrame!=null && bindBuffer!=null && storage!=null && attach!=null && status!=null && blit!=null;
+        }
+        internal Size Begin(Size output){
+            active=false;
+            if(!available || output.Width<2 || output.Height<2)return output;
+            double scale=Math.Min(2,Math.Sqrt((double)GameScene.W*GameScene.H/output.Width/output.Height));
+            if(scale<=1){if(frame!=0)Dispose();return output;}
+            var wanted=new Size((int)Math.Round(output.Width*scale),(int)Math.Round(output.Height*scale));
+            if(wanted!=size){
+                if(frame==0){genFrame(1,out frame);genBuffer(1,out buffer);}
+                bindFrame(Framebuffer,frame);bindBuffer(Renderbuffer,buffer);
+                storage(Renderbuffer,Rgba8,wanted.Width,wanted.Height);
+                attach(Framebuffer,ColorAttachment,Renderbuffer,buffer);bindBuffer(Renderbuffer,0);
+                if(frame==0 || buffer==0 || status(Framebuffer)!=Complete){
+                    bindFrame(Framebuffer,0);Dispose();available=false;return output;
+                }
+                size=wanted;
+            }else bindFrame(Framebuffer,frame);
+            active=true;return size;
+        }
+        internal void Resolve(Size output){
+            if(!active)return;
+            bindFrame(DrawFramebuffer,0);
+            blit(0,0,size.Width,size.Height,0,0,output.Width,output.Height,GL.COLOR_BUFFER_BIT,GL.LINEAR);
+            bindFrame(ReadFramebuffer,0);active=false;
+        }
+        public void Dispose(){
+            if(frame!=0){deleteFrame(1,ref frame);frame=0;}
+            if(buffer!=0){deleteBuffer(1,ref buffer);buffer=0;}
+            size=Size.Empty;active=false;
         }
     }
 

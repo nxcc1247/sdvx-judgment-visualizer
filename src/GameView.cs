@@ -8,6 +8,7 @@ namespace VoltexScope {
         readonly GameSkin skin;
         readonly bool offscreenLayout;
         GameScene scene;
+        SceneTarget target;
         IntPtr dc,rc;
         Frame current;
         internal Chart Chart;
@@ -25,7 +26,7 @@ namespace VoltexScope {
         // A moving frame repaints once per display refresh through the pacer; a still frame repaints when it changes.
         void Schedule(){pacer.Update(!offscreenLayout && IsHandleCreated && Visible && current!=null && current.Moving);}
         protected override CreateParams CreateParams {
-            get{var p=base.CreateParams;p.ClassStyle|=0x20;return p;} // CS_OWNDC keeps one device context for the GL surface
+            get{var p=base.CreateParams;p.ClassStyle|=0x20;p.Style|=0x04000000;return p;} // CS_OWNDC keeps one device context for the GL surface
         }
         internal Frame Current {get{return current;}set{current=value;Schedule();if(!pacer.Animating)Invalidate();}}
         protected override void OnHandleCreated(EventArgs e){
@@ -33,11 +34,12 @@ namespace VoltexScope {
             if(offscreenLayout)return;
             dc=GL.GetDC(Handle);rc=GL.CreateContext(dc);
             if(rc==IntPtr.Zero){Failed=true;return;}
-            scene=new GameScene(skin);Schedule();
+            scene=new GameScene(skin);target=new SceneTarget();Schedule();
         }
         protected override void OnHandleDestroyed(EventArgs e){
             if(rc!=IntPtr.Zero){
                 GL.wglMakeCurrent(dc,rc);
+                if(target!=null){target.Dispose();target=null;}
                 if(scene!=null){scene.Dispose();scene=null;}
                 GL.wglMakeCurrent(IntPtr.Zero,IntPtr.Zero);GL.wglDeleteContext(rc);rc=IntPtr.Zero;
             }
@@ -60,10 +62,12 @@ namespace VoltexScope {
         static extern void ReadPixels(int x,int y,int width,int height,int format,int type,IntPtr pixels);
         void DrawScene(bool topDown=false){
             GL.wglMakeCurrent(dc,rc);
-            int cw=ClientSize.Width,ch=ClientSize.Height;
+            Size output=ClientSize;
+            Size render=target.Begin(output);
+            int cw=render.Width,ch=render.Height;
             GL.glViewport(0,0,cw,ch);GL.glClearColor(0,0,0,1);GL.glClear(GL.COLOR_BUFFER_BIT);
             if(current!=null){
-                var stage=PlaybackLayout.Fit(ClientSize,GameScene.ScreenSize);
+                var stage=PlaybackLayout.Fit(render,GameScene.ScreenSize);
                 GL.glViewport(stage.X,topDown?stage.Y:ch-stage.Bottom,stage.Width,stage.Height);
                 GL.glMatrixMode(GL.PROJECTION);GL.glLoadIdentity();GL.glOrtho(0,GameScene.W,topDown?0:GameScene.H,topDown?GameScene.H:0,-1,1);
                 GL.glMatrixMode(GL.MODELVIEW);GL.glLoadIdentity();
@@ -71,7 +75,7 @@ namespace VoltexScope {
                 GL.glBlendFunc(GL.SRC_ALPHA,GL.ONE_MINUS_SRC_ALPHA);
                 scene.Draw(current,Chart,Info,stage.Height/GameScene.H);
             }
-
+            target.Resolve(output);
         }
     }
 }

@@ -1,6 +1,35 @@
 // Adapter for the reported ticks of the pinned sdvx_accuracy source build.
 // Called under the provider's existing per-song lock. No game pointers are exported.
 namespace workbench {
+// Referee results often share pages. Reuse successful checks only within a
+// single locked traversal, and require the entire requested span to fit.
+struct ReadableRanges {
+    struct Range { uintptr_t first = 0, end = 0; };
+    Range recent[16]{};
+    unsigned used = 0, next = 0;
+    bool operator()(const void* ptr, size_t bytes) {
+        const uintptr_t address = reinterpret_cast<uintptr_t>(ptr);
+        for (unsigned i = 0; i < used; ++i) {
+            const Range& range = recent[i];
+            if (address >= range.first && address < range.end && bytes <= range.end - address)
+                return true;
+        }
+        MEMORY_BASIC_INFORMATION info{};
+        if (!is_readable(ptr, bytes, &info)) return false;
+        const uintptr_t first = reinterpret_cast<uintptr_t>(info.BaseAddress), end = first + info.RegionSize;
+        for (unsigned i = 0; i < used; ++i) {
+            if (recent[i].end == end) {
+                recent[i].first = std::min(recent[i].first, first);
+                return true;
+            }
+        }
+        recent[next] = {first, end};
+        if (used < 16) ++used;
+        next = (next + 1) % 16;
+        return true;
+    }
+};
+
 static constexpr DWORD capacity = 2 * 1024 * 1024;
 static HANDLE mapping = nullptr;
 static unsigned char* buffer = nullptr;

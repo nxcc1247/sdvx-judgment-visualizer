@@ -27,7 +27,11 @@ function Insert-Bridge([string]$token,[string]$replacement) {
     $script:source=$script:source.Replace($token,$replacement)
 }
 $include=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'accuracy/WorkbenchGrades.inl'))
+Insert-Bridge 'static bool is_readable(const void* ptr, size_t bytes = 8)' 'static bool is_readable(const void* ptr, size_t bytes = 8, MEMORY_BASIC_INFORMATION* region = nullptr)'
+Insert-Bridge 'return (addr + bytes) <= region_end;' "if (addr >= region_end || bytes > region_end - addr) return false;`n    if (region) *region = mbi;`n    return true;"
 Insert-Bridge 'static void load_chart_and_notes_locked(' ($include+"`nstatic void load_chart_and_notes_locked(")
+$syncBegin='static void sync_referee_judgements_locked(void* referee) {'
+Insert-Bridge $syncBegin ($syncBegin+"`n    workbench::ReadableRanges is_readable;")
 Insert-Bridge 'g_state.last_world = world;' "workbench::begin();`n    g_state.last_world = world;"
 Insert-Bridge 'g_state.current_time_sec = ref_now;' "g_state.current_time_sec = ref_now;`n        workbench::clock(ref_now);"
 Insert-Bridge 'sync_referee_judgements_locked(referee);' "sync_referee_judgements_locked(referee);`n        if (g_state.stats.total_ticks == g_state.stats.judged_ticks) workbench::publish();"
@@ -35,12 +39,14 @@ Insert-Bridge "if (res) {`n        std::lock_guard<std::mutex> lock(g_state.mute
 Insert-Bridge "g_state.in_result_scene = true;`n    }`n    log_msg" "g_state.in_result_scene = true;`n        workbench::publish();`n    }`n    log_msg"
 # A repeated selection of the same difficulty may reuse the provider's world and vector addresses.
 Insert-Bridge "g_state.in_result_scene = false;`n    }`n    log_msg" "g_state.in_result_scene = false;`n        g_state.last_world = nullptr;`n    }`n    log_msg"
-# Only the total and the number of judged ticks are needed by the headless reporter.
+# Chart load initialises the counts. Keep them exact when grades are revised or
+# previously unknown ticks appear, without recounting the whole song every frame.
+$assign='tk.grade = (r.grade <= 10) ? r.grade : 0;'
+Insert-Bridge $assign ("const auto old_grade = tk.grade;`n                        "+$assign+"`n                        if (!old_grade && tk.grade) ++g_state.stats.judged_ticks;`n                        if (old_grade && !tk.grade) --g_state.stats.judged_ticks;")
+Insert-Bridge 'size_t new_idx = g_state.ticks.size();' "++g_state.stats.judged_ticks;`n                        size_t new_idx = g_state.ticks.size();"
 $endOfSync="    recompute_stats_locked();`n}`n`nusing WorldUpdateFn"
 $counts=@'
     g_state.stats.total_ticks = static_cast<uint32_t>(g_state.ticks.size());
-    g_state.stats.judged_ticks = static_cast<uint32_t>(std::count_if(
-        g_state.ticks.begin(), g_state.ticks.end(), [](const TrackedTick& tick) { return tick.grade != 0; }));
 }
 
 using WorldUpdateFn

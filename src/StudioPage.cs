@@ -48,8 +48,7 @@ namespace VoltexScope {
                 beforeFullscreenBounds=WindowState==FormWindowState.Normal?Bounds:RestoreBounds;
             }
             if(seek.Capture)seek.Capture=false;
-            trackFullscreen=on;landscapeSide=portraitSide=null;gameInputs.Capture=false;
-            highway.DetachedInputs=on;
+            trackFullscreen=on;gameInputs.Capture=false;
             if(!nativePlayback){
                 WindowState=FormWindowState.Normal;
                 FormBorderStyle=on?FormBorderStyle.None:beforeFullscreenBorder;
@@ -81,34 +80,18 @@ namespace VoltexScope {
         int drawer; // 0 closed, 1 settings, 2 review
         bool layoutGame;
         InputSide gameSide=InputSide.Hidden;
-        const float SideGutter=24,InputWidth=360;
-        float GameLayoutWidth {get{return GameScene.W+(gameSide==InputSide.Hidden?0:2*(SideGutter+InputWidth));}}
+        Rectangle MainTrackBounds(){
+            return layoutGame?PlaybackLayout.Fit(trackHost.ClientSize,GameScene.ScreenSize):
+                Highway.WorkbenchBounds(trackHost.ClientSize,trackFullscreen);
+        }
         void LayoutTrackViews(){
-            if(trackFullscreen){
-                var area=trackHost.ClientSize;
-                var main=layoutGame?PlaybackLayout.Fit(area,GameScene.ScreenSize):Highway.WorkbenchBounds(area,true);
-                highway.Bounds=main;
-                if(gameView!=null)gameView.Bounds=main;
-                if(gameSide!=InputSide.Hidden){
-                    float lineFraction=layoutGame?GameScene.CritY/GameScene.H:Highway.WorkbenchJudgeFraction;
-                    var box=PlaybackLayout.FloatingInput(area,main,gameSide,lineFraction,FloatedSide);
-                    gameInputs.InputJudge=PlaybackLayout.InputJudge(box.Height);gameInputs.Bounds=box;
-                    gameInputs.BringToFront();
-                }
-                return;
-            }
-            highway.Bounds=Highway.WorkbenchBounds(trackHost.ClientSize);
-            if(gameView==null || !layoutGame)return;
-            float scale=Math.Min(trackHost.Width/GameLayoutWidth,trackHost.Height/GameScene.H);
-            int w=(int)Math.Round(GameScene.W*scale),h=(int)Math.Round(GameScene.H*scale);
-            var stage=new Rectangle((trackHost.Width-w)/2,(trackHost.Height-h)/2,w,h);
-            gameView.Bounds=stage;
+            var main=MainTrackBounds();
+            if(layoutGame && gameView!=null)gameView.Bounds=main;
+            else highway.Bounds=main;
             if(gameSide==InputSide.Hidden)return;
-            int gap=(int)Math.Round(SideGutter*scale),sw=(int)Math.Round(InputWidth*scale);
-            int top=stage.Top+(int)Math.Round(GameScene.FarY*scale),judge=stage.Top+(int)Math.Round(GameScene.CritY*scale);
-            int tail=(int)Math.Round((judge-top)*.21);
-            gameInputs.InputJudge=judge-top;
-            gameInputs.SetBounds(gameSide==InputSide.Left?stage.Left-gap-sw:stage.Right+gap,top,sw,judge-top+tail);
+            var box=PlaybackLayout.FloatingInput(main,gameSide,FloatedSide);
+            gameInputs.InputJudge=PlaybackLayout.InputJudge(box.Height);
+            gameInputs.Bounds=box;gameInputs.BringToFront();
         }
 
         ReviewDigest digest=ReviewDigest.Empty;Chart digestChart;bool digestStrict;
@@ -119,14 +102,16 @@ namespace VoltexScope {
             StyleButton(fullButton,"全屏",delegate{SetTrackFullscreen(true);});
             fullButton.AccessibleDescription="F11 进入或退出全屏，Esc 退出";
             gameInputs.MouseDown+=delegate(object sender,MouseEventArgs e){
-                if(trackFullscreen && e.Button==MouseButtons.Left){dragAnchor=e.Location;gameInputs.Capture=true;}
+                if(e.Button==MouseButtons.Left){dragAnchor=e.Location;gameInputs.Capture=true;}
             };
             gameInputs.MouseMove+=delegate(object sender,MouseEventArgs e){
-                if(!trackFullscreen || !gameInputs.Capture || e.Button!=MouseButtons.Left)return;
+                if(!gameInputs.Capture)return;
                 var pt=trackHost.PointToClient(gameInputs.PointToScreen(e.Location));
-                int mx=Math.Max(1,trackHost.Width-gameInputs.Width),my=Math.Max(1,trackHost.Height-gameInputs.Height);
-                int x=Math.Max(0,Math.Min(mx,pt.X-dragAnchor.X)),y=Math.Max(0,Math.Min(my,pt.Y-dragAnchor.Y));
-                FloatedSide=new PointF((float)x/mx,(float)y/my);gameInputs.Location=new Point(x,y);
+                var main=MainTrackBounds();
+                int mx=Math.Max(0,main.Width-gameInputs.Width),my=Math.Max(0,main.Height-gameInputs.Height);
+                int x=Math.Max(0,Math.Min(mx,pt.X-main.Left-dragAnchor.X)),y=Math.Max(0,Math.Min(my,pt.Y-main.Top-dragAnchor.Y));
+                FloatedSide=new PointF((float)x/Math.Max(1,mx),(float)y/Math.Max(1,my));
+                gameInputs.Location=new Point(main.Left+x,main.Top+y);
             };
             gameInputs.MouseUp+=delegate{gameInputs.Capture=false;};
             root.Dock=DockStyle.Fill;Controls.Add(root);
@@ -184,7 +169,7 @@ namespace VoltexScope {
             foreach(var b in buttons){b.Bounds=R(bx,by,bw,bh);bx+=bw+gap;}
             root.K=k;root.Portrait=portrait;root.HeaderDesign=header;root.TitleDesign=twoRows?46:header/2;
 
-            float aspect=layoutGame?GameLayoutWidth/GameScene.H:696f/655;
+            float aspect=layoutGame?GameScene.W/GameScene.H:696f/655;
             if(portrait){
                 float M=24,transportH=96,transportTop=H-16-transportH,stripH=84,stripTop=transportTop-14-stripH,top=header+8,bottom=stripTop-12,contentH=bottom-top;
                 float cw=Math.Min(W-2*M,contentH*aspect),ch=cw/aspect;

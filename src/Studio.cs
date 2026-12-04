@@ -9,8 +9,8 @@ using System.Windows.Forms;
 
 namespace VoltexScope {
     internal partial class Studio : Form, IMessageFilter {
-        readonly Highway highway=new Highway{WorkbenchCanvas=true};
-        readonly Highway gameInputs=new Highway{InputOnly=true,Visible=false,AccessibleName="独立实际按键副轨",Text="独立实际按键副轨"};
+        readonly Highway highway=new Highway{WorkbenchCanvas=true,DetachedInputs=true};
+        readonly Highway gameInputs=new Highway{InputOnly=true,Visible=false,AccessibleName="悬浮实际按键副轨",Text="悬浮实际按键副轨"};
         GameSkin gameSkin;GameView gameView;string skinRoot;
         object hudChart;string hudTitle,hudMode;bool hudStored;
         readonly Panel trackHost=new Panel{BackColor=Color.Black};
@@ -213,6 +213,7 @@ namespace VoltexScope {
                     inputSide.SelectedIndex=(int)saved;
             }catch(IOException){}
             inputSide.SelectedIndexChanged+=delegate{
+                landscapeSide=portraitSide=null;
                 try{Directory.CreateDirectory(LocalTakes.Root);File.WriteAllText(SideFile,((InputSide)inputSide.SelectedIndex).ToString());}
                 catch(IOException e){message=e.Message;}UpdateView();
             };
@@ -609,7 +610,7 @@ namespace VoltexScope {
             frame.KeyActions=review?frame.InputEdges.Where(a=>a.Problem).Take(4096).ToArray():actions;
             RefreshReview(review,frame.Strict);
             seek.SetTake(digest,review,Earliest,Duration);
-            var side=(game || trackFullscreen) && review?frame.Side:InputSide.Hidden;
+            var side=review?frame.Side:InputSide.Hidden;
             if(gameView!=null && gameView.Visible!=game)gameView.Visible=game;
             if(highway.Visible==game)highway.Visible=!game;
             if(gameInputs.Visible!=(side!=InputSide.Hidden))gameInputs.Visible=side!=InputSide.Hidden;

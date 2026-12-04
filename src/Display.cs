@@ -274,21 +274,18 @@ namespace VoltexScope {
             int w=(int)Math.Round(design.Width*scale),h=(int)Math.Round(design.Height*scale);
             return new Rectangle((area.Width-w)/2,(area.Height-h)/2,w,h);
         }
-        internal static Rectangle FloatingInput(Size area,Rectangle main,InputSide side,float judge,PointF? dragged){
-            int gap=Math.Max(4,(int)Math.Round(main.Width*.018f));
-            int w=Math.Max(1,(int)Math.Round(Math.Min(main.Width*.24f,main.Height*.15f)));
-            bool left=side==InputSide.Left;
-            int room=left?main.Left:area.Width-main.Right;
-            bool outside=room>=w+gap*2;
-            if(!outside)w=Math.Max(1,(int)Math.Round(Math.Min(w,main.Width*.19f)));
-            int h=Math.Max(1,(int)Math.Round(Math.Min(w*2.25f,main.Height*.32f)));
-            int x=outside?(left?main.Left-gap-w:main.Right+gap):(left?gap:area.Width-gap-w);
-            // In the side margin the two judgement lines align. On a portrait screen
-            // the compact inset sits below the song HUD and above the judgement line.
-            int y=main.Top+(int)Math.Round(outside?main.Height*judge-InputJudge(h):main.Height*.30f);
-            int mx=Math.Max(0,area.Width-w),my=Math.Max(0,area.Height-h);
-            if(dragged.HasValue){x=(int)Math.Round(dragged.Value.X*mx);y=(int)Math.Round(dragged.Value.Y*my);}
-            return new Rectangle(Math.Max(0,Math.Min(mx,x)),Math.Max(0,Math.Min(my,y)),w,h);
+        internal static Rectangle FloatingInput(Rectangle main,InputSide side,PointF? dragged){
+            if(main.Width<1 || main.Height<1)return Rectangle.Empty;
+            int w=Math.Max(1,(int)Math.Round(Math.Min(main.Width*.22,main.Height*.15)));
+            int h=Math.Max(1,(int)Math.Round(Math.Min(w*2.25,main.Height*.32)));
+            int mx=main.Width-w,my=main.Height-h;
+            int gap=Math.Min(mx/2,Math.Max(2,(int)Math.Round(main.Width*.018)));
+            int x=side==InputSide.Left?gap:mx-gap,y=Math.Min(my,(int)Math.Round(main.Height*.30));
+            if(dragged.HasValue){
+                x=(int)Math.Round(mx*Math.Max(0,Math.Min(1,dragged.Value.X)));
+                y=(int)Math.Round(my*Math.Max(0,Math.Min(1,dragged.Value.Y)));
+            }
+            return new Rectangle(main.Left+x,main.Top+y,w,h);
         }
         internal static int InputJudge(int height){return (int)Math.Round(height/1.21);}
     }
