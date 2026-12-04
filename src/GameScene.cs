@@ -177,7 +177,10 @@ namespace VoltexScope {
             Func<double,float> laserV=t=>LaserReach*vOf(t)+LaserLead;
             var source=chart??f.ReplayChart;
             if(source==null)SetLens(0,ReferenceZoom,0);
-            else{var camera=source.Camera;SetLens(camera.PitchAt(now),camera.ZoomAt(now),camera.RollAt(now));}
+            else{
+                var camera=source.Camera;
+                SetLens(f.Review?camera.ReplayPitchAt(now):camera.PitchAt(now),camera.ZoomAt(now),camera.RollAt(now));
+            }
             DrawStage(now);
             DrawTrack();
             if(source!=null)DrawBarLines(source.Measures,f,now,vOf);

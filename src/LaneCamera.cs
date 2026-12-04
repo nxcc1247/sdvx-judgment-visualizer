@@ -36,6 +36,14 @@ namespace VoltexScope {
         }
         internal bool Moves {get{return pitch.Length>0 || zoom.Length>0;}}
         internal float PitchAt(double t){return ValueAt(pitch,t);}
+        // An authored edge-on view can hide every note behind the judgement line.
+        // In replay, ease the lowest half-unit of pitch into a readable range.
+        internal float ReplayPitchAt(double t){
+            float value=PitchAt(t);
+            if(value>=-.5f)return value;
+            float dip=Math.Min(.5f,-.5f-value);
+            return -.5f-dip*(1-dip);
+        }
         internal float ZoomAt(double t){return ValueAt(zoom,t);}
         static float ValueAt(Ramp[] ramps,double t){
             int lo=0,hi=ramps.Length;

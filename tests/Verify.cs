@@ -682,6 +682,13 @@ namespace VoltexScope {
                 "#TRACK8\n004,01,00\t1.000000\t1\t0\t0\t2\t0\t0\t0\t0\n004,02,00\t0.000000\t2\t0\t0\t2\t0\t0\t0\t0\n#END\n"+
                 "#TRACK3\n001,01,00\t0\t0\n006,01,00\t0\t0\n#END\n");
             var c=Readers.Load(path);var camera=c.Camera;
+            var edgeOn=new LaneCamera(new[]{new LaneCamera.Ramp(0,0,0,-1),new LaneCamera.Ramp(0,6,-1,-1),
+                new LaneCamera.Ramp(6,7,-1,-.5f),new LaneCamera.Ramp(7,8,-.5f,0)},new LaneCamera.Ramp[0],
+                new KeyValuePair<double,int>[0],null);
+            Check(edgeOn.PitchAt(1.5)==-1 && edgeOn.ReplayPitchAt(0)==-.75f && edgeOn.ReplayPitchAt(5.99)==-.75f &&
+                edgeOn.ReplayPitchAt(6.5)>-.75f && edgeOn.ReplayPitchAt(6.5)<-.5f &&
+                edgeOn.ReplayPitchAt(7)==edgeOn.PitchAt(7) && edgeOn.ReplayPitchAt(7.5)==edgeOn.PitchAt(7.5),
+                "replay keeps edge-on opening notes visible and rejoins the authored camera ramp");
             Check(camera.PitchAt(1)==0 && Math.Abs(camera.PitchAt(3)-.25)<1e-6 && camera.PitchAt(5)==.5f &&
                 camera.ZoomAt(1.9)==0 && camera.ZoomAt(2)==-.25f && camera.ZoomAt(9)==-.25f,"lane pitch ramps and zoom steps; a malformed row is skipped");
             var lasers=c.Notes.Where(n=>n.Segment).ToList();
