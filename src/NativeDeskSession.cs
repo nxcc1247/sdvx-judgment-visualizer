@@ -9,7 +9,7 @@ using System.Windows.Forms;
 namespace VoltexScope {
     // Offsets are the LONG fields of Header in setup/native/WorkbenchOverlay.c.
     internal static class NativeDeskMap {
-        internal const int Magic=0x31535756,Pixels=128,MaxPixels=1280*720;
+        internal const int Magic=0x31535756,Pixels=128,MaxPixels=3840*2160;
         internal static string Name(int game){return @"Local\VoltexStudio.NativeDesk.1."+game;}
     }
 
@@ -163,7 +163,15 @@ namespace VoltexScope {
         internal void Close(){
             view.Write(4,0);requested=false;
             if(guard!=null)guard.Update(0);
-            if(player!=null){player.Dispose();player=null;}
+            if(player!=null){
+                // This process owns only the closed overlay. A blocked modal or graphics
+                // driver must not leave a hidden renderer competing with the next one.
+                var closing=player;player=null;
+                ThreadPool.QueueUserWorkItem(delegate{
+                    using(closing)try{if(!closing.WaitForExit(8000))closing.Kill();}
+                    catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
+                });
+            }
         }
         public void Dispose(){Close();if(guard!=null)guard.Dispose();request.Dispose();view.Dispose();map.Dispose();}
     }

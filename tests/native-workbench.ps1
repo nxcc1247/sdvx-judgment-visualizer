@@ -1,9 +1,10 @@
-param([string]$AppPath=(Join-Path (Split-Path $PSScriptRoot) 'VoltexStudio.exe'))
+param([string]$AppPath=(Join-Path (Split-Path $PSScriptRoot) 'VoltexStudio.exe'),[switch]$LegacyPlugin)
 $ErrorActionPreference='Stop'
 $root=Join-Path ([IO.Path]::GetTempPath()) ('voltex-native-check-'+[guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($root)
 $name="Local\VoltexStudio.NativeDesk.1.$PID"
-$map=[IO.MemoryMappedFiles.MemoryMappedFile]::CreateNew($name,128+1280*720*4)
+$budget=if($LegacyPlugin){1280*720}else{3840*2160}
+$map=[IO.MemoryMappedFiles.MemoryMappedFile]::CreateNew($name,128+$budget*4)
 $view=$map.CreateViewAccessor()
 $pixels=[Threading.Mutex]::new($false,$name+'.pixels')
 $hasLock=$false
@@ -29,8 +30,9 @@ try{
     while($view.ReadInt32(12) -eq 0 -and [DateTime]::UtcNow -lt $deadline){Start-Sleep -Milliseconds 30}
     if($view.ReadInt32(12) -eq 0 -or $view.ReadInt32(24) -ne 0){throw 'Renderer failed the busy-frame check.'}
     $pixels.ReleaseMutex();$hasLock=$false
-    Wait-Frame 720 1280
-    $view.Write(16,1920);$view.Write(20,1080);Wait-Frame 1280 720
+    if($LegacyPlugin){Wait-Frame 720 1280}else{Wait-Frame 1080 1920}
+    $view.Write(16,1920);$view.Write(20,1080)
+    if($LegacyPlugin){Wait-Frame 1280 720}else{Wait-Frame 1920 1080}
     $view.Write(36,9840);$view.Write(40,180)
     # The original workbench close button returns to the game.
     $view.Write(48,9840);$view.Write(52,180);$view.Write(44,1)

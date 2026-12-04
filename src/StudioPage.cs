@@ -172,7 +172,7 @@ namespace VoltexScope {
             seek.SetScale(k);
 
             // header: title on the left, page buttons on the right; a second row when the window is too narrow
-            float buttonRoom=FormBorderStyle==FormBorderStyle.None?0:138*Scale96/k+16;
+            float buttonRoom=!nativePlayback && FormBorderStyle==FormBorderStyle.None?0:138*Scale96/k+16;
             var buttons=new List<Control>{libraryButton,takesButton};
             if(pictureButton.Visible)buttons.Add(pictureButton);
             buttons.Add(settings);buttons.Add(softwareButton);buttons.Add(fullButton);

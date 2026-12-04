@@ -7,12 +7,13 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { MAX_PIXELS=1280*720, HEADER=128, MAGIC=0x31535756 };
+enum { MAX_PIXELS=3840*2160, HEADER=128, MAGIC=0x31535756 };
 typedef struct {
     LONG magic, open, lease, producer, target_w, target_h, sequence, width, height;
     LONG mouse_x, mouse_y, click, click_x, click_y, device_ready, presented, renderer_error, generation, frame_generation, raw_mouse_generation;
+    LONG mouse_held,wheel,editing,key_serial,character,key_ack,fullscreen_key,frames_presented,request_frame;
 } Header;
-static HANDLE mapping, request, stop, registrar, pixels;
+static HANDLE mapping, request, stop, registrar, pixels, display_tick;
 static Header *shared;
 static spice_sdk_register_d3d9_func *register_draw;
 static IDirect3DTexture9 *texture;
@@ -29,7 +30,7 @@ static int copy_frame(IDirect3DDevice9 *dev) {
     if(!seq || (seq&1) || seq==last_sequence)return texture && last_sequence;
     if(shared->frame_generation!=shared->generation)return 0;
     int w=shared->width,h=shared->height;
-    if(w<=0 || h<=0 || w>2048 || h>2048 || w*h>MAX_PIXELS)return 0;
+    if(w<=0 || h<=0 || w>8192 || h>8192 || w*h>MAX_PIXELS)return 0;
     if(w!=tex_w || h!=tex_h){
         drop_texture();
         if(FAILED(IDirect3DDevice9_CreateTexture(dev,w,h,1,D3DUSAGE_DYNAMIC,D3DFMT_X8R8G8B8,D3DPOOL_DEFAULT,&texture,NULL)))return 0;
@@ -70,6 +71,7 @@ static void __cdecl render(SPICE_SDK_D3D9_EVENT event,const SPICE_SDK_D3D9_FRAME
     if(owner!=GetCurrentProcessId() || GetTickCount()-(DWORD)shared->lease>4000){
         InterlockedExchange(&shared->open,0);drop_texture();was_open=0;return;
     }
+    if(display_tick && shared->request_frame)SetEvent(display_tick);
     shared->target_w=(LONG)f->width;shared->target_h=(LONG)f->height;
     RECT r;POINT p;int mouse=GetCursorPos(&p) && ScreenToClient(hwnd,&p) && GetClientRect(hwnd,&r) && r.right>0 && r.bottom>0;
     if(mouse){shared->mouse_x=MulDiv(p.x,10000,r.right);shared->mouse_y=MulDiv(p.y,10000,r.bottom);}
@@ -96,7 +98,9 @@ static void __cdecl render(SPICE_SDK_D3D9_EVENT event,const SPICE_SDK_D3D9_FRAME
     IDirect3DDevice9_SetTextureStageState(dev,0,D3DTSS_ALPHAOP,D3DTOP_DISABLE);IDirect3DDevice9_SetTextureStageState(dev,1,D3DTSS_COLOROP,D3DTOP_DISABLE);
     IDirect3DDevice9_SetSamplerState(dev,0,D3DSAMP_MINFILTER,D3DTEXF_LINEAR);IDirect3DDevice9_SetSamplerState(dev,0,D3DSAMP_MAGFILTER,D3DTEXF_LINEAR);
     IDirect3DDevice9_SetSamplerState(dev,0,D3DSAMP_SRGBTEXTURE,FALSE);IDirect3DDevice9_SetSamplerState(dev,0,D3DSAMP_ADDRESSU,D3DTADDRESS_CLAMP);IDirect3DDevice9_SetSamplerState(dev,0,D3DSAMP_ADDRESSV,D3DTADDRESS_CLAMP);
-    if(SUCCEEDED(IDirect3DDevice9_DrawPrimitiveUP(dev,D3DPT_TRIANGLESTRIP,2,quad,sizeof(Vertex))))InterlockedExchange(&shared->presented,last_sequence);
+    if(SUCCEEDED(IDirect3DDevice9_DrawPrimitiveUP(dev,D3DPT_TRIANGLESTRIP,2,quad,sizeof(Vertex))) && shared->presented!=last_sequence){
+        InterlockedExchange(&shared->presented,last_sequence);InterlockedIncrement(&shared->frames_presented);
+    }
     if(mouse){
         float x=(float)p.x*f->width/r.right,y=(float)p.y*f->height/r.bottom,s=(float)f->height/90+5;
         Vertex cursor[]={{x,y,0,1,0xffffffff,0,0},{x+2,y+s,0,1,0xffffffff,0,0},{x+s*.65f,y+s*.7f,0,1,0xff00f2db,0,0}};
@@ -119,6 +123,7 @@ static void __cdecl cleanup(void){
     drop_texture();
     if(shared){InterlockedExchange(&shared->magic,0);UnmapViewOfFile(shared);shared=NULL;}
     if(mapping)CloseHandle(mapping);
+    if(display_tick)CloseHandle(display_tick);
     if(pixels)CloseHandle(pixels);
     if(request)CloseHandle(request);
     if(stop)CloseHandle(stop);
@@ -134,7 +139,8 @@ SPICE_SDK_ENTRY_POINT spice_sdk_entry_point(spice_sdk_init_func *init){
     shared=MapViewOfFile(mapping,FILE_MAP_WRITE,0,0,0);
     if(!shared)return 0;
     size_t base=wcslen(name);
-    wcscat(name,L".pixels");pixels=CreateMutexW(NULL,FALSE,name);
+    wcscat(name,L".frame");display_tick=CreateEventW(NULL,FALSE,FALSE,name);
+    name[base]=0;wcscat(name,L".pixels");pixels=CreateMutexW(NULL,FALSE,name);
     name[base]=0;wcscat(name,L".open");request=CreateEventW(NULL,FALSE,FALSE,name);stop=CreateEventW(NULL,TRUE,FALSE,NULL);
     if(pixels && request && stop)registrar=CreateThread(NULL,0,register_on_open,NULL,0,NULL);
     if(!registrar)return 0;

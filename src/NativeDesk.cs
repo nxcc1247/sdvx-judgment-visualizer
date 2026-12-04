@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
-using System.Drawing.Imaging;
 using System.IO;
 using System.IO.MemoryMappedFiles;
 using System.Runtime.InteropServices;
@@ -11,6 +10,52 @@ using System.Windows.Forms;
 using Timer=System.Windows.Forms.Timer;
 
 namespace VoltexScope {
+    // A single top-down 32-bit surface is shared by GDI, OpenGL readback and the
+    // publisher. Using its own HDC avoids GDI+'s temporary full-frame conversions.
+    internal sealed class DeskSurface : IDisposable {
+        internal readonly Size Size;
+        internal readonly IntPtr Dc,Bits;
+        internal readonly Bitmap Image;
+        readonly IntPtr dib,previous;
+        internal int Width {get{return Size.Width;}}
+        internal int Height {get{return Size.Height;}}
+        [StructLayout(LayoutKind.Sequential)] struct Header {
+            public uint Length; public int W,H; public ushort Planes,Depth;
+            public uint Compression,Bytes; public int DpiX,DpiY; public uint Colors,Important;
+        }
+        [DllImport("gdi32")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+        [DllImport("gdi32")] static extern IntPtr CreateDIBSection(IntPtr dc,ref Header header,uint mode,out IntPtr bits,IntPtr section,uint offset);
+        [DllImport("gdi32")] static extern IntPtr SelectObject(IntPtr dc,IntPtr obj);
+        [DllImport("gdi32")] static extern bool DeleteObject(IntPtr obj);
+        [DllImport("gdi32")] static extern bool DeleteDC(IntPtr dc);
+        [DllImport("gdi32")] internal static extern int SaveDC(IntPtr dc);
+        [DllImport("gdi32")] internal static extern bool RestoreDC(IntPtr dc,int state);
+        [DllImport("gdi32")] internal static extern bool SetViewportOrgEx(IntPtr dc,int x,int y,IntPtr previous);
+        [DllImport("gdi32")] static extern int IntersectClipRect(IntPtr dc,int x,int y,int right,int bottom);
+        [DllImport("gdi32")] static extern int ExcludeClipRect(IntPtr dc,int x,int y,int right,int bottom);
+        [DllImport("gdi32")] static extern bool BitBlt(IntPtr dc,int x,int y,int w,int h,IntPtr source,int sx,int sy,uint op);
+        [DllImport("gdi32")] internal static extern bool GdiFlush();
+        [DllImport("msvcrt",CallingConvention=CallingConvention.Cdecl,EntryPoint="memcpy")] internal static extern IntPtr CopyPixels(IntPtr dst,IntPtr src,UIntPtr bytes);
+        internal DeskSurface(Size size){
+            Size=size;var header=new Header{Length=40,W=size.Width,H=-size.Height,Planes=1,Depth=32};
+            Dc=CreateCompatibleDC(IntPtr.Zero);
+            try{
+                dib=CreateDIBSection(Dc,ref header,0,out Bits,IntPtr.Zero,0);
+                if(Dc==IntPtr.Zero || dib==IntPtr.Zero)throw new InvalidOperationException("无法创建工作台原生分辨率画面。");
+                previous=SelectObject(Dc,dib);
+                Image=new Bitmap(size.Width,size.Height,size.Width*4,System.Drawing.Imaging.PixelFormat.Format32bppRgb,Bits);
+            }catch{Dispose();throw;}
+        }
+        internal void Clip(Rectangle r,bool exclude){
+            if(exclude)ExcludeClipRect(Dc,r.Left,r.Top,r.Right,r.Bottom);else IntersectClipRect(Dc,r.Left,r.Top,r.Right,r.Bottom);
+        }
+        internal void CopyFrom(DeskSurface other,Point p){BitBlt(Dc,p.X,p.Y,other.Width,other.Height,other.Dc,0,0,0x00cc0020);}
+        public void Dispose(){
+            if(Image!=null)Image.Dispose();if(previous!=IntPtr.Zero)SelectObject(Dc,previous);
+            if(dib!=IntPtr.Zero)DeleteObject(dib);if(Dc!=IntPtr.Zero)DeleteDC(Dc);
+        }
+    }
+
     internal partial class Studio {
         // Only the transport is specific to spice2x. Studio owns every page, layout and dialog.
         internal sealed class NativeDesk : IDisposable {
@@ -20,10 +65,15 @@ namespace VoltexScope {
             readonly int generation;
             readonly Timer timer=new Timer{Interval=16};
             readonly Control renderThread;
+            readonly EventWaitHandle displayEvent;
+            RegisteredWaitHandle displayWait;
+            int pendingFrame;
+            bool inFrame;
             GameView reader;
             GameSkin readerSkin;
-            Bitmap canvas,framebuffer,scene;
-            byte[] bytes;
+            DeskSurface canvas,scene;
+            readonly int pixelBudget;
+            readonly IntPtr destination;
             int click,wheel;
             IntPtr pressed,hover,previousTarget;
             int previousClickTime;
@@ -31,7 +81,10 @@ namespace VoltexScope {
             Frame lastScene; Chart lastChart; HudInfo lastInfo;
             Point lastPoint;
             long lastPaint;
-            bool dirty=true;
+            bool dirty=true,wholePage=true,displayPaced;
+            readonly HashSet<Control> damaged=new HashSet<Control>();
+            readonly HashSet<Control> watched=new HashSet<Control>();
+            bool wasPopup;
             readonly List<Layer> layers=new List<Layer>();
             sealed class Layer {internal IntPtr Window;internal Rectangle Bounds;internal Point Origin;}
             [StructLayout(LayoutKind.Sequential)] struct Rect {internal int Left,Top,Right,Bottom;}
@@ -62,7 +115,7 @@ namespace VoltexScope {
                     using(var pixelMutex=new Mutex(false,NativeDeskMap.Name(pid)+".pixels"))
                     using(var renderThread=new Control()){
                         var dispatch=renderThread.Handle;
-                        if(v.Capacity<NativeDeskMap.Pixels+4*NativeDeskMap.MaxPixels || !Current(v,generation))return;
+                        if(v.Capacity<NativeDeskMap.Pixels+4*1280*720 || !Current(v,generation))return;
                         var desktop=CreateDesktop("VoltexStudio-"+Guid.NewGuid().ToString("N"),IntPtr.Zero,IntPtr.Zero,0,0xc7,IntPtr.Zero);
                         if(desktop==IntPtr.Zero)throw new System.ComponentModel.Win32Exception();
                         try{
@@ -70,7 +123,7 @@ namespace VoltexScope {
                             var ui=new Thread(delegate(){
                                 try{
                                     if(!SetThreadDesktop(desktop))throw new System.ComponentModel.Win32Exception();
-                                    using(var desk=new NativeDesk(v,pixelMutex,generation,renderThread)){desk.timer.Start();Application.Run();}
+                                    using(var desk=new NativeDesk(v,pixelMutex,generation,renderThread,pid)){desk.timer.Start();Application.Run();}
                                 }catch(Exception e){Report(e);}
                             });
                             ui.SetApartmentState(ApartmentState.STA);
@@ -98,33 +151,68 @@ namespace VoltexScope {
             static void Report(Exception e){
                 try{Directory.CreateDirectory(LocalTakes.Root);File.WriteAllText(Path.Combine(LocalTakes.Root,"native-workbench-error.txt"),e.ToString());}catch(IOException){}catch(UnauthorizedAccessException){}
             }
-            NativeDesk(MemoryMappedViewAccessor view,Mutex pixels,int generation,Control renderThread){
+            NativeDesk(MemoryMappedViewAccessor view,Mutex pixels,int generation,Control renderThread,int gameId){
                 this.renderThread=renderThread;
+                pixelBudget=(int)Math.Min(NativeDeskMap.MaxPixels,(view.Capacity-NativeDeskMap.Pixels)/4);
+                destination=IntPtr.Add(view.SafeMemoryMappedViewHandle.DangerousGetHandle(),checked((int)view.PointerOffset+NativeDeskMap.Pixels));
                 this.view=view;this.pixels=pixels;this.generation=generation;
                 click=view.ReadInt32(44);wheel=view.ReadInt32(84);view.Write(88,0);keySerial=view.ReadInt32(92);view.Write(100,keySerial);fullSerial=view.ReadInt32(104);
-                studio=new Studio(null,true){StartPosition=FormStartPosition.Manual,Location=new Point(16,16),ShowInTaskbar=false,MinimumSize=Size.Empty};
-                studio.nativeSnapshot=()=>canvas==null?null:new Bitmap(canvas);
+                studio=new Studio(null,true){StartPosition=FormStartPosition.Manual,Location=new Point(16,16),ShowInTaskbar=false,MinimumSize=Size.Empty,FormBorderStyle=FormBorderStyle.None};
+                studio.nativeSnapshot=()=>canvas==null?null:new Bitmap(canvas.Image);
+                try{displayEvent=EventWaitHandle.OpenExisting(NativeDeskMap.Name(gameId)+".frame");}catch(WaitHandleCannotBeOpenedException){}
+                Watch(studio);
                 studio.FormClosed+=delegate{if(Current(view,generation))view.Write(4,0);};
-                timer.Tick+=delegate{Tick();};
+                timer.Tick+=delegate{Tick(false);};
             }
-            void Tick(){
+            void Watch(Control control){
+                if(!watched.Add(control))return;
+                control.Invalidated+=OnInvalidated;control.VisibleChanged+=OnLayoutChanged;control.SizeChanged+=OnLayoutChanged;
+                control.LocationChanged+=OnLayoutChanged;control.ControlAdded+=OnAdded;control.ControlRemoved+=OnRemoved;
+                foreach(Control child in control.Controls)Watch(child);
+            }
+            void OnAdded(object sender,ControlEventArgs e){Watch(e.Control);wholePage=true;}
+            void OnRemoved(object sender,ControlEventArgs e){Unwatch(e.Control);wholePage=true;}
+            void Unwatch(Control c){
+                if(!watched.Remove(c))return;
+                c.Invalidated-=OnInvalidated;c.VisibleChanged-=OnLayoutChanged;c.SizeChanged-=OnLayoutChanged;
+                c.LocationChanged-=OnLayoutChanged;c.ControlAdded-=OnAdded;c.ControlRemoved-=OnRemoved;
+                damaged.Remove(c);foreach(Control child in c.Controls)Unwatch(child);
+            }
+            void OnLayoutChanged(object sender,EventArgs e){wholePage=true;}
+            void OnInvalidated(object sender,InvalidateEventArgs e){
+                var c=(Control)sender;
+                if(c.Visible && c!=studio.gameView)damaged.Add(c);
+            }
+            void Pace(bool enable){
+                if(enable==displayPaced)return;
+                displayPaced=enable;
+                if(displayEvent==null){
+                    if(enable)DisplayClock.Add(DisplayFrame);else DisplayClock.Remove(DisplayFrame);
+                }else if(enable){
+                    displayWait=ThreadPool.RegisterWaitForSingleObject(displayEvent,(state,timeout)=>{
+                        if(Interlocked.CompareExchange(ref pendingFrame,1,0)!=0)return;
+                        try{studio.BeginInvoke((Action)delegate{try{if(displayPaced && !studio.IsDisposed)DisplayFrame();}finally{Interlocked.Exchange(ref pendingFrame,0);}});}
+                        catch(InvalidOperationException){Interlocked.Exchange(ref pendingFrame,0);}
+                    },null,Timeout.Infinite,false);
+                    view.Write(112,1);
+                }else{
+                    if(Current(view,generation))view.Write(112,0);
+                    if(displayWait!=null){displayWait.Unregister(null);displayWait=null;}
+                }
+            }
+            void DisplayFrame(){Tick(true);}
+            void Tick(bool displayFrame){
                 if(!Current(view,generation)){timer.Stop();Application.ExitThread();return;}
+                if(inFrame)return;inFrame=true;
                 view.Write(12,Environment.TickCount);
                 try{
                     int dw=view.ReadInt32(16),dh=view.ReadInt32(20);if(dw<2 || dh<2)return;
-                    double scale=Math.Min(1,Math.Min(1280.0/Math.Max(dw,dh),Math.Sqrt(NativeDeskMap.MaxPixels/((double)dw*dh))));
+                    double scale=Math.Min(1,Math.Min(8192.0/Math.Max(dw,dh),Math.Sqrt(pixelBudget/((double)dw*dh))));
                     var size=new Size(Math.Max(2,(int)(dw*scale)),Math.Max(2,(int)(dh*scale)));
-                    if(framebuffer==null || framebuffer.Size!=size){
-                        if(canvas!=null)canvas.Dispose();if(framebuffer!=null)framebuffer.Dispose();
-                        framebuffer=new Bitmap(size.Width,size.Height,PixelFormat.Format32bppRgb);
-                        // WinForms constrains top-level windows to this desktop's display. Match
-                        // its aspect ratio even when the game outputs a different orientation.
-                        var bounds=Screen.PrimaryScreen.Bounds;
-                        double fit=Math.Min(1,Math.Min((bounds.Width-40.0)/size.Width,(bounds.Height-80.0)/size.Height));
-                        canvas=new Bitmap(Math.Max(2,(int)(size.Width*fit)),Math.Max(2,(int)(size.Height*fit)),PixelFormat.Format32bppRgb);
-                        bytes=new byte[size.Width*size.Height*4];studio.ClientSize=canvas.Size;dirty=true;
+                    if(canvas==null || canvas.Size!=size){
+                        if(canvas!=null)canvas.Dispose();
+                        canvas=new DeskSurface(size);studio.ClientSize=size;dirty=true;wholePage=true;
                     }
-                    size=canvas.Size;
                     if(!studio.Visible && !studio.IsDisposed){studio.Show();studio.ClientSize=size;dirty=true;}
                     if(studio.IsDisposed || studio.WindowState==FormWindowState.Minimized){view.Write(4,0);return;}
                     Rect client,outer;
@@ -135,11 +223,13 @@ namespace VoltexScope {
                     }
                     CollectLayers();Input();
                     long now=Stopwatch.GetTimestamp();
-                    int refresh=studio.running || layers.Count>1?60:12;
-                    if(!dirty && now-lastPaint<Stopwatch.Frequency/refresh)return;
+                    bool animate=studio.running || (layers.Count>1 && Control.FromHandle(layers[layers.Count-1].Window) is ShutterTransition);
+                    Pace(animate);
+                    if(!dirty && !wholePage && !displayFrame && now-lastPaint<Stopwatch.Frequency/(animate?12:16))return;
+                    if(!animate && !dirty && !wholePage && damaged.Count==0 && layers.Count==1 && !wasPopup)return;
                     Capture();
                     dirty=!Publish();lastPaint=now;
-                }catch(Exception e){Report(e);if(Current(view,generation))view.Write(4,0);}
+                }catch(Exception e){Report(e);if(Current(view,generation))view.Write(4,0);}finally{inFrame=false;}
             }
             void CollectLayers(){
                 layers.Clear();var origin=studio.PointToScreen(Point.Empty);
@@ -157,9 +247,27 @@ namespace VoltexScope {
                 }
             }
             void Capture(){
-                using(var g=Graphics.FromImage(canvas)){
-                    IntPtr dc=g.GetHdc();try{PrintWindow(studio.Handle,dc,1);}finally{g.ReleaseHdc(dc);}
-                    DrawGame(g);
+                // Paint only the original controls that changed. Rebuild the backing
+                // image for geometry changes or a popup, which can cover multiple controls.
+                bool popup=layers.Count>1;
+                // Highway's refresh pacer uses Win32 invalidation, which does not raise
+                // Control.Invalidated. Its two clock-driven views must paint each frame.
+                if(studio.running){
+                    if(studio.highway.Visible)damaged.Add(studio.highway);
+                    if(studio.gameInputs.Visible)damaged.Add(studio.gameInputs);
+                }
+                if(wholePage || popup || wasPopup || damaged.Contains(studio) || damaged.Contains(studio.root) || damaged.Contains(studio.browser)){
+                    PrintWindow(studio.Handle,canvas.Dc,1);
+                }else{
+                    foreach(var control in new List<Control>(damaged)){
+                        if(!control.IsDisposed && control.IsHandleCreated && control.Visible)PaintControl(control);
+                    }
+                }
+                damaged.Clear();wholePage=false;wasPopup=popup;
+                DrawGame();
+                if(!popup)return;
+                using(var g=Graphics.FromImage(canvas.Image)){
+                    IntPtr dc;
                     for(int i=1;i<layers.Count;i++){
                         var layer=layers[i];var r=layer.Bounds;
                         var shutter=Control.FromHandle(layer.Window) as ShutterTransition;
@@ -172,11 +280,30 @@ namespace VoltexScope {
                     }
                 }
             }
-            void DrawGame(Graphics g){
+            void ClipTo(Control control){
+                for(Control c=control;c!=studio;c=c.Parent){
+                    var parent=c.Parent;if(parent==null)break;
+                    canvas.Clip(studio.RectangleToClient(parent.RectangleToScreen(parent.ClientRectangle)),false);
+                    foreach(Control sibling in parent.Controls){
+                        if(sibling==c)break;
+                        if(sibling.Visible)canvas.Clip(studio.RectangleToClient(parent.RectangleToScreen(sibling.Bounds)),true);
+                    }
+                }
+            }
+            void PaintControl(Control c){
+                int saved=DeskSurface.SaveDC(canvas.Dc);
+                try{
+                    ClipTo(c);
+                    var box=studio.RectangleToClient(c.RectangleToScreen(c.ClientRectangle));canvas.Clip(box,false);
+                    DeskSurface.SetViewportOrgEx(canvas.Dc,box.X,box.Y,IntPtr.Zero);
+                    SendMessage(c.Handle,0x0317,canvas.Dc,(IntPtr)0x1e); // WM_PRINT into the cached page
+                }finally{DeskSurface.RestoreDC(canvas.Dc,saved);}
+            }
+            void DrawGame(){
                 var game=studio.gameView;
                 if(game==null || !game.Visible || game.Current==null || game.Width<2 || game.Height<2)return;
                 if(scene==null || scene.Size!=game.Size){
-                    if(scene!=null)scene.Dispose();lastScene=null;scene=new Bitmap(game.Width,game.Height,PixelFormat.Format32bppRgb);
+                    if(scene!=null)scene.Dispose();lastScene=null;scene=new DeskSurface(game.Size);
                 }
                 // WGL needs a device context on the physical display. The visible layout and
                 // the frame both come from the original GameView on the private desktop.
@@ -186,24 +313,17 @@ namespace VoltexScope {
                         if(reader==null || skin!=readerSkin){
                             if(reader!=null)reader.Dispose();readerSkin=skin;reader=new GameView(skin);
                         }
-                        reader.Chart=chart;reader.Info=info;return reader.ReadScene(scene,frame);
+                        reader.Chart=chart;reader.Info=info;return reader.ReadScene(scene.Size,scene.Bits,frame);
                     });
                     if(!read){game.UseStraightTrack();return;}
                     lastScene=frame;lastChart=chart;lastInfo=info;
                 }
-                var saved=g.Save();
+                int saved=DeskSurface.SaveDC(canvas.Dc);
                 try{
-                    for(Control c=game;c!=studio;c=c.Parent){
-                        var parent=c.Parent;if(parent==null)return;
-                        g.IntersectClip(studio.RectangleToClient(parent.RectangleToScreen(parent.ClientRectangle)));
-                        foreach(Control sibling in parent.Controls){
-                            if(sibling==c)break;
-                            if(sibling.Visible)g.ExcludeClip(studio.RectangleToClient(parent.RectangleToScreen(sibling.Bounds)));
-                        }
-                    }
+                    ClipTo(game);
                     var box=studio.RectangleToClient(game.RectangleToScreen(game.ClientRectangle));
-                    g.DrawImage(scene,new[]{new Point(box.Left,box.Bottom),new Point(box.Right,box.Bottom),new Point(box.Left,box.Top)});
-                }finally{g.Restore(saved);}
+                    canvas.CopyFrom(scene,box.Location);
+                }finally{DeskSurface.RestoreDC(canvas.Dc,saved);}
             }
             IntPtr Target(Point canvasPoint,out Point screen){
                 screen=Point.Empty;
@@ -283,27 +403,22 @@ namespace VoltexScope {
                 var p=screen;ScreenToClient(w,ref p);PostMessage(w,message,(IntPtr)flags,XY(p));
             }
             bool Publish(){
-                var output=canvas;
-                if(framebuffer.Size!=canvas.Size){
-                    using(var g=Graphics.FromImage(framebuffer))g.DrawImage(canvas,new Rectangle(Point.Empty,framebuffer.Size));
-                    output=framebuffer;
-                }
-                var data=output.LockBits(new Rectangle(Point.Empty,output.Size),ImageLockMode.ReadOnly,PixelFormat.Format32bppRgb);
-                try{Marshal.Copy(data.Scan0,bytes,0,bytes.Length);}finally{output.UnlockBits(data);}
+                DeskSurface.GdiFlush();
                 try{if(!pixels.WaitOne(0))return false;}catch(AbandonedMutexException){}
                 try{
                     if(!Current(view,generation))return false;
                     int seq=(view.ReadInt32(24)&~1)+2;
                     view.Write(24,seq-1);Thread.MemoryBarrier();
-                    view.Write(28,output.Width);view.Write(32,output.Height);view.Write(72,generation);
-                    view.WriteArray(NativeDeskMap.Pixels,bytes,0,bytes.Length);
+                    view.Write(28,canvas.Width);view.Write(32,canvas.Height);view.Write(72,generation);
+                    DeskSurface.CopyPixels(destination,canvas.Bits,(UIntPtr)(uint)(canvas.Width*canvas.Height*4));
                     Thread.MemoryBarrier();view.Write(24,seq);return true;
                 }finally{pixels.ReleaseMutex();}
             }
             public void Dispose(){
-                timer.Dispose();if(reader!=null)renderThread.Invoke((Action)reader.Dispose);
+                timer.Dispose();Pace(false);if(displayEvent!=null)displayEvent.Dispose();Unwatch(studio);
+                if(reader!=null)renderThread.Invoke((Action)reader.Dispose);
                 if(!studio.IsDisposed)studio.Close();studio.Dispose();
-                if(canvas!=null)canvas.Dispose();if(framebuffer!=null)framebuffer.Dispose();if(scene!=null)scene.Dispose();
+                if(canvas!=null)canvas.Dispose();if(scene!=null)scene.Dispose();
             }
         }
     }

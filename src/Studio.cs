@@ -117,9 +117,17 @@ namespace VoltexScope {
             if(windowButtons==null)return;
             int w=(int)(138*Scale96),h=(int)(32*Scale96);
             windowButtons.SetBounds(ClientSize.Width-w,0,w,h);
-            windowButtons.Visible=FormBorderStyle!=FormBorderStyle.None && !trackFullscreen;windowButtons.BringToFront();windowButtons.Invalidate();
+            windowButtons.Visible=(nativePlayback || FormBorderStyle!=FormBorderStyle.None) && !trackFullscreen;windowButtons.BringToFront();windowButtons.Invalidate();
         }
         protected override void WndProc(ref Message m){
+            // The renderer's private desktop can have a different orientation than
+            // the game monitor. Allow its logical window to cover the entire target.
+            if(nativePlayback && m.Msg==0x24 && m.LParam!=IntPtr.Zero){
+                base.WndProc(ref m);
+                Marshal.WriteInt32(m.LParam,24,0);Marshal.WriteInt32(m.LParam,28,0);
+                Marshal.WriteInt32(m.LParam,32,8192);Marshal.WriteInt32(m.LParam,36,8192);
+                return;
+            }
             if(ChromeMessage(ref m))return;
             if(browser!=null && (uint)m.Msg==GameWorkspace.EnterGameView){
                 if(trackFullscreen)SetTrackFullscreen(false);
