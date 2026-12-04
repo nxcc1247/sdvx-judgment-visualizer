@@ -160,6 +160,7 @@ namespace VoltexScope {
             CheckLaneSpeed();
             CheckChartScroll(dir);
             CheckLaneCamera(dir);
+            CheckReplayOpening();
             CheckPreviewChain(dir);
             CheckReplayChain();
             CheckGameGradeSnapshot();
@@ -1022,6 +1023,19 @@ namespace VoltexScope {
                 Readers.WriteRecord(chart,ms);ms.Position=0;var saved=Readers.ReadCsv(ms,"test",true);
                 Check(saved.AutoTiming=="game" && !saved.Estimated && saved.ReplayChain.LasersBetween(0,4).Single().Hit==false,"native origin round trips");
             }
+        }
+        static void CheckReplayOpening(){
+            foreach(var first in new[]{new Note{Lane=0},new Note{Lane=4,Time=1.5,End=3},
+                    new Note{Lane=6,Time=4,End=5,Segment=true},new Note{Lane=7,Time=12.25,End=14,Segment=true}}){
+                var notes=new List<Note>{new Note{Lane=0,Time=18,End=18},first};
+                var take=new Chart("opening",notes,true);
+                take.RecordKeys(-17,0,true);take.RecordKeys(-16,1,false);
+                Check(take.PlaybackStart+4==first.Time,"replay starts four seconds before the first chart object");
+                var preview=new Chart("preview",notes,false);
+                Check(preview.PlaybackStart==0 && preview.CopyForInput().PlaybackStart==take.PlaybackStart,
+                    "preview uses song zero and input-only replays use the same lead-in as game judgements");
+            }
+            Check(Chart.Empty.PlaybackStart==0,"empty workbench opens at zero");
         }
         static void CheckReplayChain(){
             var tempo=new TempoMap(new TempoPoint{Bpm=120});

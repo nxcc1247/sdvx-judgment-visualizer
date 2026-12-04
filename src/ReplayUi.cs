@@ -631,14 +631,15 @@ namespace VoltexScope {
                 using(var p=new Pen(Color.FromArgb(90,200,220,230),1))g.DrawLine(p,Pad,mid,Width-Pad,mid);
                 if(review){
                     foreach(var o in digest.Offsets){
+                        if(o.Key<start)continue;
                         double ms=o.Value;bool near=Math.Abs(ms)>1000.0/24;
                         float len=(float)Math.Min(half,Math.Abs(ms)/100*half),x=X(o.Key);
                         using(var p=new Pen(Color.FromArgb(near?235:110,ms<0?ReviewDigest.Early:ReviewDigest.Late),near?Math.Max(1.5f,2*K):1))
                             g.DrawLine(p,x,mid,x,ms<0?mid-Math.Max(1,len):mid+Math.Max(1,len));
                     }
                     float s=5*K;
-                    using(var b=new SolidBrush(ReviewDigest.Red))foreach(double t in digest.ErrorTimes){float x=X(t);g.FillPolygon(b,new[]{new PointF(x-s,top+2),new PointF(x+s,top+2),new PointF(x,top+2+s*1.6f)});}
-                    using(var b=new SolidBrush(ReviewDigest.Orange))foreach(double t in digest.ProblemTimes){float x=X(t);g.FillPolygon(b,new[]{new PointF(x-s,bottom-1),new PointF(x+s,bottom-1),new PointF(x,bottom-1-s*1.6f)});}
+                    using(var b=new SolidBrush(ReviewDigest.Red))foreach(double t in digest.ErrorTimes.Where(t=>t>=start)){float x=X(t);g.FillPolygon(b,new[]{new PointF(x-s,top+2),new PointF(x+s,top+2),new PointF(x,top+2+s*1.6f)});}
+                    using(var b=new SolidBrush(ReviewDigest.Orange))foreach(double t in digest.ProblemTimes.Where(t=>t>=start)){float x=X(t);g.FillPolygon(b,new[]{new PointF(x-s,bottom-1),new PointF(x+s,bottom-1),new PointF(x,bottom-1-s*1.6f)});}
                     float lh=Math.Max(8,14*K);
                     var early=UiSkin.Image("ver07/game_hud:font_early");var late=UiSkin.Image("ver07/game_hud:font_late");
                     if(early!=null)UiSkin.Draw(g,"ver07/game_hud:font_early",new RectangleF(Pad+4*K,top+3*K,early.Width*lh/early.Height,lh),.9f);

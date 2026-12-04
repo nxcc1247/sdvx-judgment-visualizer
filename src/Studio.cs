@@ -28,10 +28,11 @@ namespace VoltexScope {
         readonly SongAudio music=new SongAudio();
         bool musicPlaying;
         PracticeDialog practiceDialog;
-        double previewFrom,previewUntil;
+        double previewFrom,previewUntil,timelineStart;
         string songTitle;
+        Song currentSong;
         double Duration {get{return Math.Max(chart.EndOfTake,Math.Max(chart.Duration,music.Length));}}
-        double Earliest {get{return chart.Keys.Count==0?0:Math.Min(0,chart.Keys[0].Time);}}
+        double Earliest {get{return Math.Min(chart.PlaybackStart,chart.Keys.Count==0?0:Math.Min(0,chart.Keys[0].Time));}}
         readonly TimelineBar seek=new TimelineBar();
         readonly SpeedStepper speed=new SpeedStepper();
         readonly ChoiceStrip speedMode=new ChoiceStrip("流速来源",new[]{"跟随游戏","自定义"});
@@ -244,10 +245,13 @@ namespace VoltexScope {
             monitor.BackColor=Color.FromArgb(18,30,36);monitor.ForeColor=Color.White;Chrome.Dark(monitor,"DarkMode_CFD");
             StyleButton(play,"暂停",delegate{TogglePlay();});
             seek.ScrubbingChanged+=ScrubPlayback;
-            seek.ValueChanged+=delegate{if(!adjusting)Seek(Earliest+(Duration-Earliest)*seek.Value/10000.0);};
+            seek.ValueChanged+=delegate{if(!adjusting)Seek(timelineStart+(Duration-timelineStart)*seek.Value/seek.Maximum);};
             BuildReplayPage();
             browser=new SongBrowser(PickSong,delegate{Transition(null,delegate{CloseLibrary();UpdateView();});},OpenFile,OpenSoftwareSettings){Visible=false};Controls.Add(browser);
-            browser.LibraryLoaded+=LoadSkin;
+            browser.LibraryLoaded+=delegate(string path){
+                LoadSkin(path);
+                if(chart.SongId!=0){currentSong=browser.IndexedSong(chart.SongId);hudChart=null;}
+            };
             AddGameTool("本地选曲",OpenLibrary);
             AddGameTool("我的回放",delegate{ClosePicture();BrowseTakes();});
             AddGameTool("谱面预览",delegate{ClosePicture();UpdateView();});
@@ -416,7 +420,7 @@ namespace VoltexScope {
                 next.CatalogChain=PreviewChain.CatalogChain(next,selection.MaxExScore);
                 Action open=delegate{
                     next.SongId=song.Id;next.Difficulty=selection.Kind;
-                    SetChart(next,"谱面预览");
+                    SetChart(next,"谱面预览",song);
                     songTitle=song.Title+"  ·  "+selection;
                     string audioIssue="";
                     try{music.Open(selection.Audio);}catch(Exception e){audioIssue=e.Message;}
@@ -465,7 +469,7 @@ namespace VoltexScope {
                     }
                 }
                 if(privateTake && c.Estimated && source!=null)c.CatalogChain=PreviewChain.CatalogChain(c,difficulty.MaxExScore);
-                CloseLibrary();SetChart(c,c.AutoTiming=="game"?"游戏逐拍判定":c.AutoTiming=="scene"?"游戏回放（场景粗对时）":c.AutoTiming=="matched"?"游戏回放（打击估算对时）":c.Estimated?"估算回放":c.Replay?"判定记录":"谱面预览");
+                CloseLibrary();SetChart(c,c.AutoTiming=="game"?"游戏逐拍判定":c.AutoTiming=="scene"?"游戏回放（场景粗对时）":c.AutoTiming=="matched"?"游戏回放（打击估算对时）":c.Estimated?"估算回放":c.Replay?"判定记录":"谱面预览",song);
                 stored=privateTake;lastGameTake=privateTake?file:null;
                 string audioPath=null;
                 if(c.PracticeSound!="")audioPath=LocalTakes.PracticeAudioPath(c.PracticeSound);
@@ -481,10 +485,11 @@ namespace VoltexScope {
             }
             catch(Exception e){MessageBox.Show(this,e.Message,"打开失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
         }
-        void SetChart(Chart value,string name){
+        void SetChart(Chart value,string name,Song song=null){
             ClosePicture();ShowSettings(false);
             clockRate=1;
-            previewFrom=previewUntil=0;lastGameTake=null;StopMusic();music.Dispose();musicPlaying=false;songTitle=null;chart=value;stored=false;mode=name;baseTime=0;running=false;origin=Stopwatch.GetTimestamp();
+            previewFrom=previewUntil=0;lastGameTake=null;StopMusic();music.Dispose();musicPlaying=false;songTitle=null;chart=value;stored=false;mode=name;
+            currentSong=song;timelineStart=baseTime=value.PlaybackStart;running=false;origin=Stopwatch.GetTimestamp();
             if(value.ReferenceBpm==0 && value.Tempo!=null)value.ReferenceBpm=value.Tempo.DominantBpm(value.Duration);
             ApplyChartSpeed();LayoutReplay();
             message="在轨道上滚动滚轮可回看或前进，按住 Shift 可精细调整。";
@@ -497,6 +502,8 @@ namespace VoltexScope {
             try{music.Pause();}catch(IOException e){message=e.Message;}
         }
         void Seek(double t){
+            // Widen the timeline when the player explicitly inspects an input recorded before the normal opening.
+            if(t<timelineStart)timelineStart=Math.Min(Earliest,t);
             StopMusic();
             if(running && music.IsOpen && t>=0 && t<music.Length){
                 try{music.Play(t,previewUntil);musicPlaying=true;}catch(IOException e){message=e.Message;}
@@ -549,7 +556,11 @@ namespace VoltexScope {
         void TogglePlay(){
             if(chart==Chart.Empty)return;
             if(running){ReadMusicClock();baseTime=At(Stopwatch.GetTimestamp());running=false;StopMusic();}
-            else{running=true;Seek(previewUntil>0 && (baseTime<previewFrom || baseTime>=previewUntil-.001)?previewFrom:baseTime>=Duration-.001?0:baseTime);}
+            else{
+                if(previewUntil>0 && (baseTime<previewFrom || baseTime>=previewUntil-.001))baseTime=previewFrom;
+                else if(baseTime>=Duration-.001)timelineStart=baseTime=chart.PlaybackStart;
+                running=true;Seek(baseTime);
+            }
             UpdateView();
         }
         void SaveLocal(){
@@ -642,7 +653,7 @@ namespace VoltexScope {
             frame.Latest=hits.Length==0?"":hits[0].Text;
             frame.KeyActions=review?frame.InputEdges.Where(a=>a.Problem).Take(4096).ToArray():actions;
             RefreshReview(review,frame.Strict);
-            seek.SetTake(digest,review,Earliest,Duration);
+            seek.SetTake(digest,review,timelineStart,Duration);
             var side=review?frame.Side:InputSide.Hidden;
             if(gameView!=null && gameView.Visible!=game)gameView.Visible=game;
             if(highway.Visible==game)highway.Visible=!game;
@@ -667,7 +678,12 @@ namespace VoltexScope {
             play.Text=running?"暂停":"播放";
             fullButton.Enabled=play.Enabled=seek.Enabled=chart!=Chart.Empty;
             save.Enabled=Reviewing && !stored;
-            if(!seek.Capture){adjusting=true;seek.Value=Duration>Earliest?Math.Max(0,Math.Min(10000,(int)(10000*(now-Earliest)/(Duration-Earliest)))):0;adjusting=false;}
+            UpdateTimelinePosition(now);
+        }
+        void UpdateTimelinePosition(double now){
+            if(seek.Capture)return;
+            double span=Duration-timelineStart;
+            adjusting=true;seek.Value=span>0?Math.Max(0,Math.Min(seek.Maximum,(int)(seek.Maximum*(now-timelineStart)/span))):0;adjusting=false;
         }
         // While playing, the progress bar and the clock follow the display refresh like the play screen does; the rest of
         // the page keeps its slower refresh in UpdateView.
@@ -675,21 +691,16 @@ namespace VoltexScope {
             if(!running || showingGame || !root.Visible || WindowState==FormWindowState.Minimized){DisplayClock.Remove(playbackFrame);return;}
             double now=Math.Min(Duration,At(Stopwatch.GetTimestamp()));
             clockText.Set(Chart.Clock(now),Chart.Clock(Duration));
-            if(!seek.Capture){adjusting=true;seek.Value=Math.Max(0,Math.Min(10000,(int)(10000*(now-Earliest)/(Duration-Earliest))));adjusting=false;}
+            UpdateTimelinePosition(now);
         }
         HudInfo MakeHudInfo(){
             var info=new HudInfo{Title=chart.Title};
-            try{
-                var song=chart.SongId!=0?browser.FindSong(chart.SongId):null;
-                if(song!=null){
-                    info.Title=song.Title;info.Artist=song.Artist??"";
-                    var c=song.Charts.FirstOrDefault(x=>x.Kind==chart.Difficulty);
-                    if(c!=null){info.Kind=c.Kind;info.Level=c.Level>0?c.Level.ToString("0.#",System.Globalization.CultureInfo.InvariantCulture):"";info.Jacket=c.Jacket;}
-                    info.Bpm=song.Bpm??"";
-                }
+            if(currentSong!=null){
+                info.Title=currentSong.Title;info.Artist=currentSong.Artist??"";
+                var c=currentSong.Charts.FirstOrDefault(x=>x.Kind==chart.Difficulty);
+                if(c!=null){info.Kind=c.Kind;info.Level=c.Level>0?c.Level.ToString("0.#",System.Globalization.CultureInfo.InvariantCulture):"";info.Jacket=c.Jacket;}
+                info.Bpm=currentSong.Bpm??"";
             }
-            catch(IOException){} // without the library the title stored in the chart is shown
-            catch(UnauthorizedAccessException){}
             if(info.Bpm.Length==0 && chart.Tempo!=null)info.Bpm=ReferenceBpm.ToString("0.##");
             return info;
         }

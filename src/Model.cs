@@ -115,6 +115,8 @@ namespace VoltexScope {
         public readonly double Duration;
         public readonly bool Replay;
         public bool Estimated;
+        // Notes are sorted by chart time and include hold and laser heads as well as chips.
+        internal double PlaybackStart {get{return (Replay || Estimated) && Notes.Count>0?Notes[0].Time-4:0;}}
         public string AutoTiming="",VoxHash="";
         public string PracticeSound="";
         public TempoMap Tempo;

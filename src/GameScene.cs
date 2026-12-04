@@ -186,7 +186,8 @@ namespace VoltexScope {
             if(source==null)SetLens(0,ReferenceZoom,0);
             else{
                 var camera=source.Camera;
-                SetLens(camera.ScenePitchAt(now,f.Review),camera.ZoomAt(now),camera.RollAt(now));
+                double cameraTime=Math.Max(0,now);
+                SetLens(camera.ScenePitchAt(cameraTime,f.Review),camera.ZoomAt(cameraTime),camera.RollAt(cameraTime));
             }
             DrawStage(now);
             DrawTrack();

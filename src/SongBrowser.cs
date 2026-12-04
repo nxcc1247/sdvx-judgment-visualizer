@@ -167,8 +167,9 @@ namespace VoltexScope {
             if(songs.Count==0 && !loading)Scan(null);else if(!loading)ShowChart();
         }
         public void LeaveLibrary(){active=false;StopSample();Visible=false;}
+        internal Song IndexedSong(int id){return songs.FirstOrDefault(s=>s.Id==id);}
         internal Song FindSong(int id){
-            if(songs.Count>0)return songs.FirstOrDefault(s=>s.Id==id);
+            if(songs.Count>0)return IndexedSong(id);
             string path=root??Library.DefaultRoot();
             return path==null?null:Library.Read(path).FirstOrDefault(s=>s.Id==id);
         }
