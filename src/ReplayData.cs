@@ -90,7 +90,6 @@ namespace VoltexScope {
         static string ProblemKind(KeyAction a){
             switch(a.Marker){
                 case "多按":return "多按";
-                case "疑似错轨":return "疑似错轨";
                 case "早松":return "长条早松";
                 case "中途按下":return "中途按下";
                 default:return Plain(a.Label);
@@ -98,8 +97,7 @@ namespace VoltexScope {
         }
         static string ProblemNote(KeyAction a){
             switch(a.Marker){
-                case "多按":return "附近没有可判定的音符";
-                case "疑似错轨":{int i=a.Label.IndexOf("邻近",StringComparison.Ordinal);return i>=0?a.Label.Substring(i):"";}
+                case "多按":{int i=a.Label.IndexOf("邻近",StringComparison.Ordinal);return i>=0?a.Label.Substring(i):"该键位附近没有可匹配的音符";}
                 case "早松":return a.TargetTime.HasValue?"早于尾端 "+((a.TargetTime.Value-a.Time)*1000).ToString("0",CultureInfo.InvariantCulture)+" ms":"";
                 case "中途按下":return "长条进行中按下";
                 default:return "";

@@ -493,6 +493,15 @@ namespace VoltexScope {
             }
         }
         static void CheckComparison(){
+            var adjacent=new Chart("相邻键位",new List<Note>{new Note{Lane=0,Time=1,End=1}},true){Estimated=true,EndOfTake=2};
+            adjacent.RecordKeys(0,0,true);adjacent.RecordKeys(1,2,false);
+            using(var record=new MemoryStream()){
+                Readers.WriteRecord(adjacent,record);record.Position=0;
+                var reopened=Readers.ReadCsv(record,adjacent.Title,true);
+                var extra=reopened.Actions.Single();
+                Check(extra.Lane==1 && extra.Marker=="多按" && extra.Problem && !extra.TargetTime.HasValue &&
+                    reopened.MissedButton(reopened.Notes.Single(),2),"a neighboring extra press and the original lane omission stay distinct after loading");
+            }
             var early=new Note{Lane=0,Time=1.5,End=1.5};
             var missed=new Note{Lane=3,Time=1.5,End=1.5};
             var hold=new Note{Lane=4,Time=1.7,End=2};
@@ -537,10 +546,12 @@ namespace VoltexScope {
                     image.GetPixel(a,row(earlyPress)).ToArgb()==Palette.Blue.ToArgb() &&
                     targetPixel.R>170 && Math.Abs(targetPixel.B-targetPixel.R)<12,
                     "early input and target occupy their respective timestamps across a BPM change");
-                var marks=Enumerable.Range(d-width/10,width/5).Select(x=>image.GetPixel(x,row(1.5)).ToArgb()).ToArray();
-                Check(marks.Count(p=>p==Color.FromArgb(255,91,102).ToArgb())>=3 &&
-                    marks.Count(p=>p==Palette.Panel.ToArgb())>=2 && !f.Presses.Any(p=>p.Lane==3),
-                    "a missed head draws separated red dashes on the input lane without inventing a press");
+                Func<Color,bool> red=c=>c.R>c.G+45 && c.R>c.B+40;
+                int missRow=row(1.5);
+                Check(red(image.GetPixel(d,missRow-3)) && red(image.GetPixel(d,missRow+3)) &&
+                    !f.Presses.Any(p=>p.Lane==3),"a missed head has a filled block centered on the target time only on the input lane");
+                Check(Enumerable.Range(missRow-24,13).Any(py=>Enumerable.Range(d-10,21).Count(px=>red(image.GetPixel(px,py)))>=3),
+                    "a missed button has a red caption above its block");
                 Check(image.GetPixel(rails[0]+width/8,row(1.85)).ToArgb()==Palette.Panel.ToArgb() &&
                     image.GetPixel(a,row(1.85)).ToArgb()!=Palette.Panel.ToArgb(),"only the input track carries the held body");
                 foreach(var side in new[]{InputSide.Right,InputSide.Left}){

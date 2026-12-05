@@ -193,7 +193,7 @@ namespace VoltexScope {
                     for(int i=0;i<edges;i++){
                         var a=new KeyAction{Time=b.ReadDouble(),Lane=b.ReadByte(),Down=b.ReadBoolean(),Problem=b.ReadBoolean()};
                         double target=b.ReadDouble();if(!double.IsNaN(target))a.TargetTime=target;
-                        string marker=b.ReadString();if(marker.Length>0)a.Marker=marker;
+                        string marker=b.ReadString();if(marker.Length>0)a.Marker=marker=="疑似错轨"?"多按":marker;
                         f.InputEdges[i]=a;
                     }
                     if(b.BaseStream.Position<b.BaseStream.Length)f.Side=(InputSide)b.ReadByte();
@@ -647,16 +647,36 @@ namespace VoltexScope {
             float judge=y(now);
             using(var line=new Pen(Palette.Mint,InputOnly?1:2))target.DrawLine(line,track.Left,judge,track.Right,judge);
             if(f.MissedButtons.Length==0)return;
-            using(var ink=new SolidBrush(Color.FromArgb(255,91,102))){
+            float unit=track.Width/4;
+            if(unit<2)return;
+            Color red=Color.FromArgb(255,91,102);
+            var tag=TagBitmap(target,"ERR",small,red);
+            float tagScale=Math.Min(1,(unit-1)/tag.Width),tagW=tag.Width*tagScale,tagH=tag.Height*tagScale;
+            float size=Math.Max(2,Math.Min(18,(float)Math.Round(unit*.4f)));
+            float chordRow=float.NegativeInfinity;int btMask=0;
+            var saved=target.Save();target.SetClip(track,CombineMode.Intersect);
+            using(var fill=new SolidBrush(Color.FromArgb(96,red)))
+            using(var edge=new Pen(red){DashStyle=DashStyle.Dash}){
                 foreach(var note in f.MissedButtons){
                     float row=y(note.Time);
-                    if(row<track.Top+1 || row>track.Bottom-1)continue;
-                    var head=ButtonHead(track.Left,track.Width/4,note.Lane,row);
-                    int count=Math.Max(3,(int)Math.Round(head.Width/9));
-                    float dash=head.Width/(2*count-1);
-                    for(int i=0;i<count;i++)target.FillRectangle(ink,head.Left+2*i*dash,row-1,dash,2);
+                    if(row+size/2<track.Top || row-size/2-2*tagH-4>track.Bottom)continue;
+                    var head=ButtonHead(track.Left,unit,note.Lane,row);
+                    float cx=head.Left+head.Width/2,top=(float)Math.Round(row-size/2);
+                    bool fx=note.Lane>=4;
+                    float width=fx?(float)Math.Round(size*1.45f):size;
+                    var block=new RectangleF((float)Math.Round(cx-width/2),top,width,size);
+                    if(Math.Abs(row-chordRow)>1){chordRow=row;btMask=0;}
+                    if(!fx)btMask|=1<<note.Lane;
+                    // BT heads precede FX at the same chart time. Give overlapping chord captions a second row.
+                    float tagY=top-tagH-2;
+                    if(fx && (btMask&(3<<((note.Lane-4)*2)))!=0)tagY-=tagH+1;
+                    target.DrawImage(tag,new RectangleF((float)Math.Round(cx-tagW/2),tagY,tagW,tagH),
+                        new RectangleF(0,0,tag.Width,tag.Height),GraphicsUnit.Pixel);
+                    target.FillRectangle(fill,block);
+                    target.DrawRectangle(edge,block.X,block.Y,block.Width,block.Height);
                 }
             }
+            target.Restore(saved);
         }
         void DrawButtonInputs(Graphics g,RectangleF track,Frame f,double now,Func<double,float> y){
             if(!f.HasKeys){

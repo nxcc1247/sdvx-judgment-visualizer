@@ -419,7 +419,7 @@ namespace VoltexScope {
             if(running)TogglePlay();
             using(var f=new Form{Text="本局按键明细",Size=new Size(570,600),StartPosition=FormStartPosition.CenterParent,Font=Font}){
                 var list=new ListBox{Dock=DockStyle.Fill,IntegralHeight=false};
-                var filter=new CheckBox{Dock=DockStyle.Top,Height=32,Text="只看空按、疑似错轨和长条异常"};
+                var filter=new CheckBox{Dock=DockStyle.Top,Height=32,Text="只看多按和长条异常"};
                 var jump=new Button{Dock=DockStyle.Bottom,Text="定位到选中操作",Height=36};
                 Action show=delegate{list.BeginUpdate();list.Items.Clear();list.Items.AddRange(chart.Actions.Where(a=>!filter.Checked || a.Problem).ToArray());list.EndUpdate();};
                 Action go=delegate{var a=list.SelectedItem as KeyAction;if(a!=null){Seek(a.Time);UpdateView();f.Close();}};

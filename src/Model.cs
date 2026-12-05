@@ -191,8 +191,8 @@ namespace VoltexScope {
                     }else{
                         var other=near.Where(n=>n.Lane!=lane && !consumed.Contains(n) && Math.Abs(t-n.Time)<=MatchWindow)
                             .OrderBy(n=>Math.Abs(t-n.Time)).FirstOrDefault();
-                        a.Marker=other==null?"多按":"疑似错轨";
-                        a.Label=other==null?"空按 / 多按":"疑似错轨 · 邻近 "+Lanes[other.Lane];a.Problem=true;
+                        a.Marker="多按";a.Problem=true;
+                        a.Label=other==null?"空按 / 多按":"多按 · 邻近 "+Lanes[other.Lane];
                     }
                 }else if(hold!=null){
                     double delta=t-hold.End;a.TargetTime=hold.End;a.Problem=delta<-.001;if(a.Problem)a.Marker="早松";
