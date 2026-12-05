@@ -758,7 +758,7 @@ namespace VoltexScope {
         void UpdateTimelinePosition(double now){
             if(seek.Capture)return;
             double span=Duration-timelineStart;
-            adjusting=true;seek.Value=span>0?Math.Max(0,Math.Min(seek.Maximum,(int)(seek.Maximum*(now-timelineStart)/span))):0;adjusting=false;
+            adjusting=true;seek.Value=span>0?Math.Max(0,Math.Min(seek.Maximum,(int)Math.Round(seek.Maximum*(now-timelineStart)/span))):0;adjusting=false;
         }
         // While playing, the progress bar and the clock follow the display refresh like the play screen does; the rest of
         // the page keeps its slower refresh in UpdateView.

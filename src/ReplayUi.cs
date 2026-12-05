@@ -588,9 +588,14 @@ namespace VoltexScope {
         protected override void OnResize(EventArgs e){ClearPlot();base.OnResize(e);Invalidate();}
         protected override void OnValueChanged(EventArgs e){Invalidate();base.OnValueChanged(e);}
         float PlotTop {get{return 16*K;}}
-        float Pad {get{return 6*K;}}
-        float X(double t){return Pad+(float)(Math.Max(0,Math.Min(1,(t-start)/Math.Max(.001,end-start)))*(Width-2*Pad));}
-        void SeekTo(int x){Value=Math.Max(0,Math.Min(Maximum,(int)Math.Round((x-Pad)/Math.Max(1f,Width-2*Pad)*Maximum)));}
+        int Pad {get{return Math.Min((Width-1)/2,(int)Math.Round(6*K));}}
+        int PlotSpan {get{return Width-1-2*Pad;}}
+        int Column(double fraction){return Pad+(int)Math.Round(fraction*PlotSpan);}
+        int X(double time){return Column(end>start?(time-start)/(end-start):0);}
+        void SeekTo(int x){
+            double fraction=(x-Pad)/(double)Math.Max(1,PlotSpan);
+            Value=(int)Math.Round(Math.Max(0,Math.Min(1,fraction))*Maximum);
+        }
         protected override void WndProc(ref Message m){
             switch(m.Msg){
                 case WM_LBUTTONDOWN:case WM_LBUTTONDBLCLK:
@@ -614,12 +619,27 @@ namespace VoltexScope {
             var g=e.Graphics;
             if(plot==null)plot=Plot();
             g.DrawImageUnscaled(plot,0,0);
-            float px=Pad+(Width-2*Pad)*Value/(float)Math.Max(1,Maximum),top=PlotTop;
+            int px=Column(Value/(double)Maximum);
+            float top=PlotTop;
             using(var b=new SolidBrush(Color.FromArgb(24,UiSkin.Lime)))g.FillRectangle(b,Pad,top,Math.Max(0,px-Pad),Height-top-1);
-            g.SmoothingMode=SmoothingMode.AntiAlias;
-            using(var p=new Pen(UiSkin.Lime,Math.Max(2,2.5f*K)))g.DrawLine(p,px,top-4*K,px,Height-1);
-            using(var b=new SolidBrush(UiSkin.Lime))g.FillPolygon(b,new[]{new PointF(px-11*K,1),new PointF(px+11*K,1),new PointF(px,top-2*K)});
+            g.SmoothingMode=SmoothingMode.None;
+            int headY=Math.Max(1,(int)Math.Round(3*K)),cap=Math.Max(2,(int)Math.Round(3*K));
+            using(var needle=new Pen(UiSkin.Lime,Math.Max(1,(int)Math.Round(K)))){
+                g.DrawLine(needle,px-cap,headY,px+cap,headY);
+                g.DrawLine(needle,px,headY,px,Height-2);
+            }
             if(Focused && ShowFocusCues)using(var p=new Pen(Color.FromArgb(170,UiSkin.Cyan)){DashStyle=DashStyle.Dot})g.DrawRectangle(p,1,top,Width-3,Height-top-2);
+        }
+        void DrawEventPins(Graphics g,List<double> times,Color color,int edge,int tip){
+            using(var pen=new Pen(color,Math.Max(1,(int)Math.Round(K)))){
+                int cap=Math.Max(1,(int)Math.Round(2*K));
+                foreach(double t in times){
+                    if(t<start || t>end)continue;
+                    int x=X(t);
+                    g.DrawLine(pen,x,edge,x,tip);
+                    g.DrawLine(pen,x-cap,edge,x+cap,edge);
+                }
+            }
         }
         Bitmap Plot(){
             var bmp=new Bitmap(Width,Height);
@@ -628,22 +648,24 @@ namespace VoltexScope {
                 float top=PlotTop,bottom=Height-1,mid=(top+bottom)/2,half=(bottom-top)/2-4*K;
                 using(var b=new SolidBrush(Color.FromArgb(230,8,12,16)))g.FillRectangle(b,0,top,Width-1,bottom-top);
                 using(var p=new Pen(Color.FromArgb(70,90,100),1))g.DrawRectangle(p,0,top,Width-1,bottom-top);
-                using(var p=new Pen(Color.FromArgb(90,200,220,230),1))g.DrawLine(p,Pad,mid,Width-Pad,mid);
+                using(var p=new Pen(Color.FromArgb(90,200,220,230),1))g.DrawLine(p,Pad,mid,Pad+PlotSpan,mid);
                 if(review){
                     foreach(var o in digest.Offsets){
-                        if(o.Key<start)continue;
+                        if(o.Key<start || o.Key>end)continue;
                         double ms=o.Value;bool near=Math.Abs(ms)>1000.0/24;
                         float len=(float)Math.Min(half,Math.Abs(ms)/100*half),x=X(o.Key);
                         using(var p=new Pen(Color.FromArgb(near?235:110,ms<0?ReviewDigest.Early:ReviewDigest.Late),near?Math.Max(1.5f,2*K):1))
                             g.DrawLine(p,x,mid,x,ms<0?mid-Math.Max(1,len):mid+Math.Max(1,len));
                     }
-                    float s=5*K;
-                    using(var b=new SolidBrush(ReviewDigest.Red))foreach(double t in digest.ErrorTimes.Where(t=>t>=start)){float x=X(t);g.FillPolygon(b,new[]{new PointF(x-s,top+2),new PointF(x+s,top+2),new PointF(x,top+2+s*1.6f)});}
-                    using(var b=new SolidBrush(ReviewDigest.Orange))foreach(double t in digest.ProblemTimes.Where(t=>t>=start)){float x=X(t);g.FillPolygon(b,new[]{new PointF(x-s,bottom-1),new PointF(x+s,bottom-1),new PointF(x,bottom-1-s*1.6f)});}
                     float lh=Math.Max(8,14*K);
                     var early=UiSkin.Image("ver07/game_hud:font_early");var late=UiSkin.Image("ver07/game_hud:font_late");
                     if(early!=null)UiSkin.Draw(g,"ver07/game_hud:font_early",new RectangleF(Pad+4*K,top+3*K,early.Width*lh/early.Height,lh),.9f);
                     if(late!=null)UiSkin.Draw(g,"ver07/game_hud:font_late",new RectangleF(Pad+4*K,bottom-3*K-lh,late.Width*lh/late.Height,lh),.9f);
+                    g.SmoothingMode=SmoothingMode.None;
+                    int upper=(int)Math.Ceiling(top)+1,lower=Height-2;
+                    int length=Math.Max(0,Math.Min((lower-upper)/2-1,(int)Math.Round(9*K)));
+                    DrawEventPins(g,digest.ErrorTimes,ReviewDigest.Red,upper,upper+length);
+                    DrawEventPins(g,digest.ProblemTimes,ReviewDigest.Orange,lower,lower-length);
                 }
             }
             return bmp;
