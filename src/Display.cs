@@ -652,28 +652,25 @@ namespace VoltexScope {
             Color red=Color.FromArgb(255,91,102);
             var tag=TagBitmap(target,"ERR",small,red);
             float tagScale=Math.Min(1,(unit-1)/tag.Width),tagW=tag.Width*tagScale,tagH=tag.Height*tagScale;
-            float size=Math.Max(2,Math.Min(18,(float)Math.Round(unit*.4f)));
             float chordRow=float.NegativeInfinity;int btMask=0;
             var saved=target.Save();target.SetClip(track,CombineMode.Intersect);
             using(var fill=new SolidBrush(Color.FromArgb(96,red)))
             using(var edge=new Pen(red){DashStyle=DashStyle.Dash}){
                 foreach(var note in f.MissedButtons){
                     float row=y(note.Time);
-                    if(row+size/2<track.Top || row-size/2-2*tagH-4>track.Bottom)continue;
                     var head=ButtonHead(track.Left,unit,note.Lane,row);
-                    float cx=head.Left+head.Width/2,top=(float)Math.Round(row-size/2);
+                    if(head.Bottom<track.Top || head.Top-2*tagH-4>track.Bottom)continue;
+                    float cx=head.Left+head.Width/2;
                     bool fx=note.Lane>=4;
-                    float width=fx?(float)Math.Round(size*1.45f):size;
-                    var block=new RectangleF((float)Math.Round(cx-width/2),top,width,size);
                     if(Math.Abs(row-chordRow)>1){chordRow=row;btMask=0;}
                     if(!fx)btMask|=1<<note.Lane;
                     // BT heads precede FX at the same chart time. Give overlapping chord captions a second row.
-                    float tagY=top-tagH-2;
+                    float tagY=head.Top-tagH-2;
                     if(fx && (btMask&(3<<((note.Lane-4)*2)))!=0)tagY-=tagH+1;
                     target.DrawImage(tag,new RectangleF((float)Math.Round(cx-tagW/2),tagY,tagW,tagH),
                         new RectangleF(0,0,tag.Width,tag.Height),GraphicsUnit.Pixel);
-                    target.FillRectangle(fill,block);
-                    target.DrawRectangle(edge,block.X,block.Y,block.Width,block.Height);
+                    target.FillRectangle(fill,head);
+                    target.DrawRectangle(edge,head.Left,head.Top,head.Width-1,head.Height-1);
                 }
             }
             target.Restore(saved);

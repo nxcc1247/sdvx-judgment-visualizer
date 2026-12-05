@@ -548,8 +548,22 @@ namespace VoltexScope {
                     "early input and target occupy their respective timestamps across a BPM change");
                 Func<Color,bool> red=c=>c.R>c.G+45 && c.R>c.B+40;
                 int missRow=row(1.5);
-                Check(red(image.GetPixel(d,missRow-3)) && red(image.GetPixel(d,missRow+3)) &&
-                    !f.Presses.Any(p=>p.Lane==3),"a missed head has a filled block centered on the target time only on the input lane");
+                Check(red(image.GetPixel(d,missRow)) && !f.Presses.Any(p=>p.Lane==3),
+                    "a missed BT has a cap at its target time without a recorded press");
+                using(var unmarked=new Bitmap(view.Width,view.Height)){
+                    var markers=f.MissedButtons;
+                    f.MissedButtons=new Note[0];view.DrawToBitmap(unmarked,view.ClientRectangle);
+                    f.MissedButtons=markers;
+                    foreach(var note in new[]{missed,nearbyChip}){
+                        bool fx=note.Lane>=4;int py=row(note.Time),cx=fx?rails[2]+width/4:d;
+                        Func<int,int,bool> marked=(x,y)=>image.GetPixel(x,y)!=unmarked.GetPixel(x,y);
+                        int markedWidth=Enumerable.Range(rails[2],width).Count(x=>marked(x,py));
+                        int halfHeight=fx?4:2;
+                        Check(Math.Abs(markedWidth-width*(fx?1.72:.78)/4)<=2 &&
+                            marked(cx,py) && marked(cx,py+halfHeight-1) && !marked(cx,py+halfHeight+2),
+                            "miss marker follows its BT or FX cap width and thickness, even over a held key");
+                    }
+                }
                 Check(Enumerable.Range(missRow-24,13).Any(py=>Enumerable.Range(d-10,21).Count(px=>red(image.GetPixel(px,py)))>=3),
                     "a missed button has a red caption above its block");
                 Check(image.GetPixel(rails[0]+width/8,row(1.85)).ToArgb()==Palette.Panel.ToArgb() &&
@@ -1125,6 +1139,10 @@ namespace VoltexScope {
             sideFrame.ReadInputTrack(misses,false);
             Check(sideFrame.MissedButtons.Length==2 && sideFrame.MissedButtons.Contains(holdHead) &&
                 sideFrame.MissedButtons.Contains(missedChip),"grade-only replay marks missed chips and hold starts once, excluding timing errors, release and laser ticks");
+            misses.RecordKeys(0,0,true);misses.RecordKeys(.89,1,false);misses.RecordKeys(1.05,0,false);
+            sideFrame.ReadInputTrack(misses,false);
+            Check(sideFrame.MissedButtons.Contains(missedChip) && sideFrame.Presses.Any(p=>p.Lane==0 && p.Start<1 && p.End>1),
+                "holding a BT across a game-judged missed chip preserves both the physical hold and the missed retrigger");
             var bpm=new TempoMap(new TempoPoint{Bpm=120},new TempoPoint{Time=.5,Bpm=240});
             var notes=new List<Note>{curve,new Note{Lane=7,Segment=true,Time=.5,End=.5,X=0,EndX=.8f}};
             var targets=Chart.TargetKnobsAt(notes,bpm,.5);
