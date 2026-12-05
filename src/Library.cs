@@ -111,7 +111,7 @@ namespace VoltexScope {
             catch(IOException){if(issue!=null)issue(folder);}catch(UnauthorizedAccessException){if(issue!=null)issue(folder);}
             return new string[0];
         }
-        public static List<Song> Read(string root,CancellationToken token=default(CancellationToken),Action<string> issue=null){
+        public static List<Song> Read(string root,CancellationToken token=default(CancellationToken),Action<string> issue=null,int? songId=null){
             if(!IsRoot(root))throw new DirectoryNotFoundException("请选择包含 data/music 的游戏 contents 目录。");
             var layers=new List<string>{Path.Combine(root,"data")};
             string mods=Path.Combine(root,"data_mods");
@@ -130,6 +130,7 @@ namespace VoltexScope {
                 var music=Path.Combine(layer,"music");if(!Directory.Exists(music))continue;
                 foreach(string path in Entries(music,false,issue)){
                     int id;if(!int.TryParse(Path.GetFileName(path).Split('_')[0],out id))continue;
+                    if(songId.HasValue && id!=songId.Value)continue;
                     List<string> group;if(!folders.TryGetValue(id,out group))folders[id]=group=new List<string>();
                     group.Add(path);
                 }

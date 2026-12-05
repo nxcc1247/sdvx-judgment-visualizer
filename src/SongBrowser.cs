@@ -32,6 +32,7 @@ namespace VoltexScope {
         List<Song> songs=new List<Song>();
         string root,preferred="EXH";
         internal string LibraryRoot {get{return root;}}
+        internal bool Loading {get{return loading;}}
         internal event Action<string> LibraryLoaded;
         int generation;
         System.Threading.CancellationTokenSource scanStop;
@@ -171,7 +172,7 @@ namespace VoltexScope {
         internal Song FindSong(int id){
             if(songs.Count>0)return IndexedSong(id);
             string path=root??Library.DefaultRoot();
-            return path==null?null:Library.Read(path).FirstOrDefault(s=>s.Id==id);
+            return path==null?null:Library.Read(path,songId:id).FirstOrDefault();
         }
         void PickRoot(){
             using(var d=new FolderBrowserDialog{Description="选择 SDVX 的 contents 目录",ShowNewFolderButton=false,SelectedPath=root??""}){

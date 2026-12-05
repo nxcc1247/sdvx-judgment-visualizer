@@ -83,6 +83,8 @@ namespace VoltexScope {
             long lastPaint;
             FrameCadence cadence;
             bool dirty=true,wholePage=true,displayPaced;
+            bool published;
+            long shownAt;
             readonly HashSet<Control> damaged=new HashSet<Control>();
             readonly HashSet<Control> watched=new HashSet<Control>();
             bool wasPopup;
@@ -162,6 +164,8 @@ namespace VoltexScope {
                 studio.nativeSnapshot=()=>canvas==null?null:new Bitmap(canvas.Image);
                 try{displayEvent=EventWaitHandle.OpenExisting(NativeDeskMap.Name(gameId)+".frame");}catch(WaitHandleCannotBeOpenedException){}
                 Watch(studio);
+                // Studio selects the most recent replay or starts opening the library in Shown.
+                studio.Shown+=delegate{shownAt=Stopwatch.GetTimestamp();};
                 studio.FormClosed+=delegate{if(Current(view,generation))view.Write(4,0);};
                 timer.Tick+=delegate{Tick(false);};
             }
@@ -222,8 +226,15 @@ namespace VoltexScope {
                             size.Height+outer.Bottom-outer.Top-client.Bottom,0x16);
                         studio.PerformLayout();studio.PlaceWindowButtons();
                     }
-                    CollectLayers();Input();
                     long now=Stopwatch.GetTimestamp();
+                    if(!published && IsWindowEnabled(studio.Handle)){
+                        if(shownAt==0)return;
+                        // Leave SDVX visible through the initial scan. A slow drive still exposes
+                        // the library controls, and a modal startup error can be dismissed immediately.
+                        if(studio.browser.Visible && studio.browser.Loading && now-shownAt<3*Stopwatch.Frequency)return;
+                    }
+                    CollectLayers();
+                    if(published)Input();
                     bool animate=studio.running || (layers.Count>1 && Control.FromHandle(layers[layers.Count-1].Window) is ShutterTransition);
                     Pace(animate);
                     // The game requests a frame at Present. Keep polling input and the lease, but do
@@ -233,7 +244,14 @@ namespace VoltexScope {
                     if(!animate && !dirty && !wholePage && damaged.Count==0 && layers.Count==1 && !wasPopup)return;
                     if(!cadence.Due(now))return;
                     Capture();
+                    if(studio.gameView!=null && studio.gameView.Visible && studio.gameView.Failed){
+                        studio.UpdateView();wholePage=true;return;
+                    }
+                    if(!published){
+                        click=view.ReadInt32(44);wheel=view.ReadInt32(84);fullSerial=view.ReadInt32(104);
+                    }
                     dirty=!Publish();lastPaint=now;
+                    if(!dirty)published=true;
                 }catch(Exception e){Report(e);if(Current(view,generation))view.Write(4,0);}finally{inFrame=false;}
             }
             void CollectLayers(){
