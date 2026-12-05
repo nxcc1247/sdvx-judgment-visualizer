@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 
 namespace VoltexScope {
-    internal struct ChainTally { public int Score,Chain,MaxChain; }
+    internal struct ChainTally { public int Score,Chain,MaxChain,ExScore,ExDifference; }
 
     internal struct LaserOutcome {
         public int Lane;
@@ -15,7 +15,7 @@ namespace VoltexScope {
     // This index belongs to a completed take. A seek and uninterrupted playback
     // return the same tally, independently of frame rate and judgement display options.
     internal sealed class ReplayChain {
-        struct Result { public double Time; public int Points,Order; }
+        struct Result { public double Time; public int Points,Order,ExPoints,ExPossible; }
         internal readonly ReplayLasers SideLasers;
         readonly LaserOutcome[] lasers;
         readonly double[] times;
@@ -100,7 +100,9 @@ namespace VoltexScope {
                     if(!hit.HasValue)continue;
                     points=hit.Value?2:0;
                 }
-                results.Add(new Result{Time=at,Points=points,Order=n.ExportOrder});
+                int exPossible=n.Chip?5:2;
+                int exPoints=n.Chip && points==2 && n.DisplayGrade(true)=="S-CRITICAL"?5:n.Chip?2*points:points;
+                results.Add(new Result{Time=at,Points=points,Order=n.ExportOrder,ExPoints=exPoints,ExPossible=exPossible});
                 if(check!=null){
                     check.Hit=points>0;var segment=check.Segment;
                     outcomes.Add(new LaserOutcome{Lane=n.Lane,Time=at,Target=tick.Time,Hit=points>0,
@@ -119,6 +121,8 @@ namespace VoltexScope {
                 var tally=totals[i];earned+=result.Points;
                 tally.Chain=result.Points==0?0:tally.Chain+1;
                 tally.MaxChain=Math.Max(tally.Chain,tally.MaxChain);
+                tally.ExScore+=result.ExPoints;
+                tally.ExDifference+=result.ExPoints-result.ExPossible;
                 tally.Score=(int)(earned*10000000L/(2L*possible));
                 totals[i+1]=tally;
             }
@@ -128,7 +132,7 @@ namespace VoltexScope {
             while(lo<hi){int mid=lo+(hi-lo)/2;if(lasers[mid].Time<from)lo=mid+1;else hi=mid;}
             for(int i=lo;i<lasers.Length && lasers[i].Time<=to;i++)yield return lasers[i];
         }
-        internal int? ScoreAt(double time){return gameScore?(int?)At(time).Score:null;}
+        internal int? ScoreAt(double time){return gameScore && time<firstUnknown?(int?)At(time).Score:null;}
         // Only the uninterrupted prefix of the game's own judgement stream has a known chain.
         internal ChainTally? RecordedChainAt(double time){return gameScore && time<firstUnknown?(ChainTally?)At(time):null;}
         internal ChainTally At(double time){

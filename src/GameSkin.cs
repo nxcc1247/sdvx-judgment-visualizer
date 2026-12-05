@@ -35,6 +35,7 @@ namespace VoltexScope {
         internal FontFamily Family(string name){
             return fonts.Families.FirstOrDefault(f=>f.Name==name)??new FontFamily("Microsoft YaHei UI");
         }
+        internal bool HasFamily(string name){return fonts.Families.Any(f=>f.Name==name);}
         // "ver06/game_notes:notes_BT_chip" names a texture inside an archive; "game_tex/tex_moon2_no" a loose PNG.
         internal Bitmap Image(string id){
             Bitmap image;

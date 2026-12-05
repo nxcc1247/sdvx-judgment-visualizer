@@ -1046,6 +1046,7 @@ namespace VoltexScope {
             Check(Chart.Empty.PlaybackStart==0,"empty workbench opens at zero");
         }
         static void CheckReplayChain(){
+            CheckReplayHud();
             var tempo=new TempoMap(new TempoPoint{Bpm=120});
             foreach(int lane in new[]{0,4,5}){
                 var hold=new Chart("hold",new List<Note>{new Note{Lane=lane,End=1}},true){Tempo=tempo,Estimated=true,EndOfTake=.55};
@@ -1118,6 +1119,37 @@ namespace VoltexScope {
             var targets=Chart.TargetKnobsAt(notes,bpm,.5);
             Check(Math.Abs(targets.Left.Position.Value-(.1+.8/3))<1e-5 && Math.Abs(targets.Right.Position.Value-.8)<1e-5 &&
                 !Chart.TargetKnobsAt(notes,bpm,1.5).Left.Known,"both cursors follow the ribbon at the line, including BPM changes and slams");
+        }
+        static void CheckReplayHud(){
+            var early=new Note{Lane=0,Time=1,End=1,Hit=.95,Offset=-50,Grade="NEAR (EARLY)"};
+            var late=new Note{Grade="NEAR (LATE)",Offset=50.8};
+            Check(early.NearTimingText()=="EARLY -50ms" && late.NearTimingText()=="LATE +51ms" &&
+                early.NearTimingText(true,false)=="EARLY" && late.NearTimingText(false,true)=="+51ms" &&
+                late.NearTimingText(false,false)=="" && new Note{Grade="NEAR"}.NearTimingText()=="" &&
+                new Note{Grade="NEAR",Offset=0}.NearTimingText()=="0ms","NEAR text uses the recorded signed offset and the selected fields");
+            var overlay=Frame.Decode(new Frame{LatestIsNear=true,Latest="BT-A   EARLY -50ms"}.Encode());
+            Check(overlay.LatestIsNear && !overlay.HideReplayLabels && overlay.Latest=="BT-A   EARLY -50ms","overlay preserves the blue timing caption");
+            var critical=new Note{Lane=1,Time=2,End=2,Hit=2.03,Offset=30,Grade="CRITICAL (LATE)"};
+            var perfect=new Note{Lane=2,Time=3,End=3,Hit=3,Offset=0,Grade="S-CRITICAL"};
+            var miss=new Note{Lane=0,Time=4,End=4,Hit=4.15,Grade="ERROR (MISS)"};
+            var hold=new Note{Lane=5,Time=5,End=5,Hit=5,Tick=true,Grade="S-CRITICAL (HOLD/LASER)"};
+            var laser=new Note{Lane=6,Time=6,End=6,Hit=6,Tick=true,Grade="ERROR (MISS)"};
+            var chart=new Chart("HUD",new List<Note>{early,critical,perfect,miss,hold,laser},true){AutoTiming="game"};
+            var f=new Frame{Review=true,HideReplayLabels=true,Notes=chart.Notes,ReplayChart=chart,
+                TimingWord=TimingRange.Near,TimingMs=TimingRange.All};
+            var end=f.ChainAt(6).Value;
+            Check(end.ExScore==13 && end.ExDifference==-11 && end.MaxChain==3 && end.Chain==0 && end.Score==5833333,
+                "normal score, weighted EX, current theoretical difference and peak chain agree");
+            Check(f.ChainAt(.95).Value.ExScore==2 && f.ChainAt(3).Value.ExDifference==-4 && f.ChainAt(.94).Value.ExDifference==0,
+                "rewinding restores the right-hand scoreboard including long and laser ticks");
+            bool word,ms;
+            Check(f.TimingAt(.94,out word,out ms)==null && f.TimingAt(.96,out word,out ms)==early && word && ms &&
+                f.TimingAt(1.46,out word,out ms)==null,"a hidden grade can still show timing at the actual hit instant");
+            Check(f.TimingAt(2.04,out word,out ms)==critical && !word && ms && f.TimingAt(3,out word,out ms)==perfect && !word && ms &&
+                f.TimingAt(4.15,out word,out ms)==null && f.TimingAt(5,out word,out ms)==null,"timing ranges are independent and require a measured chip offset");
+            f.TimingMs=TimingRange.Off;f.TimingWord=TimingRange.Critical;
+            Check(f.TimingAt(2.04,out word,out ms)==critical && word && !ms && Frame.Decode(f.Encode()).HideReplayLabels,
+                "EARLY/LATE can be shown alone and a transported straight replay retains hidden grade text");
         }
         static void CheckPreviewChain(string dir){
             var chart=new Chart("ticks",new List<Note>{

@@ -12,6 +12,8 @@ using System.Windows.Forms;
 
 namespace VoltexScope {
     internal enum InputSide { Right, Left, Hidden }
+    internal enum TimingRange { Off, Near, Critical, All }
+    internal enum TimingPosition { Lower, Standard, Upper, UpperPlus }
     internal sealed class Frame {
         public double Time;
         public int Mask, TapMask, Corner, Monitor;
@@ -23,6 +25,29 @@ namespace VoltexScope {
         public long Stamp;
         public double ClockRate=1;
         public bool Moving, Strict, KnobTargets, Review, Perspective;
+        internal bool HideReplayLabels,ExScoreMain=false;
+        internal TimingRange TimingWord=TimingRange.Off,TimingMs=TimingRange.Off;
+        internal TimingPosition TimingPlace=TimingPosition.Standard;
+        internal Note TimingAt(double now,out bool word,out bool ms){
+            word=ms=false;
+            if(!Review || (TimingWord==TimingRange.Off && TimingMs==TimingRange.Off))return null;
+            Note latest=null;
+            foreach(var n in Notes){
+                if(!n.Chip || !n.Offset.HasValue || !n.Hit.HasValue || n.Hit>now || n.Hit<=now-.5)continue;
+                if(latest!=null && (n.Hit<latest.Hit || n.Hit==latest.Hit && n.ExportOrder<latest.ExportOrder))continue;
+                string grade=n.DisplayGrade(true);
+                TimingRange range;
+                if(grade=="NEAR" || grade=="ERROR")range=TimingRange.Near;
+                else if(grade=="CRITICAL")range=TimingRange.Critical;
+                else if(grade=="S-CRITICAL")range=TimingRange.All;
+                else continue;
+                bool showWord=TimingWord>=range && (n.Offset.Value!=0 || n.Grade.Contains("EARLY") || n.Grade.Contains("LATE"));
+                bool showMs=TimingMs>=range;
+                if(!showWord && !showMs)continue;
+                latest=n;word=showWord;ms=showMs;
+            }
+            return latest;
+        }
         // In-process playback can sample the recorded hand state on the display
         // clock, between the less frequent chart-window/IPC snapshots.
         public Chart ReplayChart {get;set;}
@@ -79,6 +104,7 @@ namespace VoltexScope {
         public double Ahead {get{return AheadFor(LaneUnits);}}
         public double Behind {get{return Time-TimeAt(Units(Time)-LaneUnits*.55/2.6);}}
         public string Source="", Latest="";
+        public bool LatestIsNear;
         public List<Note> Notes=new List<Note>();
         Note[] objects,lasers;
         public Note[] Objects {get{return objects??(objects=Notes.Where(n=>!n.Segment).OrderBy(n=>n.Lane==4 || n.Lane==5?0:1).ToArray());}}
@@ -115,13 +141,15 @@ namespace VoltexScope {
                 foreach(var a in InputEdges)b.Write(a.TimingOffset??double.NaN);
                 b.Write(Perspective);b.Write(ClockRate);
                 // Legacy readers expect a positive scroll map before any optional trailing data.
-                if(Scroll==null && LaserOutcomes.Length==0)return ms.ToArray();
+                if(Scroll==null && LaserOutcomes.Length==0 && !HideReplayLabels && !LatestIsNear)return ms.ToArray();
                 var rates=Scroll!=null?Scroll.Points:Tempo!=null?Tempo.Points:new[]{new TempoPoint{Bpm=120}};
                 b.Write(rates.Length);
                 foreach(var p in rates){b.Write(p.Time);b.Write(p.Bpm);}
                 b.Write(Scroll!=null);
                 b.Write(LaserOutcomes.Length);
                 foreach(var o in LaserOutcomes){b.Write((byte)o.Lane);b.Write(o.Time);b.Write(o.Hit);}
+                b.Write(HideReplayLabels);
+                if(LatestIsNear)b.Write(true);
                 return ms.ToArray();
             }
         }
@@ -190,6 +218,8 @@ namespace VoltexScope {
                                     int lane=b.ReadByte();if(lane!=6 && lane!=7)throw new InvalidDataException();
                                     f.LaserOutcomes[i]=new LaserOutcome{Lane=lane,Time=b.ReadDouble(),Hit=b.ReadBoolean()};
                                 }
+                                if(b.BaseStream.Position<b.BaseStream.Length)f.HideReplayLabels=b.ReadBoolean();
+                                if(b.BaseStream.Position<b.BaseStream.Length)f.LatestIsNear=b.ReadBoolean();
                             }
                         }
                     }
@@ -355,7 +385,8 @@ namespace VoltexScope {
             for(int i=noteAreas.Count-1;i>=0;i--){
                 if(!noteAreas[i].Key.Contains(location))continue;
                 var n=noteAreas[i].Value;
-                text=Chart.Lanes[n.Lane]+"  "+(Current.MissedHeads.Contains(n)?"MISS":n.Feedback(Current.Strict))+
+                string grade=Current.MissedHeads.Contains(n)?"MISS":n.Feedback(Current.Strict);
+                text=Chart.Lanes[n.Lane]+"  "+(grade=="NEAR"?n.NearTimingText():grade)+
                     "\n谱面 "+TimeSpan.FromSeconds(n.Time).ToString(@"mm\:ss\.fff");
                 break;
             }
@@ -454,16 +485,19 @@ namespace VoltexScope {
                         new RectangleF(left+(n.Lane==6?.08f:.92f)*w-.11f*unit,py-2.5f,.22f*unit,5);
                     var c=n.Lane>=6?(n.Lane==6?Palette.Blue:Palette.Pink):n.Lane>=4?Palette.FxOrange:Palette.Text;
                     if(!n.Tick)using(var b=new SolidBrush(c))g.FillRectangle(b,head);
+                    if(f.Review && f.HideReplayLabels)continue;
                     string grade=f.MissedHeads.Contains(n)?"MISS":n.Hit.HasValue?n.Feedback(f.Strict):"";
                     if(grade=="")continue;
                     float x=left+w/2+(head.Left-left-w/2)*camera.ScaleAt(py);
-                    Color ink=grade=="MISS"?Palette.Pink:grade=="CRITICAL"?Color.PaleGoldenrod:Palette.Amber;
-                    float tagWidth=grade=="CRITICAL"?65:grade=="MISS"?46:35;
-                    float tx=Math.Max(mainClip.Left,Math.Min(mainClip.Right-tagWidth,x)),ty=py+2;
-                    var box=new RectangleF(tx,ty,tagWidth,16);
-                    if(labels.Exists(box.IntersectsWith)){box.Y=py-18;ty=box.Y;}
+                    string caption=grade=="NEAR"?n.NearTimingText():grade=="MISS"?"ERROR":grade;
+                    if(caption.Length==0)continue;
+                    Color ink=grade=="MISS"?Palette.Pink:grade=="CRITICAL"?Color.PaleGoldenrod:Palette.Blue;
+                    var tag=TagBitmap(g,caption,small,ink);
+                    float tx=Math.Max(mainClip.Left,Math.Min(mainClip.Right-tag.Width,x));
+                    var box=new RectangleF(tx,py+2,tag.Width,tag.Height);
+                    if(labels.Exists(box.IntersectsWith))box.Y=py-2-tag.Height;
                     if(box.Top>=top && box.Bottom<=bottom && !labels.Exists(box.IntersectsWith)){
-                        labels.Add(box);DrawTag(g,grade=="MISS"?"ERROR":grade,small,ink,tx,ty,mainClip.Left,mainClip.Right);
+                        labels.Add(box);g.DrawImage(tag,box,new RectangleF(0,0,tag.Width,tag.Height),GraphicsUnit.Pixel);
                     }
                     using(var mark=new SolidBrush(ink))g.FillRectangle(mark,x,py-2,4,4);
                     noteAreas.Add(new KeyValuePair<RectangleF,Note>(new RectangleF(x,py-4,Math.Max(34,head.Width),22),n));
@@ -474,7 +508,7 @@ namespace VoltexScope {
                     if(knobs.Left.Position.HasValue)light.Cursor(left+w*knobs.Left.Position.Value,judge,Palette.Blue);
                     if(knobs.Right.Position.HasValue)light.Cursor(left+w*knobs.Right.Position.Value,judge,Palette.Pink);
                 }
-                DrawLaserMisses(g,track,mainClip,f,y,camera);
+                if(!f.Review || !f.HideReplayLabels)DrawLaserMisses(g,track,mainClip,f,y,camera);
                 if(light!=null){light.Present(target);g=target;}
                 g.Restore(old);
                 if(showInput){
@@ -504,9 +538,17 @@ namespace VoltexScope {
                     DrawKey(g,new RectangleF(cx-keySize*.73f,fxY,keySize*1.46f,fxHeight),4+i,mask,f.TapMask);
                 }
                 var tally=f.ChainAt(now);
-                string status=f.Latest;
-                if(tally.HasValue)status="CHAIN  "+tally.Value.Chain+(f.Review?"     "+status:"");
-                g.DrawString(CompareInputs && w<145?time+"  "+status:status,small,white,infoLeft,canvasHeight-20);
+                string status=f.Review && f.HideReplayLabels?"":f.Latest;
+                string prefix=CompareInputs && w<145?time+"  ":"";
+                if(tally.HasValue){
+                    prefix+="CHAIN  "+tally.Value.Chain;
+                    if(f.Review)prefix+="     ";else status="";
+                }
+                if(f.LatestIsNear && status.Length>0){
+                    g.DrawString(prefix,small,white,infoLeft,canvasHeight-20);
+                    using(var blue=new SolidBrush(Palette.Blue))
+                        g.DrawString(status,small,blue,infoLeft+g.MeasureString(prefix,small,int.MaxValue,withSpaces).Width,canvasHeight-20);
+                }else g.DrawString(prefix+status,small,white,infoLeft,canvasHeight-20);
             }
         }
         static void DrawPreviewHolds(Graphics g,Frame frame,float left,float unit,float top,float judge,Func<double,float> y){
@@ -679,7 +721,8 @@ namespace VoltexScope {
                 lastLabel[a.Lane]=py;
             }
         }
-        void DrawTag(Graphics g,string text,Font font,Color color,float x,float y,float left,float right){
+        static readonly StringFormat withSpaces=new StringFormat{FormatFlags=StringFormatFlags.MeasureTrailingSpaces};
+        Bitmap TagBitmap(Graphics g,string text,Font font,Color color){
             string key=color.ToArgb()+" "+text;Bitmap tag;
             if(!tags.TryGetValue(key,out tag)){
                 if(tags.Count>=512){foreach(var old in tags.Values)old.Dispose();tags.Clear();}
@@ -691,6 +734,10 @@ namespace VoltexScope {
                 }
                 tags.Add(key,tag);
             }
+            return tag;
+        }
+        void DrawTag(Graphics g,string text,Font font,Color color,float x,float y,float left,float right){
+            var tag=TagBitmap(g,text,font,color);
             var box=new RectangleF((float)Math.Max(left,Math.Min(x,right-tag.Width)),y,tag.Width,tag.Height);
             g.DrawImage(tag,box,new RectangleF(0,0,tag.Width,tag.Height),GraphicsUnit.Pixel);
         }

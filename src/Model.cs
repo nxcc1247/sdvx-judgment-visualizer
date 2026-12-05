@@ -84,6 +84,18 @@ namespace VoltexScope {
         public double? Hit, Offset;
         public string Grade = "";
         public bool Chip { get { return Lane < 6 && !Tick && !Segment && End == Time; } }
+        internal string NearTimingText(bool word=true,bool milliseconds=true){
+            if(!Offset.HasValue || double.IsNaN(Offset.Value) || double.IsInfinity(Offset.Value))return "";
+            double ms=Offset.Value;
+            string direction="";
+            if(word){
+                if(ms<0 || ms==0 && Grade.Contains("EARLY"))direction="EARLY";
+                else if(ms>0 || ms==0 && Grade.Contains("LATE"))direction="LATE";
+            }
+            if(!milliseconds)return direction;
+            string sign=ms<0?"-":ms>0?"+":"";
+            return (direction.Length>0?direction+" ":"")+sign+Math.Abs(ms).ToString("0",CultureInfo.InvariantCulture)+"ms";
+        }
         public string Feedback(bool strict){
             string grade=DisplayGrade(strict);
             if(grade=="NEAR")return "NEAR";

@@ -33,6 +33,8 @@ namespace VoltexScope {
         Dictionary<int,Song> songIndex=new Dictionary<int,Song>();
         string root,preferred="EXH";
         internal string LibraryRoot {get{return root;}}
+        internal bool Loading {get{return loading;}}
+        int? requestedSong;
         internal event Action<string> LibraryLoaded;
         internal event Action LibraryUnavailable;
         int generation;
@@ -166,11 +168,14 @@ namespace VoltexScope {
         }
         public void EnterLibrary(){
             active=true;Visible=true;BringToFront();search.Focus();
-            if(songs.Count==0 && !loading)Scan(null);else if(!loading)ShowChart();
+            if(songs.Count==0 && (!loading || requestedSong.HasValue))Scan(root);else if(!loading)ShowChart();
         }
         public void LeaveLibrary(){active=false;StopSample();Visible=false;}
         internal Song IndexedSong(int id){Song song;return songIndex.TryGetValue(id,out song)?song:null;}
-        internal void EnsureIndex(){if(root==null && !loading)Scan(null);}
+        internal bool NeedsSong(int id){return songs.Count==0 && !songIndex.ContainsKey(id);}
+        internal void EnsureSong(int id){
+            if(!loading || requestedSong.HasValue && requestedSong.Value!=id)Scan(root,id);
+        }
         void PickRoot(){
             using(var d=new FolderBrowserDialog{Description="选择 SDVX 的 contents 目录",ShowNewFolderButton=false,SelectedPath=root??""}){
                 if(d.ShowDialog(this)!=DialogResult.OK)return;
@@ -179,21 +184,23 @@ namespace VoltexScope {
                 Scan(d.SelectedPath);
             }
         }
-        async void Scan(string dir){
+        async void Scan(string dir,int? songId=null){
             if(scanStop!=null)scanStop.Cancel();retry.Stop();
             var stop=new System.Threading.CancellationTokenSource();scanStop=stop;
-            var token=stop.Token;var ticket=++generation;root=null;loading=true;StopSample();
+            var token=stop.Token;var ticket=++generation;root=null;loading=true;requestedSong=songId;StopSample();
             songs=new List<Song>();songIndex.Clear();Filter();count.Text=dir==null?"正在本机查找 SDVX 并读取曲库…":"正在读取曲库…";
             try{
                 int skipped=0;
                 var result=await Task.Run(()=>{
                     dir=dir??Library.DiscoverRoot(token);
                     if(dir==null)throw new DirectoryNotFoundException("未找到 SDVX。游戏启动后将自动识别，也可点击「曲库位置」指定。");
-                    return Library.Read(dir,token,path=>skipped++);
+                    return Library.Read(dir,token,path=>skipped++,songId);
                 },token);
                 if(IsDisposed || ticket!=generation)return;
-                root=dir;songs=result;songIndex=result.ToDictionary(s=>s.Id);loading=false;
+                root=dir;songIndex=result.ToDictionary(s=>s.Id);loading=false;
+                if(!songId.HasValue)songs=result;
                 if(LibraryLoaded!=null)LibraryLoaded(dir);
+                if(songId.HasValue)return;
                 string previous=Category;filtering=true;kind.Items.Clear();kind.Items.Add("全部难度");
                 var available=songs.SelectMany(s=>s.Charts).Select(c=>c.Kind).Distinct().ToArray();
                 foreach(var name in new[]{"NOV","ADV","EXH","MXM","INF","GRV","HVN","VVD","XCD","NBL","ULT"})

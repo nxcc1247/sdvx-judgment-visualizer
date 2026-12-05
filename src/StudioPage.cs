@@ -17,6 +17,8 @@ namespace VoltexScope {
         readonly SectionTitle checkTitle=new SectionTitle("CHECK","问题操作"),playTitle=new SectionTitle("SETTINGS","本地回放设置"),
             linkTitle=new SectionTitle("GAME LINK","游戏联动"),localTitle=new SectionTitle("LOCAL","本机回放");
         readonly FieldLabel judgeLabel=new FieldLabel("判定显示"),sideLabel=new FieldLabel("副轨位置"),replayLabel=new FieldLabel("回放视角"),
+            gradeTextLabel=new FieldLabel("主轨判定文字"),timingLabel=new FieldLabel("早晚提示"),msLabel=new FieldLabel("毫秒偏差"),
+            placeLabel=new FieldLabel("偏移位置"),scoreLabel=new FieldLabel("右上角计分"),
             previewLabel=new FieldLabel("演示视角"),linkNote=new FieldLabel("两项均在进入工作台时生效。");
         readonly InfoRows linkStatus=new InfoRows("当前状态","自动录制","游戏中呼出");
         readonly TimeReadout clockText=new TimeReadout();
@@ -118,6 +120,7 @@ namespace VoltexScope {
             root.Controls.AddRange(new Control[]{libraryButton,takesButton,pictureButton,settings,softwareButton,fullButton,trackHost,strip,problemsToggle,play,clockText,seek,statusLine,leftPanel,settingsPanel});
             leftPanel.Controls.AddRange(new Control[]{summary,checkTitle,eventsButton,problems});
             settingsPanel.Controls.AddRange(new Control[]{playTitle,speed,speedMode,judgeLabel,judgment,sideLabel,inputSide,replayLabel,replayView,previewLabel,previewView,
+                gradeTextLabel,replayLabels,timingLabel,timingWord,msLabel,timingMs,placeLabel,timingPlace,scoreLabel,scorePanel,
                 linkTitle,lockInput,muteGame,linkNote,linkStatus,localTitle,save});
             settingsPanel.AutoScroll=true;Chrome.Dark(settingsPanel,"DarkMode_Explorer");
             save.Look=GameButtonLook.Primary;overlay.Look=GameButtonLook.Secondary;
@@ -153,6 +156,7 @@ namespace VoltexScope {
             Func<float,float,float,float,Rectangle> R=(x,y,w,h)=>Rectangle.FromLTRB((int)Math.Round(x*k),(int)Math.Round(y*k),(int)Math.Round((x+w)*k),(int)Math.Round((y+h)*k));
             root.SuspendLayout();
             foreach(var c in new SkinControl[]{summary,strip,problems,checkTitle,playTitle,linkTitle,localTitle,judgeLabel,sideLabel,replayLabel,previewLabel,
+                gradeTextLabel,replayLabels,timingLabel,timingWord,msLabel,timingMs,placeLabel,timingPlace,scoreLabel,scorePanel,
                 linkNote,linkStatus,clockText,statusLine,speed,speedMode,judgment,inputSide,replayView,previewView,corner})c.SetScale(k);
             seek.SetScale(k);
 
@@ -241,7 +245,9 @@ namespace VoltexScope {
                 (int)Math.Round((x+px+pw)*k)+scroll.X,(int)Math.Round((y+py+ph)*k)+scroll.Y);
             bool review=Reviewing,link=gameLinkSettings;
             foreach(var c in new Control[]{playTitle,speedMode,speed})c.Visible=!link;
-            foreach(var c in new Control[]{judgeLabel,judgment,sideLabel,inputSide,replayLabel,replayView,localTitle,save})c.Visible=!link && review;
+            foreach(var c in new Control[]{judgeLabel,judgment,gradeTextLabel,replayLabels,sideLabel,inputSide,replayLabel,replayView,localTitle,save})c.Visible=!link && review;
+            bool gameHud=review && layoutGame;
+            foreach(var c in new Control[]{timingLabel,timingWord,msLabel,timingMs,placeLabel,timingPlace,scoreLabel,scorePanel})c.Visible=!link && gameHud;
             previewLabel.Visible=previewView.Visible=!link && !review;
             foreach(var c in new Control[]{linkTitle,lockInput,muteGame,linkNote,linkStatus})c.Visible=link;
             if(link){
@@ -254,8 +260,13 @@ namespace VoltexScope {
             playTitle.Bounds=R(0,0,w,36);
             speedMode.Bounds=R(0,48,w,42);speed.Bounds=R(0,100,w,104);
             float row=220;
-            var pairs=review?new[]{new Control[]{replayLabel,replayView},new Control[]{sideLabel,inputSide},new Control[]{judgeLabel,judgment}}:
-                new[]{new Control[]{previewLabel,previewView}};
+            var pairs=new List<Control[]>();
+            if(review){
+                pairs.AddRange(new[]{new Control[]{replayLabel,replayView},new Control[]{sideLabel,inputSide},new Control[]{gradeTextLabel,replayLabels},
+                    new Control[]{judgeLabel,judgment}});
+                if(gameHud)pairs.AddRange(new[]{new Control[]{timingLabel,timingWord},new Control[]{msLabel,timingMs},
+                    new Control[]{placeLabel,timingPlace},new Control[]{scoreLabel,scorePanel}});
+            }else pairs.Add(new Control[]{previewLabel,previewView});
             foreach(var pair in pairs){
                 pair[0].Bounds=R(0,row,118,40);pair[1].Bounds=R(118,row,w-118,40);row+=50;
             }

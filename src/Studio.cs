@@ -40,6 +40,30 @@ namespace VoltexScope {
         readonly Button eventsButton=new GameButton("");
         bool stored;
         readonly ChoiceStrip judgment=new ChoiceStrip("判定显示",new[]{"不显示 S-CRITICAL","显示 S-CRITICAL"}),inputSide=new ChoiceStrip("副轨位置",new[]{"右侧","左侧","隐藏"});
+        readonly ChoiceStrip replayLabels=new ChoiceStrip("主轨判定文字",new[]{"隐藏","显示"}),
+            timingWord=new ChoiceStrip("EARLY / LATE",new[]{"关闭","NEAR 以下","CRIT 以下"}),
+            timingMs=new ChoiceStrip("毫秒偏差",new[]{"关闭","NEAR 以下","CRIT 以下","全部"}),
+            timingPlace=new ChoiceStrip("偏移位置",new[]{"下方","标准","上方","最上方"}),
+            scorePanel=new ChoiceStrip("右上角计分",new[]{"普通分","EX SCORE"});
+        void ConfigureReplayDisplay(){
+            var choices=new[]{replayLabels,timingWord,timingMs,timingPlace,scorePanel};
+            string path=Path.Combine(LocalTakes.Root,"replay-display.txt");
+            timingWord.SelectedIndex=timingMs.SelectedIndex=(int)TimingRange.Near;
+            timingPlace.SelectedIndex=(int)TimingPosition.Standard;
+            try{
+                if(File.Exists(path)){
+                    var values=File.ReadAllLines(path);
+                    for(int i=0;i<Math.Min(values.Length,choices.Length);i++){
+                        int value;if(int.TryParse(values[i],out value))choices[i].SelectedIndex=value;
+                    }
+                }
+            }catch(IOException e){message=e.Message;}catch(UnauthorizedAccessException e){message=e.Message;}
+            foreach(var choice in choices)choice.SelectedIndexChanged+=delegate{
+                try{SoftwareOptions.WriteSettings(path,choices.Select(c=>c.SelectedIndex.ToString()).ToArray());}
+                catch(IOException e){message=e.Message;}catch(UnauthorizedAccessException e){message=e.Message;}
+                UpdateView();
+            };
+        }
         static readonly string[] TrackViews={"俯视直轨","游戏视角"};
         readonly ChoiceStrip replayView=new ChoiceStrip("回放轨道",TrackViews),previewView=new ChoiceStrip("演示轨道",TrackViews);
         readonly CheckBox lockInput=new ToggleSwitch("锁定手台"){AccessibleDescription="进入工作台时锁定手台"};
@@ -214,6 +238,7 @@ namespace VoltexScope {
                 RememberSpeed(true);ApplyChartSpeed();UpdateView();
             };
             speed.ValueChanged+=delegate{if(!loadingSpeed && speedMode.SelectedIndex==1){RememberSpeed();UpdateView();}};
+            ConfigureReplayDisplay();
             try{if(File.Exists(JudgeFile) && File.ReadAllText(JudgeFile)=="strict")judgment.SelectedIndex=1;}catch(IOException){}
             judgment.SelectedIndexChanged+=delegate{
                 try{Directory.CreateDirectory(LocalTakes.Root);File.WriteAllText(JudgeFile,judgment.SelectedIndex==1?"strict":"normal");}
@@ -475,8 +500,8 @@ namespace VoltexScope {
             CloseLibrary();SetChart(c,c.AutoTiming=="game"?"游戏逐拍判定":c.AutoTiming=="scene"?"游戏回放（场景粗对时）":c.AutoTiming=="matched"?"游戏回放（打击估算对时）":c.Estimated?"估算回放":c.Replay?"判定记录":"谱面预览",song);
             stored=privateTake;lastGameTake=privateTake?file:null;
             if(c.PracticeSound!="")OpenReplayAudio(LocalTakes.PracticeAudioPath(c.PracticeSound));
-            if(c.SongId!=0 && browser.LibraryRoot==null){
-                waitingForCatalog=c;message="正在后台匹配本机曲库…";browser.EnsureIndex();
+            if(c.SongId!=0 && browser.NeedsSong(c.SongId)){
+                waitingForCatalog=c;message="正在后台匹配本机曲库…";browser.EnsureSong(c.SongId);
             }else AttachReplaySong(c,song,privateTake);
             if(playFromStart)TogglePlay();else UpdateView();
             return true;
@@ -676,6 +701,9 @@ namespace VoltexScope {
             bool game=(review?replayView:previewView).SelectedIndex==1 && gameView!=null && !gameView.Failed;
             var frame=new Frame{Time=now,Stamp=frameStamp,ClockRate=clockRate,Moving=running,Tempo=chart.Tempo,Scroll=chart.Scroll,HiSpeed=hi,Side=(InputSide)inputSide.SelectedIndex,
                 Strict=judgment.SelectedIndex==1,KnobTargets=!chart.Replay && !chart.Estimated,
+                HideReplayLabels=review && replayLabels.SelectedIndex==0,ExScoreMain=review && scorePanel.SelectedIndex==1,
+                TimingWord=(TimingRange)timingWord.SelectedIndex,TimingMs=(TimingRange)timingMs.SelectedIndex,
+                TimingPlace=(TimingPosition)timingPlace.SelectedIndex,
                 FixedLane=fixedRecordedLane>0 || chart.Tempo==null?lane:0,Source=mode,
                 Knobs=chart.KnobsAt(now),Mask=chart.MaskAt(now),Corner=corner.SelectedIndex,Monitor=monitor.SelectedIndex};
             var visible=chart.Visible(now-Math.Max(1.5,frame.Behind),now+frame.Ahead+.15).Take(4096).ToList();
@@ -690,11 +718,14 @@ namespace VoltexScope {
             var feedback=visible.Where(n=>n.Lane<6)
                 .Select(n=>new {Note=n,Grade=frame.MissedHeads.Contains(n)?"MISS":n.Hit.HasValue?n.Feedback(frame.Strict):""})
                 .Where(hit=>hit.Grade!="")
-                .Select(hit=>new {At=hit.Note.Hit??hit.Note.Time,Target=hit.Note.Time,Text=Chart.Lanes[hit.Note.Lane]+"   "+hit.Grade+
-                    (hit.Note.Offset.HasValue && (hit.Grade=="NEAR" || hit.Grade=="MISS")?"   "+Chart.TimingLabel(hit.Note.Offset.Value):"")})
-                .Concat(frame.LaserMisses.Select(m=>new {At=m.Time,Target=m.Time,Text=Chart.Lanes[m.Lane]+"   MISS"})).ToArray();
-            var hits=feedback.Where(h=>h.At<=now && h.At>=now-1.5).OrderByDescending(h=>h.At).Take(3).ToArray();
-            frame.Latest=hits.Length==0?"":hits[0].Text;
+                .Select(hit=>new {hit.Note,Near=hit.Grade=="NEAR",Caption=hit.Grade=="NEAR"?hit.Note.NearTimingText():hit.Grade+
+                    (hit.Grade=="MISS" && hit.Note.Offset.HasValue?"   "+Chart.TimingLabel(hit.Note.Offset.Value):"")})
+                .Where(hit=>hit.Caption.Length>0)
+                .Select(hit=>new {At=hit.Note.Hit??hit.Note.Time,hit.Near,Text=Chart.Lanes[hit.Note.Lane]+"   "+hit.Caption})
+                .Concat(frame.LaserMisses.Select(m=>new {At=m.Time,Near=false,Text=Chart.Lanes[m.Lane]+"   MISS"}));
+            var latest=feedback.Where(h=>h.At<=now && h.At>=now-1.5).OrderByDescending(h=>h.At).FirstOrDefault();
+            frame.Latest=latest==null?"":latest.Text;
+            frame.LatestIsNear=latest!=null && latest.Near;
             frame.KeyActions=review?frame.InputEdges.Where(a=>a.Problem).Take(4096).ToArray():actions;
             RefreshReview(review,frame.Strict);
             seek.SetTake(digest,review,timelineStart,Duration);

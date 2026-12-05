@@ -25,11 +25,14 @@ namespace VoltexScope {
             return result;
         }
         internal void Save(){
-            Directory.CreateDirectory(LocalTakes.Root);
-            string dest=FileName,tmp=dest+"."+Guid.NewGuid().ToString("N")+".tmp";
-            try{
-                File.WriteAllLines(tmp,new[]{"openWithGame="+(OpenWithGame?"1":"0"),"recordReplay="+(RecordReplay?"1":"0"),"replayLimit="+ReplayLimit,
+            WriteSettings(FileName,new[]{"openWithGame="+(OpenWithGame?"1":"0"),"recordReplay="+(RecordReplay?"1":"0"),"replayLimit="+ReplayLimit,
                     "frameLimit="+(UnlimitedFrames?"0":"120")});
+        }
+        internal static void WriteSettings(string dest,string[] lines){
+            Directory.CreateDirectory(Path.GetDirectoryName(dest));
+            string tmp=dest+"."+Guid.NewGuid().ToString("N")+".tmp";
+            try{
+                File.WriteAllLines(tmp,lines);
                 if(File.Exists(dest))File.Replace(tmp,dest,null);
                 else try{File.Move(tmp,dest);}catch(IOException){if(!File.Exists(dest))throw;File.Replace(tmp,dest,null);}
             }finally{if(File.Exists(tmp))File.Delete(tmp);}

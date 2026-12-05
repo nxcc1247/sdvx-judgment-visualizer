@@ -32,7 +32,10 @@ namespace VoltexScope {
         readonly float trackAnisotropy=GL.TrackAnisotropy();
         float pixelScale=1;
         internal string Controller="game_nemsys/nemsys_0047";
-        internal GameScene(GameSkin skin){this.skin=skin;}
+        readonly bool hasScoreFont,hasTimingFont;
+        internal GameScene(GameSkin skin){
+            this.skin=skin;hasScoreFont=skin.HasFamily("Atilla Wide");hasTimingFont=skin.HasFamily("Continuum Medium");
+        }
 
         struct P {public float X,Y,Wc;}
         // Lane position u (lane widths from the centre) and depth v (0 at the judgement line, 1 at the far end) on screen.
@@ -67,6 +70,8 @@ namespace VoltexScope {
             GlTexture t;
             if(textures.TryGetValue(id,out t))return t;
             var bmp=skin.Image(id);
+            if(bmp==null && id.StartsWith(Hud,StringComparison.Ordinal))
+                bmp=skin.Image("ver06/game_hud:"+id.Substring(Hud.Length));
             float filtering=id.StartsWith(Notes,StringComparison.Ordinal) || id.StartsWith(Lane,StringComparison.Ordinal)?trackAnisotropy:1;
             if(bmp!=null && id==Effect+"ef_error"){
                 using(var pale=ReplayErrorImage(bmp))t=new GlTexture{Id=GL.Upload(pale,false),W=bmp.Width,H=bmp.Height};
@@ -131,10 +136,10 @@ namespace VoltexScope {
             if(clipIn.Count<3)return;
             Bind(t);GL.glBegin(GL.POLYGON);foreach(var c in clipIn)V(Floor(c.U,c.V),c.S,c.T);GL.glEnd();
         }
-        static void Rect(GlTexture t,float x,float y,float w,float h,float alpha=1,float bottom=1){
+        static void Rect(GlTexture t,float x,float y,float w,float h,float alpha=1,float bottom=1,float top=0){
             if(t==null)return;
             Bind(t);GL.glColor4f(1,1,1,alpha);
-            GL.glBegin(GL.QUADS);GL.glTexCoord2f(0,0);GL.glVertex2f(x,y);GL.glTexCoord2f(1,0);GL.glVertex2f(x+w,y);
+            GL.glBegin(GL.QUADS);GL.glTexCoord2f(0,top);GL.glVertex2f(x,y+h*top);GL.glTexCoord2f(1,top);GL.glVertex2f(x+w,y+h*top);
             GL.glTexCoord2f(1,bottom);GL.glVertex2f(x+w,y+h*bottom);GL.glTexCoord2f(0,bottom);GL.glVertex2f(x,y+h*bottom);GL.glEnd();GL.glColor4f(1,1,1,1);
         }
         static void Sprite(GlTexture t,float cx,float cy,float w,float h,float alpha=1){Rect(t,cx-w/2,cy-h/2,w,h,alpha);}
@@ -179,8 +184,8 @@ namespace VoltexScope {
         }
 
         // Reuse digit textures: sustained notes can change all three counters several times per beat.
-        void Counter(int number,float px,Color color,float x,float cy,bool centered=false,bool glow=false,Color? top=null,int places=4){
-            string digits=number.ToString(places==8?"D8":"D4");
+        void Counter(int number,float px,Color color,float x,float cy,bool centered=false,bool glow=false,Color? top=null,string format="D4"){
+            string digits=number.ToString(format,System.Globalization.CultureInfo.InvariantCulture);
             float advance=Label("0","Atilla Wide",px,color,glow,top).W-12;
             float left=x-digits.Length*advance*(centered?.5f:1);
             foreach(char digit in digits){
@@ -214,11 +219,12 @@ namespace VoltexScope {
             GL.glColor4f(1,1,1,1);Alpha();
             DrawNotes(f,now,vOf,pressed);
             DrawLasers(f,now,f.TimeAt(origin-Frame.GameLaneUnits*LaserLead/LaserReach,Frame.GameLaneUnits),laserV);
-            if(f.Review)DrawReview(f,vOf);
+            if(f.Review && !f.HideReplayLabels)DrawReview(f,vOf);
             DrawLine();
             DrawCursors(f,now,laserV);
-            DrawJudgements(f,now);
+            if(!f.Review || !f.HideReplayLabels)DrawJudgements(f,now);
             DrawHud(f,info,now,f.ChainAt(now));
+            if(f.Review)DrawTiming(f,now);
         }
         void DrawStage(double now){
             Fill(0,0,W,H,.01f,.015f,.04f,1);
@@ -430,7 +436,6 @@ namespace VoltexScope {
         // Chart-relative judgements stay on the main track in every side-track layout.
         static bool ShowReplayLabel(Note n,string grade){return grade!="" && (grade!="MISS" || n.Chip);}
         void DrawReview(Frame f,Func<double,float> vOf){
-            Color early=Color.FromArgb(255,96,150),late=Color.FromArgb(80,205,255);
             var used=new List<RectangleF>();
             Func<float,float> scaleAt=v=>Math.Max(.8f,(float)Math.Pow(1/(1+depth*Math.Max(0,v)),.45));
             foreach(var n in f.Notes.Where(n=>n.Lane<6 && !n.Segment)){
@@ -439,9 +444,12 @@ namespace VoltexScope {
                 float u=LaneU(n.Lane),half=n.Lane<4?.5f:1f,v=vOf(n.Time);
                 if(v<Math.Max(near,-.04f) || v>.95f)continue;
                 var p=Floor(u+half,v);float sc=scaleAt(v);
+                string timing=grade=="NEAR"?n.NearTimingText():"";
+                if(grade=="NEAR" && timing.Length==0)continue;
+                float timingPx=(float)Math.Round(21*sc);
                 var errorTexture=grade=="MISS"?ErrorTexture():null;
                 var errorSize=ErrorSize(errorTexture,NoteTimingHeight*sc);
-                float labelWidth=grade=="MISS"?errorSize.Width+12*sc:(grade=="NEAR" && n.Offset.HasValue?250:190)*sc;
+                float labelWidth=grade=="MISS"?errorSize.Width+12*sc:grade=="NEAR"?Label(timing,UiSkin.Latin,timingPx,Palette.Blue).W:150*sc;
                 p.X=Math.Min(p.X,W-labelWidth);
                 var box=new RectangleF(p.X,p.Y-22*sc,labelWidth,40*sc);
                 if(used.Any(box.IntersectsWith))continue;used.Add(box);
@@ -451,16 +459,8 @@ namespace VoltexScope {
                     Rect(errorTexture,p.X+6*sc,p.Y-4*sc-errorSize.Height/2,errorSize.Width,errorSize.Height);
                     continue;
                 }
-                if(!n.Offset.HasValue){Text("NEAR",UiSkin.Latin,(float)Math.Round(21*sc),Color.White,p.X+7*sc,p.Y-4*sc);continue;}
-                double ms=n.Offset.Value;var c=ms<0?early:late;
-                Fill(p.X+4*sc,p.Y-19*sc,245*sc,32*sc,0,0,0,.62f);
-                Text("NEAR",UiSkin.Latin,(float)Math.Round(21*sc),c,p.X+7*sc,p.Y-4*sc);
-                var word=Tex(Hud+(ms<0?"font_early":"font_late"));
-                // EARLY/LATE glyphs occupy rows 13-27 of the 42 px texture; the number shares that centre line
-                float wordCentre=p.Y-4*sc,wordHeight=NoteTimingHeight*sc;
-                Sprite(word,p.X+115*sc,wordCentre,92*sc,wordHeight);
-                float glyphMid=wordCentre-wordHeight/2+wordHeight*20f/42;
-                Text((ms>0?"+":"")+Math.Round(ms)+"ms","Continuum Medium",(float)Math.Round(20*sc),c,p.X+163*sc,glyphMid);
+                Fill(p.X,p.Y-19*sc,labelWidth,30*sc,0,0,0,.62f);
+                Text(timing,UiSkin.Latin,timingPx,Palette.Blue,p.X+6,p.Y-4*sc);
             }
         }
         // The judgement line rolls with the lane; the controller below it is part of the cabinet and stays level.
@@ -536,10 +536,34 @@ namespace VoltexScope {
                     var texture=ErrorTexture();var size=ErrorSize(texture,HitTimingHeight);
                     Alpha();Sprite(texture,p.X,p.Y-128,size.Width,size.Height,1-frame/40f);Add();continue;
                 }
-                Sprite(Tex(Effect+(grade=="NEAR"?"ef_near_":"ef_critical_")+frame.ToString("00")),p.X,p.Y-20,250,188);
-                if(grade=="NEAR" && n.Offset.HasValue){Alpha();Sprite(Tex(Hud+(n.Offset.Value<0?"font_early":"font_late")),p.X,p.Y-150,110,HitTimingHeight);Add();}
+                if(grade=="NEAR"){
+                    // The top fifth of each NEAR sprite contains the baked-in word, above the hit particles.
+                    Rect(Tex(Effect+"ef_near_"+frame.ToString("00")),p.X-125,p.Y-114,250,188,1,1,.2f);
+                }else Sprite(Tex(Effect+"ef_critical_"+frame.ToString("00")),p.X,p.Y-20,250,188);
             }
             Alpha();
+        }
+        // The option illustration aligns its four positions to the judgement line and CHAIN caption.
+        // These are fixed HUD coordinates in the same 1080x1920 space, independent of lane tilt.
+        static readonly float[] timingRows={1280,1054,828,600};
+        void DrawTiming(Frame f,double now){
+            bool word,ms;var hit=f.TimingAt(now,out word,out ms);
+            if(hit==null)return;
+            float y=timingRows[(int)f.TimingPlace];
+            if(hit.DisplayGrade(true)=="NEAR"){
+                string timing=hit.NearTimingText(word,ms);
+                if(hasTimingFont && timing.Length>0)Text(timing,UiSkin.Latin,25,Palette.Blue,W/2,y,1);
+                return;
+            }
+            double offset=hit.Offset.Value;
+            bool early=offset<0 || offset==0 && hit.Grade.Contains("EARLY");
+            var stamp=word?Tex(Hud+(early?"font_early":"font_late")):null;
+            ms=ms && hasTimingFont;
+            if(stamp!=null)Sprite(stamp,W/2,y-(ms?13:0),stamp.W,stamp.H);
+            if(ms){
+                var ink=offset==0?Color.White:early?Color.FromArgb(255,96,150):Color.FromArgb(80,205,255);
+                Text(offset.ToString("+0.0;-0.0;0.0",System.Globalization.CultureInfo.InvariantCulture)+"ms","Continuum Medium",23,ink,W/2,y+(stamp!=null?13:0),1);
+            }
         }
         void DrawHud(Frame f,HudInfo info,double now,ChainTally? tally){
             Color white=Color.White,soft=Color.FromArgb(210,220,230);
@@ -548,7 +572,6 @@ namespace VoltexScope {
                 Sprite(Tex(Hud+"font_chain"),W/2,1098,102,22);
                 Counter(tally.Value.Chain,64,Color.FromArgb(240,190,60),W/2,1150,true,true,Color.FromArgb(255,250,200));
             }
-            int? score=f.Review && f.ReplayChart!=null?f.ReplayChart.ReplayChain.ScoreAt(now):(int?)null;
             Rect(Tex(Hud+"gamehud_top"),-1,-60,1082,322);
             Rect(Tex(Hud+"gamehud_top_logo"),-1,8,1082,202);
             Rect(Tex(Hud+"waku_trackname"),178,254,746,46);
@@ -575,13 +598,28 @@ namespace VoltexScope {
                 // EXH-style captions sit on rows 21-29 of the 52 px plate; the level shares that centre line
                 Text(info.Level,"Atilla Wide",17,white,164,388+25f*178/202,2);
             }
-            Rect(Tex(Hud+"hud_score_base"),690,388,392,142,1,showChain?1:.79f);
+            bool recorded=f.Review && tally.HasValue;
+            bool exMain=recorded && f.ExScoreMain;
+            var scorePlate=recorded?Tex(Hud+(exMain?"hud_score_ex_base_bpl":"hud_score_ex_base")):null;
+            bool nativeEx=scorePlate!=null && hasScoreFont;
+            Rect(nativeEx?scorePlate:Tex(Hud+"hud_score_base"),690,388,392,142,1,showChain?1:.79f);
             if(showChain)Counter(tally.Value.MaxChain,18,white,890,515);
-            if(!score.HasValue){
+            if(!recorded){
                 Text("—",UiSkin.Latin,44,soft,1016,448,2);
                 return;
             }
-            Counter(score.Value,44,white,1068,448,false,false,null,8);
+            var stats=tally.Value;
+            if(nativeEx && exMain){
+                Counter(stats.ExScore,40,white,950,448,false,false,null,"D5");
+                var max=Tex(Hud+"waku_maxminus_hud");
+                if(max!=null){
+                    Rect(max,959,421,116,48);
+                    Counter(stats.ExDifference,17,white,1067,455,false,false,null,"D");
+                }
+            }else{
+                Counter(stats.Score,44,white,1068,448,false,false,null,"D8");
+                if(nativeEx)Counter(stats.ExScore,18,white,1018,482,false,false,null,"D5");
+            }
         }
         public void Dispose(){
             foreach(var t in textures.Values.Concat(labels.Values))if(t!=null){int id=t.Id;GL.glDeleteTextures(1,ref id);}

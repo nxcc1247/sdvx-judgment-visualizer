@@ -18,6 +18,16 @@ function Wait-Frame([int]$w,[int]$h){
     }while([DateTime]::UtcNow -lt $deadline)
     throw "No complete frame at $w x $h."
 }
+function Read-PageHeader {
+    if(!$pixels.WaitOne(1500)){throw 'Could not read the published page header.'}
+    try{
+        $width=$view.ReadInt32(28)
+        $bytes=[byte[]]::new(4*$width*[int]($view.ReadInt32(32)/24))
+        [void]$view.ReadArray(128,$bytes,0,$bytes.Length)
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try{return [Convert]::ToBase64String($sha.ComputeHash($bytes))}finally{$sha.Dispose()}
+    }finally{$pixels.ReleaseMutex()}
+}
 try{
     $view.Write(0,0x31535756);$view.Write(4,1);$view.Write(16,1080);$view.Write(20,1920);$view.Write(68,1)
     $start=[Diagnostics.ProcessStartInfo]::new($AppPath,"--native-workbench $PID 1")
@@ -31,13 +41,17 @@ try{
     if($view.ReadInt32(12) -eq 0 -or $view.ReadInt32(24) -ne 0){throw 'Renderer failed the busy-frame check.'}
     $pixels.ReleaseMutex();$hasLock=$false
     if($LegacyPlugin){Wait-Frame 720 1280}else{Wait-Frame 1080 1920}
+    $openingHeader=Read-PageHeader
     $view.Write(16,1920);$view.Write(20,1080)
     if($LegacyPlugin){Wait-Frame 1280 720}else{Wait-Frame 1920 1080}
-    $view.Write(36,9840);$view.Write(40,180)
+    $view.Write(16,1080);$view.Write(20,1920)
+    if($LegacyPlugin){Wait-Frame 720 1280}else{Wait-Frame 1080 1920}
+    if($openingHeader -ne (Read-PageHeader)){throw 'The first frame showed a different page before the library.'}
+    $view.Write(36,9840);$view.Write(40,100)
     # The original workbench close button returns to the game.
-    $view.Write(48,9840);$view.Write(52,180);$view.Write(44,1)
+    $view.Write(48,9840);$view.Write(52,100);$view.Write(44,1)
     if(!$player.WaitForExit(5000) -or $player.ExitCode -ne 0 -or $view.ReadInt32(4) -ne 0){throw 'Return to game failed.'}
-    'Native workbench passed: contended frame, portrait, landscape, and return.'
+    'Native workbench passed: opening page, contended frame, portrait, landscape, and return.'
 }finally{
     $view.Write(4,0)
     if($hasLock){$pixels.ReleaseMutex()}
