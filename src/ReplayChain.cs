@@ -21,6 +21,7 @@ namespace VoltexScope {
         readonly double[] times;
         readonly ChainTally[] totals;
         readonly bool gameScore;
+        readonly double firstUnknown=double.PositiveInfinity;
 
         internal ReplayChain(Chart chart){
             var results=new List<Result>();
@@ -76,9 +77,12 @@ namespace VoltexScope {
                         if(grade.StartsWith("ERROR"))points=0;
                         else if(grade=="NEAR")points=1;
                         else if(grade=="CRITICAL" || grade=="S-CRITICAL")points=2;
-                        else continue;
-                    }else if(chart.MissedHead(n,keysEnd)){at+=Chart.MatchWindow;points=0;}
-                    else continue;
+                        else {firstUnknown=Math.Min(firstUnknown,Math.Min(at,n.Time));continue;}
+                    }else{
+                        firstUnknown=Math.Min(firstUnknown,at);
+                        if(!chart.MissedHead(n,keysEnd))continue;
+                        at+=Chart.MatchWindow;points=0;
+                    }
                 }else{
                     if(chart.AutoTiming=="scene")continue;
                     bool? hit;
@@ -125,6 +129,8 @@ namespace VoltexScope {
             for(int i=lo;i<lasers.Length && lasers[i].Time<=to;i++)yield return lasers[i];
         }
         internal int? ScoreAt(double time){return gameScore?(int?)At(time).Score:null;}
+        // Only the uninterrupted prefix of the game's own judgement stream has a known chain.
+        internal ChainTally? RecordedChainAt(double time){return gameScore && time<firstUnknown?(ChainTally?)At(time):null;}
         internal ChainTally At(double time){
             int lo=0,hi=times.Length;
             while(lo<hi){int mid=lo+(hi-lo)/2;if(times[mid]<=time+1e-7)lo=mid+1;else hi=mid;}

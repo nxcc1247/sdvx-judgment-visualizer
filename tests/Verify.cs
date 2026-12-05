@@ -537,7 +537,10 @@ namespace VoltexScope {
                     image.GetPixel(a,row(earlyPress)).ToArgb()==Palette.Blue.ToArgb() &&
                     targetPixel.R>170 && Math.Abs(targetPixel.B-targetPixel.R)<12,
                     "early input and target occupy their respective timestamps across a BPM change");
-                Check(image.GetPixel(d,row(1.5)).ToArgb()==Palette.Panel.ToArgb(),"no invented press opposite a miss");
+                var marks=Enumerable.Range(d-width/10,width/5).Select(x=>image.GetPixel(x,row(1.5)).ToArgb()).ToArray();
+                Check(marks.Count(p=>p==Color.FromArgb(255,91,102).ToArgb())>=3 &&
+                    marks.Count(p=>p==Palette.Panel.ToArgb())>=2 && !f.Presses.Any(p=>p.Lane==3),
+                    "a missed head draws separated red dashes on the input lane without inventing a press");
                 Check(image.GetPixel(rails[0]+width/8,row(1.85)).ToArgb()==Palette.Panel.ToArgb() &&
                     image.GetPixel(a,row(1.85)).ToArgb()!=Palette.Panel.ToArgb(),"only the input track carries the held body");
                 foreach(var side in new[]{InputSide.Right,InputSide.Left}){
@@ -1066,6 +1069,9 @@ namespace VoltexScope {
                 foreach(var record in new[]{tied,reopened}){
                     var tally=record.ReplayChain.At(1);
                     Check(tally.Chain==1 && tally.MaxChain==1,"simultaneous export rows retain tick order across local saves");
+                    var replay=new Frame{ReplayChart=record,Review=true};
+                    Check(replay.ChainAt(1).Value.Chain==1 && replay.ChainAt(.99).Value.Chain==0,
+                        "both replay views use recorded tick order after a seek");
                 }
             }
             var curve=new Note{Lane=6,Segment=true,End=1,X=.1f,EndX=.9f};
@@ -1092,6 +1098,21 @@ namespace VoltexScope {
             Check(csv.ReplayChain.At(.01).Chain==0 && csv.ReplayChain.At(.34).Chain==3 && csv.ReplayChain.At(.35).Chain==0 &&
                 csv.ReplayChain.At(1).Chain==1 && csv.ReplayChain.At(1).MaxChain==3 && csv.ReplayChain.At(1).Score==5833333,
                 "native tick grades at judgement time override inferred geometry");
+            Check(csv.ReplayChain.RecordedChainAt(.34).Value.Chain==3 && csv.ReplayChain.RecordedChainAt(.35).Value.Chain==0 &&
+                csv.ReplayChain.RecordedChainAt(.4).Value.Chain==1 && !csv.ReplayChain.RecordedChainAt(.5).HasValue &&
+                !late.ReplayChain.RecordedChainAt(1.03).HasValue,"show complete recorded hits and resets, hide unknown or inferred combo");
+            var holdHead=new Note{Lane=4,Time=1,End=2};
+            var missTick=new Note{Lane=4,Time=1.00001,End=1.00001,Tick=true,Hit=1.01,Grade="ERROR (MISS)"};
+            var laterDrop=new Note{Lane=5,Time=1,End=2};
+            var missedChip=new Note{Lane=0,Time=1,End=1,Hit=1.15,Grade="ERROR (MISS)"};
+            var wrongTime=new Note{Lane=1,Time=1,End=1,Hit=.85,Grade="ERROR (EARLY)"};
+            var misses=new Chart("miss markers",new List<Note>{holdHead,missTick,laterDrop,missedChip,wrongTime,
+                new Note{Lane=5,Time=1.25,End=1.25,Tick=true,Hit=1.25,Grade="ERROR (MISS)"},
+                new Note{Lane=6,Time=1,End=1,Tick=true,Hit=1,Grade="ERROR (MISS)"}},true){AutoTiming="game"};
+            var sideFrame=new Frame{Review=true,Time=1,Side=InputSide.Left,Notes=misses.Notes};
+            sideFrame.ReadInputTrack(misses,false);
+            Check(sideFrame.MissedButtons.Length==2 && sideFrame.MissedButtons.Contains(holdHead) &&
+                sideFrame.MissedButtons.Contains(missedChip),"grade-only replay marks missed chips and hold starts once, excluding timing errors, release and laser ticks");
             var bpm=new TempoMap(new TempoPoint{Bpm=120},new TempoPoint{Time=.5,Bpm=240});
             var notes=new List<Note>{curve,new Note{Lane=7,Segment=true,Time=.5,End=.5,X=0,EndX=.8f}};
             var targets=Chart.TargetKnobsAt(notes,bpm,.5);

@@ -197,6 +197,19 @@ namespace VoltexScope {
             return !n.Hit.HasValue && AutoTiming!="game" && AutoTiming!="scene" && Keys.Count>0 && n.Lane<6 && !n.Tick && !n.Segment && n.Time>=Keys[0].Time &&
                 n.Time+MatchWindow<=recordedThrough && !consumed.Contains(n);
         }
+        internal bool MissedButton(Note n,double recordedThrough){
+            if(n.Lane>=6 || n.Tick || n.Segment)return false;
+            if(Replay && !Estimated){
+                if(n.Chip)return n.Hit.HasValue && n.DisplayGrade(false)=="ERROR (MISS)";
+                // VOX hold geometry uses doubles; the game's tick timestamps are floats.
+                // A later dropped tick is not a missed press at the head.
+                return Visible(n.Time-.001,n.Time+.001).Any(t=>t.Tick && t.Lane==n.Lane &&
+                    Math.Abs(t.Time-n.Time)<=.001 && t.Hit.HasValue && t.DisplayGrade(false)=="ERROR (MISS)");
+            }
+            if(AutoTiming=="scene" || Keys.Count==0 || n.Time<Keys[0].Time || n.Time+MatchWindow>recordedThrough ||
+                consumed.Contains(n) || (!n.Chip && (MaskAt(n.Time)&(1<<n.Lane))!=0))return false;
+            return !n.Hit.HasValue || n.DisplayGrade(false)=="ERROR (MISS)";
+        }
         double[][] previewKeyEdges;
         // Alternating press/release times for the visual controller. Shorten a chip
         // flash before the next head on its lane so rapid repeats remain distinct.

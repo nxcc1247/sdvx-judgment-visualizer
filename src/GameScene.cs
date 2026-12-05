@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Linq;
 
 namespace VoltexScope {
@@ -67,8 +68,26 @@ namespace VoltexScope {
             if(textures.TryGetValue(id,out t))return t;
             var bmp=skin.Image(id);
             float filtering=id.StartsWith(Notes,StringComparison.Ordinal) || id.StartsWith(Lane,StringComparison.Ordinal)?trackAnisotropy:1;
-            t=bmp==null?null:new GlTexture{Id=GL.Upload(bmp,repeat,filtering),W=bmp.Width,H=bmp.Height};
+            if(bmp!=null && id==Effect+"ef_error"){
+                using(var pale=ReplayErrorImage(bmp))t=new GlTexture{Id=GL.Upload(pale,false),W=bmp.Width,H=bmp.Height};
+            }else t=bmp==null?null:new GlTexture{Id=GL.Upload(bmp,repeat,filtering),W=bmp.Width,H=bmp.Height};
             textures[id]=t;return t;
+        }
+        // Mix the original artwork with warm ivory, preserving its alpha mask and edges.
+        internal static Bitmap ReplayErrorImage(Bitmap source){
+            var result=new Bitmap(source.Width,source.Height);
+            using(var g=Graphics.FromImage(result))
+            using(var attributes=new ImageAttributes()){
+                var color=new ColorMatrix{Matrix00=.55f,Matrix11=.55f,Matrix22=.55f,Matrix33=.82f,
+                    Matrix40=.45f,Matrix41=.42f,Matrix42=.38f};
+                attributes.SetColorMatrix(color);
+                g.CompositingMode=CompositingMode.SourceCopy;
+                g.DrawImage(source,new Rectangle(0,0,result.Width,result.Height),0,0,source.Width,source.Height,GraphicsUnit.Pixel,attributes);
+            }
+            return result;
+        }
+        GlTexture ErrorTexture(){
+            return Tex(Effect+"ef_error")??Label("ERROR",UiSkin.Latin,26,Color.FromArgb(209,255,214,181));
         }
         GlTexture File(string path){
             GlTexture t;
@@ -170,11 +189,6 @@ namespace VoltexScope {
                 left+=advance;
             }
         }
-        static ChainTally Count(Chart chart,Frame f,double now){
-            if(chart==null || f.Review)return new ChainTally();
-            var index=chart.PreviewChain;int count=index.At(now);
-            return new ChainTally{Chain=count,MaxChain=count};
-        }
 
         internal void Draw(Frame f,Chart chart,HudInfo info,float scale){
             scale=Math.Max(1,scale);
@@ -204,8 +218,7 @@ namespace VoltexScope {
             DrawLine();
             DrawCursors(f,now,laserV);
             DrawJudgements(f,now);
-            var tally=Count(chart??f.ReplayChart,f,now);
-            DrawHud(f,info,now,tally);
+            DrawHud(f,info,now,f.ChainAt(now));
         }
         void DrawStage(double now){
             Fill(0,0,W,H,.01f,.015f,.04f,1);
@@ -426,7 +439,7 @@ namespace VoltexScope {
                 float u=LaneU(n.Lane),half=n.Lane<4?.5f:1f,v=vOf(n.Time);
                 if(v<Math.Max(near,-.04f) || v>.95f)continue;
                 var p=Floor(u+half,v);float sc=scaleAt(v);
-                var errorTexture=grade=="MISS"?Tex(Effect+"ef_error"):null;
+                var errorTexture=grade=="MISS"?ErrorTexture():null;
                 var errorSize=ErrorSize(errorTexture,NoteTimingHeight*sc);
                 float labelWidth=grade=="MISS"?errorSize.Width+12*sc:(grade=="NEAR" && n.Offset.HasValue?250:190)*sc;
                 p.X=Math.Min(p.X,W-labelWidth);
@@ -434,7 +447,7 @@ namespace VoltexScope {
                 if(used.Any(box.IntersectsWith))continue;used.Add(box);
                 if(grade=="CRITICAL"){Text(grade,UiSkin.Latin,(float)Math.Round(23*sc),Color.PaleGoldenrod,p.X+5*sc,p.Y-4*sc);continue;}
                 if(grade=="MISS"){
-                    Fill(p.X+4*sc,p.Y-4*sc-errorSize.Height/2-2*sc,errorSize.Width+4*sc,errorSize.Height+4*sc,0,0,0,.62f);
+                    Fill(p.X+4*sc,p.Y-4*sc-errorSize.Height/2-2*sc,errorSize.Width+4*sc,errorSize.Height+4*sc,0,0,0,.28f);
                     Rect(errorTexture,p.X+6*sc,p.Y-4*sc-errorSize.Height/2,errorSize.Width,errorSize.Height);
                     continue;
                 }
@@ -520,7 +533,7 @@ namespace VoltexScope {
                 int frame=Math.Min(34,(int)((now-at)*60));
                 if(grade=="CRITICAL"){Alpha();Text(grade,UiSkin.Latin,30,Color.PaleGoldenrod,p.X,p.Y-128,1);Add();continue;}
                 if(grade=="MISS"){
-                    var texture=Tex(Effect+"ef_error");var size=ErrorSize(texture,HitTimingHeight);
+                    var texture=ErrorTexture();var size=ErrorSize(texture,HitTimingHeight);
                     Alpha();Sprite(texture,p.X,p.Y-128,size.Width,size.Height,1-frame/40f);Add();continue;
                 }
                 Sprite(Tex(Effect+(grade=="NEAR"?"ef_near_":"ef_critical_")+frame.ToString("00")),p.X,p.Y-20,250,188);
@@ -528,12 +541,12 @@ namespace VoltexScope {
             }
             Alpha();
         }
-        void DrawHud(Frame f,HudInfo info,double now,ChainTally tally){
+        void DrawHud(Frame f,HudInfo info,double now,ChainTally? tally){
             Color white=Color.White,soft=Color.FromArgb(210,220,230);
-            bool showChain=!f.Review && f.PreviewChain!=null;
+            bool showChain=tally.HasValue;
             if(showChain){
                 Sprite(Tex(Hud+"font_chain"),W/2,1098,102,22);
-                Counter(tally.Chain,64,Color.FromArgb(240,190,60),W/2,1150,true,true,Color.FromArgb(255,250,200));
+                Counter(tally.Value.Chain,64,Color.FromArgb(240,190,60),W/2,1150,true,true,Color.FromArgb(255,250,200));
             }
             int? score=f.Review && f.ReplayChart!=null?f.ReplayChart.ReplayChain.ScoreAt(now):(int?)null;
             Rect(Tex(Hud+"gamehud_top"),-1,-60,1082,322);
@@ -563,7 +576,7 @@ namespace VoltexScope {
                 Text(info.Level,"Atilla Wide",17,white,164,388+25f*178/202,2);
             }
             Rect(Tex(Hud+"hud_score_base"),690,388,392,142,1,showChain?1:.79f);
-            if(showChain)Counter(tally.MaxChain,18,white,890,515);
+            if(showChain)Counter(tally.Value.MaxChain,18,white,890,515);
             if(!score.HasValue){
                 Text("—",UiSkin.Latin,44,soft,1016,448,2);
                 return;

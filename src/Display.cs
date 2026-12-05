@@ -29,10 +29,17 @@ namespace VoltexScope {
         internal Chart PreviewChart {get;set;}
         internal int ButtonMaskAt(double at){return ReplayChart!=null?ReplayChart.MaskAt(at):PreviewChart!=null?PreviewChart.PreviewMaskAt(at):Mask;}
         internal PreviewChain PreviewChain {get;set;}
+        internal ChainTally? ChainAt(double at){
+            if(Review)return ReplayChart==null?null:ReplayChart.ReplayChain.RecordedChainAt(at);
+            if(PreviewChain==null)return null;
+            int chain=PreviewChain.At(at);
+            return new ChainTally{Chain=chain,MaxChain=chain};
+        }
         public KeySpan[] Presses=new KeySpan[0];
         public KeyAction[] InputEdges=new KeyAction[0];
         public LaserMiss[] LaserMisses=new LaserMiss[0];
         internal Note[] SideLasers=new Note[0];
+        internal Note[] MissedButtons=new Note[0];
         public LaserOutcome[] LaserOutcomes=new LaserOutcome[0];
         public readonly HashSet<Note> MissedHeads=new HashSet<Note>();
         public double CaptureStart,CaptureEnd;
@@ -40,18 +47,21 @@ namespace VoltexScope {
         public InputSide Side;
         public void ReadInputTrack(Chart chart,bool recording){
             Recording=recording;HasKeys=chart.Keys.Count>0;
+            if(HasKeys){
+                CaptureStart=chart.Keys[0].Time;
+                CaptureEnd=recording?Time:chart.EndOfTake>0?chart.EndOfTake:chart.Keys[chart.Keys.Count-1].Time;
+            }
             double begin=Time-Math.Max(1.5,Behind)-.15,end=Time+Ahead+.15;
             if(Review && !recording){
                 if(Side!=InputSide.Hidden){
                     var lasers=chart.ReplayChain.SideLasers;
                     SideLasers=lasers.Between(begin,end).ToArray();
+                    MissedButtons=Notes.Where(n=>chart.MissedButton(n,CaptureEnd)).ToArray();
                 }
                 LaserOutcomes=chart.ReplayChain.LasersBetween(begin,end).ToArray();
                 LaserMisses=LaserOutcomes.Where(o=>!o.Hit).Select(o=>new LaserMiss{Lane=o.Lane,Time=o.Target,X=o.X,Wide=o.Wide}).ToArray();
             }else if(recording)LaserMisses=chart.LaserMisses(begin,end,Time).ToArray();
             if(!HasKeys)return;
-            CaptureStart=chart.Keys[0].Time;
-            CaptureEnd=recording?Time:chart.EndOfTake>0?chart.EndOfTake:chart.Keys[chart.Keys.Count-1].Time;
             double from=Time-Behind-.15,to=Math.Min(CaptureEnd,Time+Ahead+.15);
             Presses=chart.PressesBetween(from,to);
             InputEdges=chart.ActionsBetween(from,to).ToArray();
@@ -382,7 +392,6 @@ namespace VoltexScope {
                 var track=RectangleF.Inflate(bounds,-inset,0);
                 double time=f.ScreenTime,origin=f.Units(time);
                 DrawInputTrack(g,track,bounds,f,time,origin,new TrackProjection(0,InputJudge,Height,false));
-                using(var line=new Pen(Palette.Mint))g.DrawLine(line,track.Left,InputJudge,track.Right,InputJudge);
                 return;
             }
             if(Height<100 || Width<140)return;
@@ -473,7 +482,6 @@ namespace VoltexScope {
                     var sideClip=RectangleF.Inflate(track,margin,0);
                     old=g.Save();g.SetClip(sideClip,CombineMode.Intersect);
                     DrawInputTrack(g,track,sideClip,f,now,units,camera);
-                    g.DrawLine(mint,track.Left,judge,track.Right,judge);
                     g.Restore(old);
                 }
                 if(f.Review && CompareInputs && f.ReplayChart!=null){
@@ -495,7 +503,9 @@ namespace VoltexScope {
                     float cx=deckLeft+(1+i*2)*pitch;
                     DrawKey(g,new RectangleF(cx-keySize*.73f,fxY,keySize*1.46f,fxHeight),4+i,mask,f.TapMask);
                 }
-                string status=demo && f.PreviewChain!=null?"CHAIN  "+f.PreviewChain.At(now):f.Latest;
+                var tally=f.ChainAt(now);
+                string status=f.Latest;
+                if(tally.HasValue)status="CHAIN  "+tally.Value.Chain+(f.Review?"     "+status:"");
                 g.DrawString(CompareInputs && w<145?time+"  "+status:status,small,white,infoLeft,canvasHeight-20);
             }
         }
@@ -592,6 +602,19 @@ namespace VoltexScope {
                 light.Present(target);
             }
             DrawButtonInputs(target,track,f,now,y);
+            float judge=y(now);
+            using(var line=new Pen(Palette.Mint,InputOnly?1:2))target.DrawLine(line,track.Left,judge,track.Right,judge);
+            if(f.MissedButtons.Length==0)return;
+            using(var ink=new SolidBrush(Color.FromArgb(255,91,102))){
+                foreach(var note in f.MissedButtons){
+                    float row=y(note.Time);
+                    if(row<track.Top+1 || row>track.Bottom-1)continue;
+                    var head=ButtonHead(track.Left,track.Width/4,note.Lane,row);
+                    int count=Math.Max(3,(int)Math.Round(head.Width/9));
+                    float dash=head.Width/(2*count-1);
+                    for(int i=0;i<count;i++)target.FillRectangle(ink,head.Left+2*i*dash,row-1,dash,2);
+                }
+            }
         }
         void DrawButtonInputs(Graphics g,RectangleF track,Frame f,double now,Func<double,float> y){
             if(!f.HasKeys){
