@@ -8,13 +8,13 @@ function Get-VoltexBindingMap([string]$GameRoot,[string]$DataRoot) {
 function Find-VoltexBindings([string]$GameRoot,[string]$DataRoot) {
     $candidates=@()
     if($GameRoot){
-        $root=[IO.Path]::GetFullPath($GameRoot).TrimEnd('\','/')
+        $root=[IO.Path]::GetFullPath($GameRoot)
         $map=Get-VoltexBindingMap $root $DataRoot
         if([IO.File]::Exists($map)){$candidates+=[IO.File]::ReadAllText($map).Trim()}
         $old=Join-Path $DataRoot 'bindings-path.txt'
         if([IO.File]::Exists($old)){
             $path=[IO.File]::ReadAllText($old).Trim()
-            if([IO.File]::Exists($path) -and [IO.Path]::GetFullPath($path).StartsWith($root+'\',[StringComparison]::OrdinalIgnoreCase)){$candidates+=$path}
+            if([IO.File]::Exists($path) -and [IO.Path]::GetFullPath($path).StartsWith($root.TrimEnd('\','/')+'\',[StringComparison]::OrdinalIgnoreCase)){$candidates+=$path}
         }
         $candidates+=@((Join-Path $root 'lazy/spicetools.xml'),(Join-Path $root 'spicetools.xml'))
     }

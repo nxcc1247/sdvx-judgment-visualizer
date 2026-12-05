@@ -71,6 +71,10 @@ namespace VoltexScope {
         internal void Watch(Process game,string fixtureRoot=null){
             string root=fixtureRoot??GameRoot(game);
             if(root==null)throw new IOException("运行中的游戏曲库位置已失效。");
+            // ETW and the grade provider can spell the same directory with long or 8.3 paths.
+            root=Path.GetFullPath(root);
+            string musicPrefix=Path.Combine(root,"data","music")+Path.DirectorySeparatorChar;
+            string modsPrefix=Path.Combine(root,"data_mods")+Path.DirectorySeparatorChar;
             string activeBinding=fixtureRoot==null?ControllerBindings.FindForGame(game,root):ControllerBindings.FindFile(root);
             string volume=Path.GetPathRoot(root);
             var device=new StringBuilder(1024);
@@ -125,9 +129,10 @@ namespace VoltexScope {
             };
             using(var trace=new GameChartTrace(game.Id,delegate(string path,long stamp){
                 if(!path.StartsWith(devicePrefix,StringComparison.OrdinalIgnoreCase))return;
-                string full=volume+path.Substring(devicePrefix.Length);
-                if(!full.StartsWith(root+"\\data\\music\\",StringComparison.OrdinalIgnoreCase) &&
-                    !full.StartsWith(root+"\\data_mods\\",StringComparison.OrdinalIgnoreCase))return;
+                string full;
+                try{full=Path.GetFullPath(volume+path.Substring(devicePrefix.Length));}
+                catch(IOException){return;}catch(ArgumentException){return;}catch(NotSupportedException){return;}
+                if(!full.StartsWith(musicPrefix,StringComparison.OrdinalIgnoreCase) && !full.StartsWith(modsPrefix,StringComparison.OrdinalIgnoreCase))return;
                 lock(opened)opened.Enqueue(new Opened{Path=full,Stamp=stamp});
             },fixtureRoot==null?"":"-Test-"+game.Id)){
                 Status("等待开局 · "+ControllerBindings.CheckInputs(game,activeBinding));

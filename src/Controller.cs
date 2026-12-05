@@ -29,11 +29,11 @@ namespace VoltexScope {
         public static string FindFile(string root=null){
             root=root??Library.DefaultRoot();
             if(!string.IsNullOrEmpty(root)){
-                root=Path.GetFullPath(root).TrimEnd('\\','/');
+                root=Path.GetFullPath(root);
                 string saved=SavedPath(BindingMap(root));
                 if(File.Exists(saved))return saved;
                 string legacy=SavedPath(Path.Combine(LocalTakes.Root,"bindings-path.txt"));
-                if(File.Exists(legacy) && Path.GetFullPath(legacy).StartsWith(root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))return legacy;
+                if(File.Exists(legacy) && Path.GetFullPath(legacy).StartsWith(root.TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))return legacy;
                 foreach(string rel in new[]{@"lazy\spicetools.xml","spicetools.xml"}){
                     string file=Path.Combine(root,rel);if(File.Exists(file))return file;
                 }

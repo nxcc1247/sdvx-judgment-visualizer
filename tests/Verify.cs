@@ -12,6 +12,8 @@ using System.Web.Script.Serialization;
 
 namespace VoltexScope {
     internal static class Verify {
+        [System.Runtime.InteropServices.DllImport("kernel32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern uint GetShortPathName(string path,StringBuilder result,int capacity);
         static void Check(bool pass,string message){if(!pass)throw new Exception(message);}
         static void CheckGameViewport(){
             using(var main=new System.Windows.Forms.Form())
@@ -93,7 +95,10 @@ namespace VoltexScope {
                 Environment.SetEnvironmentVariable("VOLTEX_REPLAY_DIR",root);
                 using(var process=Process.Start(new ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location,(native?"--grade-fixture":"--game-fixture")+" \""+root+"\""){UseShellExecute=false,CreateNoWindow=true}))
                 using(var recorder=new GameRecorder(false)){
-                    recorder.Watch(process,root);Check(process.ExitCode==0,"game fixture exit");
+                    var shortName=new StringBuilder(32768);
+                    uint length=GetShortPathName(root,shortName,shortName.Capacity);
+                    recorder.Watch(process,native && length>0 && length<shortName.Capacity?shortName.ToString():root);
+                    Check(process.ExitCode==0,"game fixture exit");
                 }
                 var files=LocalTakes.List();
                 Check(files.Length==2,"two same-chart stages, exactly once each: "+File.ReadAllText(GameRecorder.StatusFile));
