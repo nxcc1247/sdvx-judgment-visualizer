@@ -346,7 +346,8 @@ namespace VoltexScope {
                 // A laser is a run of segments, each starting where the previous one ends.
                 for(int first=0,last;first<segments.Count;first=last+1){
                     last=first;
-                    while(last+1<segments.Count && segments[last+1].Time<=segments[last].End)last++;
+                    while(last+1<segments.Count && segments[last+1].Time==segments[last].End &&
+                        KnobU(segments[last].EndX,segments[last].Wide)==KnobU(segments[last+1].X,segments[last+1].Wide))last++;
                     DrawLaser(f,now,atLine,vOf,segments,first,last);
                 }
             }
@@ -363,10 +364,11 @@ namespace VoltexScope {
                 var s=segments[i];float v=vOf(s.Time);
                 if(v>1)break;
                 if(s.End==s.Time){
+                    if(v+SlamTail<=0)continue;
                     float x1=KnobU(s.EndX,s.Wide);
-                    SlamBand(band,body,KnobU(s.X,s.Wide),x1,v,v+SlamDepth);
-                    // the band covers the start of whatever follows the slam
                     covered=v+SlamDepth;
+                    float exit=SlamExit(f,segments,i,last,vOf,ref covered);
+                    SlamBand(band,body,KnobU(s.X,s.Wide),x1,exit,v,covered);
                     if(i==last)Ribbon(body,x1,covered,x1,v+SlamTail,Math.Max(0,covered));
                     continue;
                 }
@@ -394,6 +396,29 @@ namespace VoltexScope {
                 }
             }
         }
+        // The far lip cuts the outgoing path later than the slam timestamp. Sample the
+        // same beat and scroll maps as the ribbon, including any knots inside the band.
+        static float SlamExit(Frame f,List<Note> segments,int index,int last,Func<double,float> vOf,ref float farDepth){
+            var slam=segments[index];
+            float x=KnobU(slam.EndX,slam.Wide);
+            for(int i=index+1;i<=last;i++){
+                var next=segments[i];
+                if(next.Time==next.End){
+                    float depth=vOf(next.Time);
+                    if(depth>vOf(slam.Time))farDepth=Math.Min(farDepth,depth);
+                    break;
+                }
+                x=KnobU(next.EndX,next.Wide);
+                if(vOf(next.End)<=farDepth)continue;
+                if(next.X!=next.EndX){
+                    double units=f.Units(slam.Time,Frame.GameLaneUnits)+SlamDepth/LaserReach*Frame.GameLaneUnits;
+                    double t=f.TimeAt(units,Frame.GameLaneUnits);
+                    x=KnobU(PreviewHighway.PositionAt(f.Tempo,next,t,next.EndX),next.Wide);
+                }
+                break;
+            }
+            return x;
+        }
         void StartMark(Note start,float v){
             float near=v-MarkNear,far=v+MarkFar;
             if(far<=0 || near>=1)return;
@@ -413,25 +438,17 @@ namespace VoltexScope {
         // band from b0 to b1.
         static Corner Along(float u,float v,float centre){return new Corner(u,v,(u-centre)/Margin+.5f,.5f);}
         static Corner Across(float u,float v,float b0,float b1){return new Corner(u,v,.5f,(v-b0)/(b1-b0));}
-        // A slam's band from x0 to x1. Each end is a square the width of the laser, cut along its diagonal as in a
-        // mitred frame: the half that continues a laser (the incoming one at x0, the outgoing one or the tail at x1)
-        // carries that laser's cross profile, the other half the band's. Both profiles are symmetric, so they meet on
-        // the diagonal and the bright edges run round the corner as one outline, as in the game. A laser that starts
-        // with a slam keeps the same corner, open towards the player.
-        void SlamBand(GlTexture band,GlTexture body,float x0,float x1,float b0,float b1){
-            float half=Margin/2,d=x1>=x0?1:-1;
-            if(Math.Abs(x1-x0)<2*half){
-                // too short for two corners: a plain band
-                float l=Math.Min(x0,x1)-half,r=Math.Max(x0,x1)+half;
-                FloorPolygon(band,0,1,Across(l,b0,b0,b1),Across(r,b0,b0,b1),Across(r,b1,b0,b1),Across(l,b1,b0,b1));
-                return;
-            }
-            float inner0=x0+d*half,outer0=x0-d*half,inner1=x1-d*half,outer1=x1+d*half;
-            FloorPolygon(band,0,1,Across(inner0,b0,b0,b1),Across(inner1,b0,b0,b1),Across(inner1,b1,b0,b1),Across(inner0,b1,b0,b1));
-            FloorPolygon(body,0,1,Along(outer0,b0,x0),Along(inner0,b0,x0),Along(outer0,b1,x0));
-            FloorPolygon(band,0,1,Across(outer0,b1,b0,b1),Across(inner0,b0,b0,b1),Across(inner0,b1,b0,b1));
-            FloorPolygon(body,0,1,Along(outer1,b0,x1),Along(outer1,b1,x1),Along(inner1,b1,x1));
-            FloorPolygon(band,0,1,Across(outer1,b0,b0,b1),Across(inner1,b0,b0,b1),Across(inner1,b1,b0,b1));
+        // Two body triangles share their diagonals with the horizontal texture. At the far lip
+        // the outgoing triangle has exactly the cross section of the continuing ribbon.
+        void SlamBand(GlTexture band,GlTexture body,float start,float target,float exit,float nearDepth,float farDepth){
+            float offset=target>=start?Margin/2:-Margin/2;
+            // A tight reversal may already have crossed the start by the far lip. Keep the
+            // two mitres touching there so the additive faces never fold over one another.
+            float farStart=offset>0?Math.Min(start,exit):Math.Max(start,exit);
+            FloorPolygon(body,0,1,Along(start-offset,nearDepth,start),Along(start+offset,nearDepth,start),Along(farStart-offset,farDepth,farStart));
+            FloorPolygon(band,0,1,Across(start+offset,nearDepth,nearDepth,farDepth),Across(target+offset,nearDepth,nearDepth,farDepth),
+                Across(exit-offset,farDepth,nearDepth,farDepth),Across(farStart-offset,farDepth,nearDepth,farDepth));
+            FloorPolygon(body,0,1,Along(target+offset,nearDepth,target),Along(exit+offset,farDepth,exit),Along(exit-offset,farDepth,exit));
         }
         // Chart-relative judgements stay on the main track in every side-track layout.
         static bool ShowReplayLabel(Note n,string grade){return grade!="" && (grade!="MISS" || n.Chip);}
