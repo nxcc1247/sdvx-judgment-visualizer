@@ -10,12 +10,8 @@ if (!$GameRoot) {
 }
 if (!$GameRoot -or !(Test-Path -LiteralPath (Join-Path $GameRoot 'modules/soundvoltex.dll'))) {throw 'Specify the SDVX contents directory with -GameRoot.'}
 $game=(Resolve-Path -LiteralPath $GameRoot).Path
-if (!$SpiceConfig) {
-    $candidates=@((Join-Path $game 'lazy/spicetools.xml'),(Join-Path $game 'spicetools.xml'))
-    $saved=Join-Path $local 'bindings-path.txt'
-    if(Test-Path -LiteralPath $saved){$candidates+=([IO.File]::ReadAllText($saved)).Trim()}
-    $SpiceConfig=$candidates | Where-Object {$_ -and (Test-Path -LiteralPath $_)} | Select-Object -First 1
-}
+. (Join-Path $PSScriptRoot 'GameBindings.ps1')
+if(!$SpiceConfig){$SpiceConfig=Find-VoltexBindings $game $local}
 if (!$SpiceConfig) {throw 'Specify the active spice2x controller configuration with -SpiceConfig.'}
 $config=(Resolve-Path -LiteralPath $SpiceConfig).Path
 $doc=New-Object Xml.XmlDocument

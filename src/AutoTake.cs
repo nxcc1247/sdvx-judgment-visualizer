@@ -14,12 +14,17 @@ namespace VoltexScope {
         bool interrupted;
         public AutoTake(long start){Start=start;}
         public void Receive(Sample sample){
-            if(interrupted)return;
-            if(sample.Mask<0 || Samples.Count>=1000000){
-                if(Samples.Count!=0){interrupted=true;lastGood=sample.Stamp;}
+            if(Samples.Count>=1000000){if(!interrupted){interrupted=true;lastGood=sample.Stamp;}return;}
+            if(sample.Stamp<Start)return;
+            if(sample.Mask<0){
+                if(!interrupted && Samples.Count>0){
+                    interrupted=true;lastGood=sample.Stamp;
+                    Samples.Add(new Sample{Stamp=sample.Stamp,Baseline=true});
+                }
                 return;
             }
-            if(sample.Stamp>=Start)Samples.Add(sample);
+            if(interrupted){sample.Baseline=true;interrupted=false;}
+            Samples.Add(sample);
         }
         // The scene opens before the music starts. Vote for a common offset across
         // same-lane presses distributed throughout the stage, then refine in that bin.

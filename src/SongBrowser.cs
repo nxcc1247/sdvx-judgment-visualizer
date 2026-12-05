@@ -30,9 +30,11 @@ namespace VoltexScope {
         readonly Action<Song,SongChart,bool> choose;
         Image cover;
         List<Song> songs=new List<Song>();
+        Dictionary<int,Song> songIndex=new Dictionary<int,Song>();
         string root,preferred="EXH";
         internal string LibraryRoot {get{return root;}}
         internal event Action<string> LibraryLoaded;
+        internal event Action LibraryUnavailable;
         int generation;
         System.Threading.CancellationTokenSource scanStop;
         readonly Timer retry=new Timer{Interval=6000};
@@ -167,12 +169,8 @@ namespace VoltexScope {
             if(songs.Count==0 && !loading)Scan(null);else if(!loading)ShowChart();
         }
         public void LeaveLibrary(){active=false;StopSample();Visible=false;}
-        internal Song IndexedSong(int id){return songs.FirstOrDefault(s=>s.Id==id);}
-        internal Song FindSong(int id){
-            if(songs.Count>0)return IndexedSong(id);
-            string path=root??Library.DefaultRoot();
-            return path==null?null:Library.Read(path).FirstOrDefault(s=>s.Id==id);
-        }
+        internal Song IndexedSong(int id){Song song;return songIndex.TryGetValue(id,out song)?song:null;}
+        internal void EnsureIndex(){if(root==null && !loading)Scan(null);}
         void PickRoot(){
             using(var d=new FolderBrowserDialog{Description="选择 SDVX 的 contents 目录",ShowNewFolderButton=false,SelectedPath=root??""}){
                 if(d.ShowDialog(this)!=DialogResult.OK)return;
@@ -185,7 +183,7 @@ namespace VoltexScope {
             if(scanStop!=null)scanStop.Cancel();retry.Stop();
             var stop=new System.Threading.CancellationTokenSource();scanStop=stop;
             var token=stop.Token;var ticket=++generation;root=null;loading=true;StopSample();
-            songs=new List<Song>();Filter();count.Text=dir==null?"正在本机查找 SDVX 并读取曲库…":"正在读取曲库…";
+            songs=new List<Song>();songIndex.Clear();Filter();count.Text=dir==null?"正在本机查找 SDVX 并读取曲库…":"正在读取曲库…";
             try{
                 int skipped=0;
                 var result=await Task.Run(()=>{
@@ -194,7 +192,7 @@ namespace VoltexScope {
                     return Library.Read(dir,token,path=>skipped++);
                 },token);
                 if(IsDisposed || ticket!=generation)return;
-                root=dir;songs=result;loading=false;
+                root=dir;songs=result;songIndex=result.ToDictionary(s=>s.Id);loading=false;
                 if(LibraryLoaded!=null)LibraryLoaded(dir);
                 string previous=Category;filtering=true;kind.Items.Clear();kind.Items.Add("全部难度");
                 var available=songs.SelectMany(s=>s.Charts).Select(c=>c.Kind).Distinct().ToArray();
@@ -203,7 +201,7 @@ namespace VoltexScope {
                 kind.SelectedIndex=Math.Max(0,kind.Items.IndexOf(previous??"全部难度"));filtering=false;
                 Filter();
                 if(skipped>0)count.Text+="，另有 "+skipped+" 个目录或曲目表未能读取";
-            }catch(Exception e){if(!IsDisposed && ticket==generation){loading=false;count.Text=e.Message;if(dir==null)retry.Start();}}
+            }catch(Exception e){if(!IsDisposed && ticket==generation){loading=false;count.Text=e.Message;if(LibraryUnavailable!=null)LibraryUnavailable();if(dir==null)retry.Start();}}
             finally{if(scanStop==stop)scanStop=null;stop.Dispose();}
         }
         void Filter(bool newQuery=false){

@@ -79,9 +79,10 @@ namespace VoltexScope {
     }
     internal sealed class LocalGameApi {
         readonly int port,pid;readonly string password;
-        public LocalGameApi(Process game){
+        public LocalGameApi(Process game):this(game,ControllerBindings.FindForGame(game,GameRecorder.GameRoot(game))){}
+        internal LocalGameApi(Process game,string path){
             pid=game.Id;
-            string path=ControllerBindings.FindFile(GameRecorder.GameRoot(game));if(path==null)throw new IOException("未找到 spice2x 配置");
+            if(path==null)throw new IOException("未找到 spice2x 配置");
             var xml=new XmlDocument{XmlResolver=null};
             using(var reader=XmlReader.Create(path,new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null}))xml.Load(reader);
             var options=xml.SelectSingleNode("//game[@name='Sound Voltex']/options");if(options==null)throw new IOException("缺少游戏配置");
@@ -90,7 +91,7 @@ namespace VoltexScope {
             password=option("apipass");
         }
         [DllImport("iphlpapi.dll")] static extern uint GetExtendedTcpTable(IntPtr table,ref int size,bool sort,int family,int tableClass,uint reserved);
-        bool GameOwnsPort(){
+        internal bool GameOwnsPort(){
             // MIB_TCPTABLE_OWNER_PID, IPv4 listeners. Avoid sending a command to a different running cabinet.
             int size=0;GetExtendedTcpTable(IntPtr.Zero,ref size,false,2,3,0);
             if(size<4)return false;

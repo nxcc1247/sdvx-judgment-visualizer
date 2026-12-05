@@ -71,6 +71,7 @@ namespace VoltexScope {
         internal void Watch(Process game,string fixtureRoot=null){
             string root=fixtureRoot??GameRoot(game);
             if(root==null)throw new IOException("运行中的游戏曲库位置已失效。");
+            string activeBinding=fixtureRoot==null?ControllerBindings.FindForGame(game,root):ControllerBindings.FindFile(root);
             string volume=Path.GetPathRoot(root);
             var device=new StringBuilder(1024);
             if(QueryDosDevice(volume.Substring(0,2),device,device.Capacity)==0)throw new IOException("无法解析游戏所在的磁盘。");
@@ -91,7 +92,13 @@ namespace VoltexScope {
                 bool acquired;try{acquired=gate.WaitOne(0);}catch(AbandonedMutexException){acquired=true;}
                 if(acquired)practiceGate=gate;else gate.Dispose();
             };
-            Action drain=delegate{if(reader!=null && take!=null)foreach(var s in reader.Drain())take.Receive(s);};
+            long nextInputStatus=0;
+            Action drain=delegate{
+                if(reader==null || take==null)return;
+                foreach(var s in reader.Drain())take.Receive(s);
+                long now=Stopwatch.GetTimestamp();
+                if(now>=nextInputStatus){Status("录制中 · "+reader.Status);nextInputStatus=now+Stopwatch.Frequency;}
+            };
             Action finish=delegate{
                 if(take==null)return;
                 drain();if(reader!=null){reader.Dispose();reader=null;}
@@ -123,7 +130,7 @@ namespace VoltexScope {
                     !full.StartsWith(root+"\\data_mods\\",StringComparison.OrdinalIgnoreCase))return;
                 lock(opened)opened.Enqueue(new Opened{Path=full,Stamp=stamp});
             },fixtureRoot==null?"":"-Test-"+game.Id)){
-                Status("自动录制已就绪 · 等待开局");
+                Status("等待开局 · "+ControllerBindings.CheckInputs(game,activeBinding));
                 Action readFiles=delegate{
                     lock(opened)while(opened.Count>0){
                         var item=opened.Dequeue();if(!File.Exists(item.Path))continue;latest=item;
@@ -141,9 +148,9 @@ namespace VoltexScope {
                     if(latest.Path!=null && Math.Abs(stamp-latest.Stamp)<25*Stopwatch.Frequency)take.Path=latest.Path;
                     guard();
                     latest=new Opened();
-                    string binding=ControllerBindings.FindFile(root);
+                    string binding=activeBinding;
                     if(binding==null){Status("自动录制 · 缺少 spice2x 手台绑定");return;}
-                    try{reader=new ControllerReader(ControllerBindings.Load(binding));reader.Start();Status("正在自动录制游戏手台");}
+                    try{reader=new RecordingInputs(game,binding);reader.Start();Status("正在自动录制游戏手台");}
                     catch(Exception e){Status("自动录制 · "+e.Message);}
                 };
                 long providerStart=0,demoStart=0,demoEnd=0;

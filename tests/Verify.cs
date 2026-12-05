@@ -136,7 +136,7 @@ namespace VoltexScope {
                     for(int i=0;i<80;i++){
                         Thread.Sleep(50);
                         foreach(var sample in reader.Drain())if(sample.Knobs.Left.Position.HasValue && sample.Knobs.Right.Position.HasValue){
-                            Console.WriteLine(reader.Status+" · "+binding.Summary+" · "+sample.Knobs.Left.Position.Value.ToString("P1")+" / "+sample.Knobs.Right.Position.Value.ToString("P1"));
+                            Console.WriteLine(reader.Status+" · "+string.Join(" + ",binding.Select(b=>b.Summary))+" · "+sample.Knobs.Left.Position.Value.ToString("P1")+" / "+sample.Knobs.Right.Position.Value.ToString("P1"));
                             return;
                         }
                     }
@@ -243,7 +243,7 @@ namespace VoltexScope {
             }
             byte[] v=Encoding.ASCII.GetBytes("Plaintext");new SpiceCipher("Key").Transform(v,v.Length);
             Check(BitConverter.ToString(v)=="BB-F3-16-E8-D9-40-AF-0A-D3","RC4 test vector");
-            Peer("");Peer("private-test");
+            Peer("");Peer("private-test");Peer("private-test",true);
             foreach(string music in args.Skip(1)){
                 var files=Directory.GetFiles(music,"*.vox",SearchOption.AllDirectories).OrderBy(s=>s,StringComparer.Ordinal).ToArray();
                 int complete=0,failed=0;long notes=0;
@@ -1138,6 +1138,7 @@ namespace VoltexScope {
                 variable.PreviewChain.At(.35)==4,"tick spacing changes at high BPM");
         }
         static void CheckControllerMapping(string dir){
+            CheckSplitRecorder(dir);
             string file=Path.Combine(dir,"controller.xml");
             string[] lanes=Chart.Lanes.Take(6).ToArray();
             const string device=@"\\?\HID#test";
@@ -1146,7 +1147,7 @@ namespace VoltexScope {
                 "<button name='BT-A' devid='keyboard' vkey='68'/></buttons><analogs>"+
                 "<analog name='VOL-L' devid='"+device+"' index='1' invert='true'/>"+
                 "<analog name='VOL-R' devid='"+device+"' index='0'/></analogs></game></games>");
-            var binding=ControllerBindings.Load(file);
+            var binding=ControllerBindings.Load(file).Single();
             Check(binding.Device==device && binding.Axes.SequenceEqual(new[]{1,0}) && binding.Inverted[0],"configured HID and axis order");
             var caps=Enumerable.Range(0,7).Select(i=>new Hid.Capability{DataIndex=(ushort)(20+i),Report=(byte)(i<5?1:2)}).ToList();
             var values=new Dictionary<ushort,uint>();
@@ -1159,7 +1160,40 @@ namespace VoltexScope {
                     binding.ReadButtons(pressed,cap.Report,caps,values)==0,"report-specific release for "+lanes[lane]);
             }
         }
-        static void Peer(string password){
+        static void CheckSplitRecorder(string dir){
+            string a=@"\\?\HID#button",b=@"\\?\HID#knobs",root=Path.Combine(dir,"gameB"),cfg=Path.Combine(root,"lazy","spicetools.xml");
+            Directory.CreateDirectory(Path.GetDirectoryName(cfg));
+            string xml="<games><game name='Sound Voltex'><buttons>"+string.Concat(Chart.Lanes.Take(6).Select((n,i)=>
+                "<button name='"+n+"' devid='"+a+"' vkey='"+i+"'/>"))+"</buttons><analogs><analog name='VOL-L' devid='"+b+"' index='0'/><analog name='VOL-R' devid='"+b+"' index='1'/></analogs></game></games>";
+            File.WriteAllText(cfg,xml);
+            var ds=ControllerBindings.Load(cfg);Check(ds.Length==2,"two physical devices");
+            int key=Array.FindIndex(ds,d=>d.Device==a),knob=1-key;
+            var mix=new ControllerMixer(ds);
+            mix.Report(key,0,null,null,true);mix.Report(knob,0,.2f,.8f,true);mix.Report(key,5,null,null,false);
+            mix.Report(knob,0,.3f,.7f,false);mix.Report(key,0,null,null,false);
+            var samples=mix.Drain();
+            Check(samples.Length==5 && samples[3].Mask==5 && samples[3].Knobs.Left.Direction==1 &&
+                samples[3].Knobs.Right.Direction==-1 && !samples[3].Baseline && samples[4].Mask==0 &&
+                samples[4].Knobs.Left.Position==.3f,"split BT hold + simultaneous opposite lasers + release");
+            mix.Report(knob,0,null,null,true,false);mix.Report(key,2,null,null,false);
+            samples=mix.Drain();Check(samples.Last().Mask==2 && !samples.Last().Knobs.Left.Known,"remaining device after unplug");
+            mix.Report(key,0,null,null,true,false);mix.Report(key,1,null,null,true);
+            samples=mix.Drain();Check(samples[0].Mask==-1 && samples[1].Baseline && samples[1].Mask==1,"reconnect starts with baseline");
+            var take=new AutoTake(0);foreach(var item in new[]{new Sample{Stamp=1,Mask=0},new Sample{Stamp=2,Mask=-1},
+                new Sample{Stamp=3,Mask=2},new Sample{Stamp=4,Mask=0}})take.Receive(item);
+            Check(take.Samples.Last().Stamp==4 && take.Samples[2].Baseline,"capture resumes after transport reconnect");
+            var old=Environment.GetEnvironmentVariable("VOLTEX_REPLAY_DIR");
+            Environment.SetEnvironmentVariable("VOLTEX_REPLAY_DIR",dir);
+            try{
+                string external=Path.Combine(dir,"custom.xml");File.WriteAllText(external,xml);
+                File.WriteAllText(Path.Combine(dir,"bindings-path.txt"),external);
+                Check(ControllerBindings.FindFile(root)==cfg,"other installation cannot override game B");
+                string map=ControllerBindings.BindingMap(root);Directory.CreateDirectory(Path.GetDirectoryName(map));File.WriteAllText(map,external);
+                Check(ControllerBindings.FindFile(root)==external,"game B explicit external mapping");
+                Check(ControllerBindings.LauncherConfig(new StringReader("[x] I:launcher: arguments:\n  -cfgpath \"my bind.xml\"\n[next]"),root)==Path.Combine(root,"my bind.xml"),"launcher custom config takes precedence");
+            }finally{Environment.SetEnvironmentVariable("VOLTEX_REPLAY_DIR",old);}
+        }
+        static void Peer(string password,bool unavailableHid=false){
             var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();
             Exception fail=null;
             var server=new Thread(delegate(){
@@ -1185,12 +1219,20 @@ namespace VoltexScope {
                     }
                 }}catch(Exception e){fail=e;}
             });server.IsBackground=true;server.Start();
-            try{using(var reader=new SpiceReader(((IPEndPoint)listener.LocalEndpoint).Port,password)){
-                reader.Start();Check(server.Join(7000),"reconnect timeout");Thread.Sleep(60);
-                var samples=reader.Drain();Check(fail==null && samples.Count(s=>s.Mask==3)>=2 && samples.Any(s=>s.Knobs.Left.Position==.23f && s.Knobs.Right.Position==.54f) &&
+            string fixture=Path.GetTempFileName();int port=((IPEndPoint)listener.LocalEndpoint).Port;
+            try{
+                string devices=unavailableHid?"<buttons>"+string.Concat(Chart.Lanes.Take(6).Select((n,i)=>
+                    "<button name='"+n+"' devid='"+@"\\?\HID#missing-test-device"+"' vkey='"+i+"'/>"))+"</buttons>":"";
+                File.WriteAllText(fixture,"<games><game name='Sound Voltex'>"+devices+"<options><option name='api' value='"+port+"'/><option name='apipass' value='"+password+"'/></options></game></games>");
+                using(var self=Process.GetCurrentProcess())
+                using(IInputReader reader=password.Length==0?(IInputReader)new SpiceReader(port,password):new RecordingInputs(self,fixture)){
+                reader.Start();var events=new List<Sample>();var timeout=Stopwatch.StartNew();
+                while(!server.Join(20) && timeout.ElapsedMilliseconds<7000)events.AddRange(reader.Drain());
+                Check(!server.IsAlive,"reconnect timeout");Thread.Sleep(60);
+                events.AddRange(reader.Drain());var samples=events.ToArray();Check(fail==null && samples.Count(s=>s.Mask==3)>=2 && samples.Any(s=>s.Knobs.Left.Position==.23f && s.Knobs.Right.Position==.54f) &&
                     samples.Count(s=>s.Baseline && s.Mask==0)==2 && samples.Any(s=>s.Mask==-1),
                     "polling / reconnect: "+reader.Status+" samples "+string.Join(",",samples.Select(s=>s.Mask))+" server "+(fail==null?"OK":fail.GetType().Name+" "+fail.Message));
-            }}finally{listener.Stop();}
+            }}finally{File.Delete(fixture);listener.Stop();}
         }
     }
 }

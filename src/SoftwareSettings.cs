@@ -51,7 +51,7 @@ namespace VoltexScope {
             var actions=task.Definition.Actions;
             if(actions.Count!=1 || actions[1].Type!=0 || !string.Equals((string)actions[1].Path,Application.ExecutablePath,StringComparison.OrdinalIgnoreCase)
                 || (string)actions[1].Arguments!="--background")
-                throw new InvalidOperationException("同名后台任务属于其他安装。请从原安装卸载后台后重试。");
+                throw new InvalidOperationException("后台属于另一份安装。切换到本目录前请退出游戏，并运行 Enable-GameRecorder.ps1 -MigrateRecorder。");
         }
         // -1 absent, 0 manual start, 1 start at logon.
         internal static int State(){

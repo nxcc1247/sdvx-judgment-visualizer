@@ -32,6 +32,7 @@ setup/Enable-NativeWorkbench.ps1
 setup/native/WorkbenchOverlay.c
 setup/VoltexNativeWorkbench.dll
 setup/Enable-GameGrades.ps1
+setup/GameBindings.ps1
 setup/LoopbackFilter.cs
 setup/package-files.txt
 src/AutoTake.cs

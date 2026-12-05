@@ -9,11 +9,8 @@ if(!$GameRoot){foreach($name in 'library.txt','library-auto.txt'){
 if(!$GameRoot){throw 'Specify the installed SDVX contents directory with -GameRoot.'}
 $root=(Resolve-Path -LiteralPath $GameRoot).Path
 if(!(Test-Path -LiteralPath (Join-Path $root 'spice64.exe')) -or !(Test-Path -LiteralPath (Join-Path $root 'modules/soundvoltex.dll'))){throw 'SDVX x64 installation not found.'}
-if(!$SpiceConfig){
-    $saved=Join-Path $data 'bindings-path.txt'
-    $candidates=@(if(Test-Path -LiteralPath $saved){[IO.File]::ReadAllText($saved).Trim()})+@((Join-Path $root 'lazy/spicetools.xml'),(Join-Path $root 'spicetools.xml'))
-    $SpiceConfig=$candidates|Where-Object {$_ -and (Test-Path -LiteralPath $_ -PathType Leaf)}|Select-Object -First 1
-}
+. (Join-Path $PSScriptRoot 'GameBindings.ps1')
+if(!$SpiceConfig){$SpiceConfig=Find-VoltexBindings $root $data}
 $cfg=(Resolve-Path -LiteralPath $SpiceConfig).Path
 $name='VoltexNativeWorkbench.dll'
 $package=Join-Path $PSScriptRoot $name

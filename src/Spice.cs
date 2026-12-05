@@ -64,6 +64,8 @@ namespace VoltexScope {
         readonly object sync=new object();
         readonly InputQueue queue=new InputQueue();
         readonly int port; readonly string password;
+        readonly LocalGameApi gameApi;
+        internal SpiceReader(LocalGameApi api){gameApi=api;}
         volatile bool stopped;
         TcpClient active;
         string status="正在连接本机 SpiceAPI…";
@@ -73,14 +75,14 @@ namespace VoltexScope {
         public Sample[] Drain(){return queue.Drain();}
         void Run(){
             while(!stopped){
-                try{using(var client=new TcpClient(AddressFamily.InterNetwork)){
+                try{using(var client=gameApi==null?new TcpClient(AddressFamily.InterNetwork):gameApi.Open(900)){
                     lock(sync){if(stopped)return;active=client;}
                     client.NoDelay=true;client.ReceiveTimeout=900;client.SendTimeout=900;
-                    client.Connect(IPAddress.Loopback,port);
-                    var cipher=password.Length==0?null:new SpiceCipher(password);
+                    if(gameApi==null)client.Connect(IPAddress.Loopback,port);
+                    var cipher=gameApi!=null?gameApi.Cipher():password.Length==0?null:new SpiceCipher(password);
                     var json=new JavaScriptSerializer();int last=-1,id=0;
                     var left=new KnobMotion();var right=new KnobMotion();var knobs=new Knobs();
-                    bool analogSupported=true;
+                    bool analogSupported=true;int reported=-1;
                     long nextAnalog=0;
                     float? leftPos=null,rightPos=null;
                     using(var stream=client.GetStream()){
@@ -101,7 +103,10 @@ namespace VoltexScope {
                                 Left=left.Read(leftPos,((digital>>1)&1)-(digital&1),(available&3)!=0,stamp),
                                 Right=right.Read(rightPos,((digital>>3)&1)-((digital>>2)&1),(available&12)!=0,stamp)};
                             if(!next.Same(knobs)){knobs=next;queue.Push(mask,false,knobs,stamp);}
-                            lock(sync)status="已连接 · 本机端口 "+port;
+                            int known=(next.Left.Known?1:0)|(next.Right.Known?2:0);
+                            if(known!=reported){reported=known;
+                                lock(sync)status="SpiceAPI 已连接 · 六键 / 左旋钮"+(next.Left.Known?"可读":"无数据")+" / 右旋钮"+(next.Right.Known?"可读":"无数据");
+                            }
                             Thread.Sleep(8);
                         }
                     }

@@ -82,11 +82,17 @@ namespace VoltexScope {
         [DllImport("user32.dll")] internal static extern bool SetProcessDPIAware();
         string lastGameTake;
         long statusChecked;
+        readonly Dictionary<string,string> unreadableTakes=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        bool choosingTake;
+        Chart waitingForCatalog;
         bool OpenLatestGame(){
+            if(choosingTake)return true;
             string path=GameWorkspace.LatestGame();
             if(path==null)return false;
-            if(path!=lastGameTake || browser.Visible)LoadPath(path,true);
-            return true;
+            if(path==lastGameTake && !browser.Visible)return true;
+            if(!unreadableTakes.ContainsKey(path) && LoadPath(path,true))return true;
+            BrowseTakes();
+            return lastGameTake!=null;
         }
         [StructLayout(LayoutKind.Sequential)] struct NativeRect {public int Left,Top,Right,Bottom;}
         [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr hwnd);
@@ -250,7 +256,16 @@ namespace VoltexScope {
             browser=new SongBrowser(PickSong,delegate{Transition(null,delegate{CloseLibrary();UpdateView();});},OpenFile,OpenSoftwareSettings){Visible=false};Controls.Add(browser);
             browser.LibraryLoaded+=delegate(string path){
                 LoadSkin(path);
-                if(chart.SongId!=0){currentSong=browser.IndexedSong(chart.SongId);hudChart=null;}
+                if(chart.SongId!=0){
+                    currentSong=browser.IndexedSong(chart.SongId);hudChart=null;
+                    if(waitingForCatalog==chart){
+                        waitingForCatalog=null;
+                        AttachReplaySong(chart,currentSong,stored);UpdateView();
+                    }
+                }
+            };
+            browser.LibraryUnavailable+=delegate{
+                if(waitingForCatalog==chart){message="未能匹配本机曲库，可继续观看回放。";UpdateView();}
             };
             AddGameTool("本地选曲",OpenLibrary);
             AddGameTool("我的回放",delegate{ClosePicture();BrowseTakes();});
@@ -447,46 +462,61 @@ namespace VoltexScope {
                 }finally{practiceDialog=null;}
             }
         }
-        void LoadPath(string file,bool privateTake=false,bool playFromStart=false){
-            try{var c=privateTake?LocalTakes.Open(file):Readers.Load(file);
-                Song song=null;
-                if(c.SongId!=0)try{song=browser.FindSong(c.SongId);}
-                catch(IOException){}catch(UnauthorizedAccessException){}catch(FormatException){}catch(System.Xml.XmlException){}
-                var difficulty=song==null?null:song.Charts.FirstOrDefault(x=>x.Kind==c.Difficulty);
-                // A take keeps the play times of the installed chart, so its lane camera and laser widths apply as they are.
-                // Practice takes play a cut of the chart and keep the camera traced from their own lasers.
-                Chart source=null;
-                if(c.Replay && c.PracticeSound=="" && difficulty!=null)try{
-                    source=Readers.Load(difficulty.Path);
-                    if(!c.RestoreCameraFrom(source))source=null;
-                }catch(IOException){}catch(UnauthorizedAccessException){}catch(FormatException){} // the take still plays with the default camera
-                if(privateTake && c.Estimated && source!=null){
-                    // Older takes lack the VOX judgement grid. Only restore it from an identical chart.
-                    if(c.Measures.Length==0 && c.Notes.Count==source.Notes.Count && c.Notes.Zip(source.Notes,(a,b)=>a.Lane==b.Lane && a.Time==b.Time && a.End==b.End && a.X==b.X && a.EndX==b.EndX).All(same=>same)){
-                        c.Measures=source.Measures;
-                        for(int i=0;i<c.Notes.Count;i++)c.Notes[i].TickBeats=source.Notes[i].TickBeats;
-                        if(c.ReferenceBpm==0){c.Scroll=source.Scroll;c.ReferenceBpm=source.ReferenceBpm;}
-                    }
-                }
-                if(privateTake && c.Estimated && source!=null)c.CatalogChain=PreviewChain.CatalogChain(c,difficulty.MaxExScore);
-                CloseLibrary();SetChart(c,c.AutoTiming=="game"?"游戏逐拍判定":c.AutoTiming=="scene"?"游戏回放（场景粗对时）":c.AutoTiming=="matched"?"游戏回放（打击估算对时）":c.Estimated?"估算回放":c.Replay?"判定记录":"谱面预览",song);
-                stored=privateTake;lastGameTake=privateTake?file:null;
-                string audioPath=null;
-                if(c.PracticeSound!="")audioPath=LocalTakes.PracticeAudioPath(c.PracticeSound);
-                else if(difficulty!=null){
-                    songTitle=song.Title+"  ·  "+difficulty;
-                    audioPath=difficulty.Audio;
-                }
-                if(!string.IsNullOrEmpty(audioPath)){
-                    try{music.Open(audioPath);}
-                    catch(Exception e){message="仅播放谱面，本机音轨无法打开。"+e.Message;}
-                }else if(c.SongId!=0 || c.PracticeSound!="")message="仅播放谱面，本机曲库未找到对应音轨。";
-                if(playFromStart)TogglePlay();else UpdateView();
+        bool LoadPath(string file,bool privateTake=false,bool playFromStart=false){
+            Chart c;
+            try{c=privateTake?LocalTakes.Open(file):Readers.Load(file);}
+            catch(Exception e){
+                if(privateTake){unreadableTakes[file]=e.Message;message="回放无法读取："+e.Message;}
+                else MessageBox.Show(this,e.Message,"打开失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                return false;
             }
-            catch(Exception e){MessageBox.Show(this,e.Message,"打开失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+            unreadableTakes.Remove(file);
+            var song=c.SongId==0?null:browser.IndexedSong(c.SongId);
+            CloseLibrary();SetChart(c,c.AutoTiming=="game"?"游戏逐拍判定":c.AutoTiming=="scene"?"游戏回放（场景粗对时）":c.AutoTiming=="matched"?"游戏回放（打击估算对时）":c.Estimated?"估算回放":c.Replay?"判定记录":"谱面预览",song);
+            stored=privateTake;lastGameTake=privateTake?file:null;
+            if(c.PracticeSound!="")OpenReplayAudio(LocalTakes.PracticeAudioPath(c.PracticeSound));
+            if(c.SongId!=0 && browser.LibraryRoot==null){
+                waitingForCatalog=c;message="正在后台匹配本机曲库…";browser.EnsureIndex();
+            }else AttachReplaySong(c,song,privateTake);
+            if(playFromStart)TogglePlay();else UpdateView();
+            return true;
+        }
+        void OpenReplayAudio(string path){
+            if(string.IsNullOrEmpty(path))return;
+            try{
+                music.Open(path);
+                if(running)Seek(At(Stopwatch.GetTimestamp()));
+            }catch(Exception e){message="仅播放谱面，本机音轨无法打开。"+e.Message;}
+        }
+        void AttachReplaySong(Chart c,Song song,bool privateTake){
+            var difficulty=song==null?null:song.Charts.FirstOrDefault(x=>x.Kind==c.Difficulty);
+            // A take keeps the play times of the installed chart, so its lane camera and laser widths apply as they are.
+            // Practice takes play a cut of the chart and keep the camera traced from their own lasers.
+            Chart source=null;
+            if(c.Replay && c.PracticeSound=="" && difficulty!=null)try{
+                source=Readers.Load(difficulty.Path);
+                if(!c.RestoreCameraFrom(source))source=null;
+            }catch(IOException){}catch(UnauthorizedAccessException){}catch(FormatException){} // the take still plays with the default camera
+            if(privateTake && c.Estimated && source!=null){
+                // Older takes lack the VOX judgement grid. Only restore it from an identical chart.
+                if(c.Measures.Length==0 && c.Notes.Count==source.Notes.Count && c.Notes.Zip(source.Notes,(a,b)=>a.Lane==b.Lane && a.Time==b.Time && a.End==b.End && a.X==b.X && a.EndX==b.EndX).All(same=>same)){
+                    c.Measures=source.Measures;
+                    for(int i=0;i<c.Notes.Count;i++)c.Notes[i].TickBeats=source.Notes[i].TickBeats;
+                    if(c.ReferenceBpm==0){c.Scroll=source.Scroll;c.ReferenceBpm=source.ReferenceBpm;}
+                }
+            }
+            if(privateTake && c.Estimated && source!=null)c.CatalogChain=PreviewChain.CatalogChain(c,difficulty.MaxExScore);
+            if(difficulty!=null){
+                songTitle=song.Title+"  ·  "+difficulty;
+                if(c.PracticeSound=="")OpenReplayAudio(difficulty.Audio);
+            }
+            if(c.PracticeSound=="" && c.SongId!=0 && (difficulty==null || string.IsNullOrEmpty(difficulty.Audio)))
+                message="仅播放谱面，本机曲库未找到对应音轨。";
+            else if(message=="正在后台匹配本机曲库…")message="已匹配本机曲库。";
+            hudChart=null;
         }
         void SetChart(Chart value,string name,Song song=null){
-            ClosePicture();ShowSettings(false);
+            waitingForCatalog=null;ClosePicture();ShowSettings(false);
             clockRate=1;
             previewFrom=previewUntil=0;lastGameTake=null;StopMusic();music.Dispose();musicPlaying=false;songTitle=null;chart=value;stored=false;mode=name;
             currentSong=song;timelineStart=baseTime=value.PlaybackStart;running=false;origin=Stopwatch.GetTimestamp();
@@ -569,19 +599,33 @@ namespace VoltexScope {
             UpdateView();
         }
         void BrowseTakes(){
+            if(choosingTake)return;choosingTake=true;
             try{
                 LocalTakes.MigrateLast();
                 var paths=LocalTakes.List();
                 if(paths.Length==0){message="还没有本机回放。启用自动录制后，在游戏里完成一局即可查看。";UpdateView();return;}
                 using(var f=new Form{Text="我的回放",Size=new Size(510,400),StartPosition=FormStartPosition.CenterParent,Font=Font}){
                     var list=new ListBox{Dock=DockStyle.Fill,HorizontalScrollbar=true};
-                    list.Items.AddRange(paths.Select(LocalTakes.DisplayName).ToArray());list.SelectedIndex=0;
-                    var open=new Button{Dock=DockStyle.Bottom,Height=36,Text="观看回放",DialogResult=DialogResult.OK};
-                    f.Controls.Add(list);f.Controls.Add(open);f.AcceptButton=open;list.DoubleClick+=delegate{f.DialogResult=DialogResult.OK;};
-                    Motion.FadeIn(f);
-                    if(f.ShowDialog(this)==DialogResult.OK && list.SelectedIndex>=0)LoadPath(paths[list.SelectedIndex],privateTake:true,playFromStart:true);
+                    Func<string,string> label=p=>(unreadableTakes.ContainsKey(p)?"[无法读取] ":"")+LocalTakes.DisplayName(p);
+                    var detail=new Label{Dock=DockStyle.Bottom,Height=46};
+                    var open=new Button{Dock=DockStyle.Bottom,Height=36,Text="观看回放"};
+                    Action select=delegate{
+                        if(list.SelectedIndex<0)return;
+                        string error;bool failed=unreadableTakes.TryGetValue(paths[list.SelectedIndex],out error);
+                        detail.Text=failed?error:unreadableTakes.ContainsKey(paths[0])?"最近一局无法读取，可以选择其他回放。":"";
+                        open.Text=failed?"重试这条回放":"观看回放";
+                    };
+                    list.Items.AddRange(paths.Select(label).ToArray());list.SelectedIndexChanged+=delegate{select();};
+                    list.SelectedIndex=Math.Max(0,Array.FindIndex(paths,p=>!unreadableTakes.ContainsKey(p)));
+                    open.Click+=delegate{
+                        int index=list.SelectedIndex;if(index<0)return;
+                        if(LoadPath(paths[index],true,true)){f.DialogResult=DialogResult.OK;return;}
+                        list.Items[index]=label(paths[index]);select();
+                    };
+                    f.Controls.Add(list);f.Controls.Add(detail);f.Controls.Add(open);f.AcceptButton=open;list.DoubleClick+=delegate{open.PerformClick();};
+                    Motion.FadeIn(f);f.ShowDialog(this);
                 }
-            }catch(Exception e){message="无法读取本机回放："+e.Message;}
+            }catch(Exception e){message="无法读取本机回放："+e.Message;}finally{choosingTake=false;}
         }
         uint foregroundPid;
         bool foregroundIsGame;
