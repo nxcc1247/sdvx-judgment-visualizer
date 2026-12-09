@@ -12,9 +12,9 @@ namespace VoltexScope {
     internal sealed class SoftwareOptions {
         internal bool OpenWithGame, RecordReplay=true, UnlimitedFrames;
         internal int ReplayLimit;
-        // Song select preview volume in percent; half by default, so the first preview does not start at full volume.
-        internal int PreviewVolume=50;
-        const string VolumeKey="previewVolume=";
+        // The studio's volume in percent (SongAudio.MasterVolume); half by default, so nothing starts at full volume.
+        internal int Volume=50;
+        const string VolumeKey="volume=";
         static string FileName {get{return Path.Combine(LocalTakes.Root,"software-options.txt");}}
         internal static SoftwareOptions Load(){
             var result=new SoftwareOptions();
@@ -26,13 +26,13 @@ namespace VoltexScope {
                 if(line=="frameLimit=0")result.UnlimitedFrames=true;
                 int volume;
                 if(line.StartsWith(VolumeKey,StringComparison.Ordinal) && int.TryParse(line.Substring(VolumeKey.Length),System.Globalization.NumberStyles.None,
-                    System.Globalization.CultureInfo.InvariantCulture,out volume) && volume<=100)result.PreviewVolume=volume;
+                    System.Globalization.CultureInfo.InvariantCulture,out volume) && volume<=100)result.Volume=volume;
             }}catch(DirectoryNotFoundException){}catch(FileNotFoundException){}
             return result;
         }
         internal void Save(){
             WriteSettings(FileName,new[]{"openWithGame="+(OpenWithGame?"1":"0"),"recordReplay="+(RecordReplay?"1":"0"),"replayLimit="+ReplayLimit,
-                    "frameLimit="+(UnlimitedFrames?"0":"120"),VolumeKey+Math.Max(0,Math.Min(100,PreviewVolume))});
+                    "frameLimit="+(UnlimitedFrames?"0":"120"),VolumeKey+Math.Max(0,Math.Min(100,Volume))});
         }
         internal static void WriteSettings(string dest,string[] lines){
             Directory.CreateDirectory(Path.GetDirectoryName(dest));
@@ -187,7 +187,7 @@ namespace VoltexScope {
                         || (taskState>=0 && needBackground && !GameWorkspace.BackgroundRunning()))
                         await BackgroundTask.Manage(login.Checked?"logon":"manual");
                 }
-                // settings this dialog does not show (the preview volume) are kept as they are
+                // settings this dialog does not show (the volume) are kept as they are
                 previous.OpenWithGame=open.Checked;previous.RecordReplay=record.Checked;previous.ReplayLimit=limit;previous.UnlimitedFrames=unlimited;
                 previous.Save();
                 FrameCadence.Unlimited=unlimited;

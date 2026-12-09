@@ -214,6 +214,7 @@ namespace VoltexScope {
         public Studio(string file,bool nativePlayback=false) {
             this.nativePlayback=nativePlayback;
             highway.HostPaintsPlayback=gameInputs.HostPaintsPlayback=nativePlayback;LoadFrameLimit();
+            SongAudio.MasterVolume=SoftwareOptions.Load().Volume; // one volume for previews, demos and replays
             uiScale=DeviceDpi/96f; // fixed pixel sizes below are written for 96 DPI
             if(file=="--game-started"){WindowState=FormWindowState.Minimized;file=null;}
             Text="SDVX 判定工作台";BackColor=ReplayArt.Page;ForeColor=Palette.Text;

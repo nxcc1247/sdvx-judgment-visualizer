@@ -9,15 +9,20 @@ namespace VoltexScope {
         readonly string alias="voltex"+Guid.NewGuid().ToString("N");
         string temporary;
         bool opened;
-        int volume=100;
         public double Length {get;private set;}
         public bool IsOpen {get{return opened;}}
-        // 0–100 %, applied to the open track and to every track opened later. Full volume unless a caller sets it.
-        public int Volume {
-            get{return volume;}
-            set{volume=Math.Max(0,Math.Min(100,value));if(opened)ApplyVolume();}
+        // The studio's one volume, 0–100 %, for every track it plays: the song select preview and the music of demos and
+        // replays. A change reaches the tracks already open at once.
+        static int master=100;
+        static readonly System.Collections.Generic.HashSet<SongAudio> playing=new System.Collections.Generic.HashSet<SongAudio>();
+        internal static int MasterVolume {
+            get{return master;}
+            set{
+                master=Math.Max(0,Math.Min(100,value));
+                foreach(var track in new System.Collections.Generic.List<SongAudio>(playing))track.ApplyVolume();
+            }
         }
-        void ApplyVolume(){Command("setaudio "+alias+" volume to "+volume*10);} // MCI volume runs from 0 to 1000
+        void ApplyVolume(){Command("setaudio "+alias+" volume to "+master*10);} // MCI volume runs from 0 to 1000
         [DllImport("winmm.dll",CharSet=CharSet.Unicode)]
         static extern int mciSendString(string command,StringBuilder result,int size,IntPtr callback);
         [DllImport("winmm.dll",CharSet=CharSet.Unicode)]
@@ -57,7 +62,7 @@ namespace VoltexScope {
                 }
                 Command("open \""+file+"\" type MPEGVideo alias "+alias);opened=true;
                 Command("set "+alias+" time format milliseconds");
-                if(volume<100)ApplyVolume();
+                ApplyVolume();playing.Add(this);
                 Length=double.Parse(Command("status "+alias+" length"),CultureInfo.InvariantCulture)/1000;
                 if(Length<=0)throw new IOException("音轨长度无效。");
             }catch{Dispose();throw;}
@@ -71,6 +76,7 @@ namespace VoltexScope {
         }
         public void Pause(){if(opened)Command("stop "+alias);}
         public void Dispose(){
+            playing.Remove(this);
             if(opened){mciSendString("close "+alias,null,0,IntPtr.Zero);opened=false;}
             if(temporary!=null){try{File.Delete(temporary);}catch(IOException){}temporary=null;}
             Length=0;

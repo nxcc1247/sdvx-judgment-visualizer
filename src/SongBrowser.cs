@@ -22,7 +22,7 @@ namespace VoltexScope {
         readonly GameButton play=new GameButton("演示谱面",GameButtonLook.Primary),
             preview=new GameButton("试听"),rootButton=new GameButton("曲库位置"),importButton=new GameButton("导入文件…"),backButton=new GameButton("返回工作台"),softwareButton=new GameButton("软件设置");
         readonly Timer delay=new Timer{Interval=320},finish=new Timer();
-        // The preview volume takes effect at once; the setting is written once dragging or stepping has paused.
+        // The studio's volume: it takes effect at once on every track, and the setting is written once dragging or stepping has paused.
         readonly VolumeSlider volume=new VolumeSlider();
         readonly Timer volumeSave=new Timer{Interval=600};
         readonly SongAudio sample=new SongAudio();
@@ -65,9 +65,9 @@ namespace VoltexScope {
             rootButton.Click+=delegate{PickRoot();};importButton.Click+=delegate{import();};backButton.Click+=delegate{back();};
             preview.Click+=delegate{TogglePreview();};play.Click+=delegate{SelectChart();};
             Controls.AddRange(new Control[]{search,kind,level,list,count,status,play,preview,volume,rootButton,importButton,backButton,softwareButton,titleCaption});
-            volume.Value=SoftwareOptions.Load().PreviewVolume;sample.Volume=volume.Value;
+            volume.Value=SongAudio.MasterVolume;
             volume.ValueChanged+=delegate{
-                try{sample.Volume=volume.Value;}catch(IOException e){status.Text=e.Message;}
+                try{SongAudio.MasterVolume=volume.Value;}catch(IOException e){status.Text=e.Message;}
                 volumeSave.Stop();volumeSave.Start();
             };
             volumeSave.Tick+=delegate{SaveVolume();};
@@ -306,9 +306,9 @@ namespace VoltexScope {
         }
         void SaveVolume(){
             volumeSave.Stop();
-            try{var options=SoftwareOptions.Load();options.PreviewVolume=volume.Value;options.Save();}
-            catch(IOException e){status.Text="试听音量未能保存："+e.Message;}
-            catch(UnauthorizedAccessException e){status.Text="试听音量未能保存："+e.Message;}
+            try{var options=SoftwareOptions.Load();options.Volume=volume.Value;options.Save();}
+            catch(IOException e){status.Text="音量未能保存："+e.Message;}
+            catch(UnauthorizedAccessException e){status.Text="音量未能保存："+e.Message;}
         }
         void SelectChart(){if(Current!=null && Chart!=null){StopSample();choose(Current,Chart,false);}}
         protected override void Dispose(bool disposing){

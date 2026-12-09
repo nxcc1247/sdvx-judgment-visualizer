@@ -167,14 +167,14 @@ namespace VoltexScope {
         }
     }
 
-    // Preview volume, 0–100 %. "VOLUME" and the value on top; below, the speaker mark, then a slanted track filled in lime
+    // The studio's volume, 0–100 %. "VOLUME" and the value on top; below, the speaker mark, then a slanted track filled in lime
     // up to the value with a handle. The track starts clear of the speaker's sound waves. Dragging, clicking, the wheel and
     // the arrow keys set it. Design size about 236 x 48.
     internal sealed class VolumeSlider : SkinControl {
         int level=50;bool dragging;
         internal event EventHandler ValueChanged;
         internal VolumeSlider(){
-            Text=AccessibleName="试听音量";AccessibleRole=AccessibleRole.Slider;Cursor=Cursors.Hand;TabStop=true;
+            Text=AccessibleName="音量";AccessibleRole=AccessibleRole.Slider;Cursor=Cursors.Hand;TabStop=true;
             SetStyle(ControlStyles.Selectable,true);
         }
         internal int Value {
