@@ -110,12 +110,18 @@ namespace VoltexScope {
             t=1-t;return 1-t*t*t;
         }
 
-        // Fades a dialog in when it first appears.
+        // Fades a dialog in when it first appears. The dialog and its controls paint once while it is still transparent,
+        // and the fade starts after that: a game-styled dialog's first paint (textures, cached backdrop) takes longer than
+        // the fade itself and would otherwise use it up, so the dialog would simply pop in.
         internal static void FadeIn(Form form,int duration=180){
             if(!Allowed)return;
             form.Opacity=0;
-            form.Shown+=delegate{Play(form,duration,false,t=>{if(!form.IsDisposed)form.Opacity=t;},null);};
+            form.Shown+=delegate{
+                RedrawWindow(form.Handle,IntPtr.Zero,IntPtr.Zero,0x1|0x100|0x80); // RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN
+                Play(form,duration,false,t=>{if(!form.IsDisposed)form.Opacity=t;},null);
+            };
             form.FormClosed+=delegate{Stop(form,false);};
         }
+        [DllImport("user32.dll")] static extern bool RedrawWindow(IntPtr hwnd,IntPtr rect,IntPtr region,uint flags);
     }
 }
