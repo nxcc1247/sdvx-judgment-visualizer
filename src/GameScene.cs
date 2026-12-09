@@ -220,7 +220,8 @@ namespace VoltexScope {
             DrawNotes(f,now,vOf,pressed);
             DrawLasers(f,now,f.TimeAt(origin-Frame.GameLaneUnits*LaserLead/LaserReach,Frame.GameLaneUnits),laserV);
             if(f.Review && !f.HideReplayLabels)DrawReview(f,vOf);
-            DrawLine();
+            DrawLine(now);
+            DrawDeck(f,now);
             DrawCursors(f,now,laserV);
             if(!f.Review || !f.HideReplayLabels)DrawJudgements(f,now);
             DrawHud(f,info,now,f.ChainAt(now));
@@ -481,15 +482,78 @@ namespace VoltexScope {
             }
         }
         // The judgement line rolls with the lane; the controller below it is part of the cabinet and stays level.
-        void DrawLine(){
-            float edge=2+Margin;
-            var left=Floor(-edge-.25f,0);var right=Floor(edge+.25f,0);
-            var line=new Frame2(left,right);
-            Add();line.Quad(Tex(Line+"hantei_line02"),0,line.Length,-16,16,.95f);
-            line.Quad(null,0,line.Length,-2,2,.95f,1,.97f,.9f);
-            line.Quad(Tex(Line+"hantei_line01"),40,line.Length-40,5,14,.9f);Alpha();
+        // The judgement line keeps one length on screen, end to end above the controller's knob towers, whatever the camera
+        // does to the lane: in every level frame of the direct captures its white core runs from x 41 to 1037 at CritY,
+        // while the lane width changes with CAM_Radi. It turns with the lane's roll about the screen centre, and so does
+        // the controller under it (in tilted frames the buttons and towers lean by the line's angle).
+        // The line's ends sit in the sockets of two mechanical holders at the screen edges (hantei_line_kikai). The texture
+        // is drawn at its own pixel size, centred, with its socket row on the line: the holders' inner faces then land
+        // within a few pixels of those in the captures (x 46–63 and 1018–1030 a few rows above and below the line).
+        // The line itself is a glass tube between the holder's two rails (texture rows 112–117 and 131–136): a red-orange
+        // glow fills it, the slogan strip (hantei_line01) runs inside at its own size, repeated and moving right about
+        // 60 px a second, the walls shine white, and the ends brighten where they enter the sockets.
+        const float LineLeft=41,LineRight=1037,HolderRow=126,TubeCentre=124-HolderRow,TubeWall=9.5f,SloganSpeed=60;
+        P Screen(float x,float y){
+            float dx=x-W/2,dy=y-(float)CentreY;
+            return new P{X=W/2+dx*rollCos-dy*rollSin,Y=(float)CentreY+dx*rollSin+dy*rollCos,Wc=1};
+        }
+        void DrawLine(double now){
+            var line=new Frame2(Screen(LineLeft,CritY),Screen(LineRight,CritY));
+            float c=TubeCentre,length=line.Length;
+            var holder=Tex(Line+"hantei_line_kikai");
+            if(holder!=null){float hx=W/2-holder.W/2f-LineLeft;Alpha();line.Quad(holder,hx,hx+holder.W,-HolderRow,holder.H-HolderRow,1);}
+            Add();
+            var glow=Tex(Line+"hantei_line02");
+            line.Quad(glow,0,length,c-20,c+20,.4f);line.Quad(glow,0,length,c-11.5f,c+11.5f,.95f);
+            line.Quad(null,0,length,c-TubeWall+1,c+TubeWall-1,.22f,1,.6f,.3f);
+            var slogan=Tex(Line+"hantei_line01",true);
+            if(slogan!=null){
+                float u0=(float)(-now*SloganSpeed/slogan.W%1);
+                line.Quad(slogan,0,length,c-slogan.H/2f,c+slogan.H/2f,.95f,1,1,1,u0,u0+length/slogan.W);
+            }
+            line.Quad(null,0,length,c-TubeWall-1.5f,c-TubeWall+.5f,.55f);line.Quad(null,0,length,c+TubeWall-.5f,c+TubeWall+1.5f,.55f);
+            for(int k=1;k<=4;k++){float reach=k*9;
+                line.Quad(null,0,reach,c-TubeWall+1,c+TubeWall-1,.16f);line.Quad(null,length-reach,length,c-TubeWall+1,c+TubeWall-1,.16f);}
+            Alpha();
+        }
+        // The controller is drawn at its own pixel size, centred, its top edge just under the line: the captures' BT faces
+        // span x 216–860 and start at y 1552 where the texture's span 353–995 and start at 194, and the knob towers' tops
+        // sit about 28 px under the line, leaving the line's ends and holders clear above the speakers.
+        // Its lights follow the player as on the cabinet. A held button carries the ∇ controller's glow for its shape
+        // (io_eff_but_v_01 for the outer BT, _02 for the inner BT, _03 for FX, mirrored on the right), added over the face;
+        // in the captures a hit face turns from green to a pale cyan. While a laser runs, rings spread from the bottom of
+        // that side's knob tower (io_eff_wa_l/R, 14 frames, one loop about every 0.2 s in the captures).
+        // Positions are in the VIVID MODEL texture's pixels: BT and FX face centres, then the knob towers' glass.
+        static readonly float[] ButtonX={408,584,764,940,439,910};
+        const float PadDrop=3,ButtonY=225,FxY=317.5f,TowerLeft=254,TowerRight=1093,TowerY=100,RippleFrames=14,RippleRate=60;
+        void DrawDeck(Frame f,double now){
             var pad=Tex(Controller);
-            if(pad!=null){float pw=1250,ph=pw*pad.H/pad.W;Rect(pad,W/2-pw/2,CritY-48,pw,ph);}
+            if(pad==null)return;
+            float x0=W/2-pad.W/2f,y0=CritY+PadDrop;
+            Alpha();DeckQuad(pad,x0,y0,false,1);
+            Add();
+            int pressed=f.ButtonMaskAt(now);
+            for(int lane=0;lane<6;lane++){
+                if((pressed&1<<lane)==0)continue;
+                var glow=Tex(Line+(lane>=4?"io_eff_but_v_03":lane==0||lane==3?"io_eff_but_v_01":"io_eff_but_v_02"));
+                if(glow!=null)DeckQuad(glow,x0+ButtonX[lane]-glow.W/2f,y0+(lane<4?ButtonY:FxY)-glow.H/2f,lane==2||lane==3||lane==5,.9f);
+            }
+            Note left,right;Chart.ActiveLasers(f.Lasers,now,out left,out right);
+            int frame=(int)(((long)Math.Floor(now*RippleRate)%(long)RippleFrames+(long)RippleFrames)%(long)RippleFrames);
+            if(left!=null)Ripple("io_eff_wa_l_",frame,x0+TowerLeft,y0+TowerY);
+            if(right!=null)Ripple("io_eff_wa_R_",frame,x0+TowerRight,y0+TowerY);
+            Alpha();
+        }
+        void Ripple(string name,int frame,float cx,float cy){
+            var ring=Tex(Line+name+frame.ToString("00"));
+            if(ring!=null)DeckQuad(ring,cx-ring.W/2f,cy-ring.H/2f,false,1);
+        }
+        // A texture at its own size with its top left corner at (x, y) in the unrolled screen, turned with the lane.
+        void DeckQuad(GlTexture t,float x,float y,bool mirror,float alpha){
+            float s0=mirror?1:0,s1=1-s0;
+            Bind(t);GL.glColor4f(1,1,1,alpha);GL.glBegin(GL.QUADS);
+            V(Screen(x,y),s0,0);V(Screen(x+t.W,y),s1,0);V(Screen(x+t.W,y+t.H),s1,1);V(Screen(x,y+t.H),s0,1);GL.glEnd();
+            GL.glColor4f(1,1,1,1);
         }
         // Screen axes anchored at a point: x runs along a projected direction, y is the perpendicular pointing down
         // when x points right. Parts drawn in this frame turn with the lane's roll.
@@ -500,10 +564,11 @@ namespace VoltexScope {
                 Ax=dx/Length;Ay=dy/Length;Nx=-Ay;Ny=Ax;
             }
             void Corner(float x,float y,float s,float t){GL.glTexCoord2f(s,t);GL.glVertex2f(Ox+Ax*x+Nx*y,Oy+Ay*x+Ny*y);}
-            // Texture over x0..x1 along the axis and y0..y1 across it; x1<x0 mirrors the texture.
-            public void Quad(GlTexture t,float x0,float x1,float y0,float y1,float alpha,float r=1,float g=1,float b=1){
+            // Texture over x0..x1 along the axis and y0..y1 across it; x1<x0 mirrors the texture. u0..u1 repeat a texture
+            // loaded for repeating.
+            public void Quad(GlTexture t,float x0,float x1,float y0,float y1,float alpha,float r=1,float g=1,float b=1,float u0=0,float u1=1){
                 Bind(t);GL.glColor4f(r,g,b,alpha);GL.glBegin(GL.QUADS);
-                Corner(x0,y0,0,0);Corner(x1,y0,1,0);Corner(x1,y1,1,1);Corner(x0,y1,0,1);GL.glEnd();GL.glColor4f(1,1,1,1);
+                Corner(x0,y0,u0,0);Corner(x1,y0,u1,0);Corner(x1,y1,u1,1);Corner(x0,y1,u0,1);GL.glEnd();GL.glColor4f(1,1,1,1);
             }
         }
         // The laser cursor as the game assembles it: a silver triangle (the left half mirrored) lit from inside with the
