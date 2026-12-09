@@ -34,7 +34,8 @@ namespace VoltexScope {
             var measures=new List<double>();
             var raw=new List<KeyPoint>();var tempos=new List<TempoPoint>();var scroll=new List<TempoPoint>();double reference=0;string speedOrigin="";
             var pitch=new List<LaneCamera.Ramp>();var zoom=new List<LaneCamera.Ramp>();
-            var tilt=new List<KeyValuePair<double,int>>();float[] tiltUnits=null;
+            var tilt=new List<KeyValuePair<double,int>>();float[] tiltUnits=null,pitchUnits=null;
+            var rotZ=new List<LaneCamera.Ramp>();var tiltSequences=new List<KeyValuePair<double,float>[]>();var spins=new List<LaneCamera.Spin>();
             int songId=0,speedMode=-1;string difficulty="",autoTiming="",practiceSound="",voxHash="";double hi=3,fixedLane=0,endOfTake=0,speedValue=3;
             Dictionary<string,int> cols=null;
             bool local=false, readingKnobs=false,gameGrades=false;
@@ -78,6 +79,30 @@ namespace VoltexScope {
                             tiltUnits=row.Skip(1).Select(s=>(float)Number(s)).ToArray();
                             if(tiltUnits.Any(x=>x<0 || x>1000))throw new FormatException("轨道倾斜幅度无效。");
                             continue;
+                        }
+                        if(privateRecord && row[0]=="CAM_Pitch" && row.Length==4){
+                            pitchUnits=row.Skip(1).Select(s=>(float)Number(s)).ToArray();
+                            if(pitchUnits.Any(x=>Math.Abs(x)>10))throw new FormatException("镜头俯仰无效。");
+                            continue;
+                        }
+                        if(privateRecord && row[0]=="CAM_RotZ" && row.Length==5){
+                            double start=Number(row[1]),end=Number(row[2]),from=Number(row[3]),to=Number(row[4]);
+                            if(start<0 || end<start || Math.Abs(from)>3600 || Math.Abs(to)>3600)throw new FormatException("轨道转角无效。");
+                            rotZ.Add(new LaneCamera.Ramp(start,end,(float)from,(float)to));continue;
+                        }
+                        if(privateRecord && row[0]=="TiltSequence" && row.Length>=3 && row.Length%2==1){
+                            var keys=new KeyValuePair<double,float>[row.Length/2];
+                            for(int i=0;i<keys.Length;i++){
+                                double time=Number(row[1+2*i]),value=Number(row[2+2*i]);
+                                if(time<0 || Math.Abs(value)>10 || i>0 && time<keys[i-1].Key)throw new FormatException("轨道倾斜序列无效。");
+                                keys[i]=new KeyValuePair<double,float>(time,(float)value);
+                            }
+                            tiltSequences.Add(keys);continue;
+                        }
+                        if(privateRecord && row[0]=="CAM_Spin" && row.Length==5){
+                            double start=Number(row[1]),length=Number(row[2]);int kind=Int(row[3]),direction=Int(row[4]);
+                            if(start<0 || length<=0 || length>600 || kind<1 || kind>7 || Math.Abs(direction)!=1)throw new FormatException("轨道旋转无效。");
+                            spins.Add(new LaneCamera.Spin(start,length,kind,direction));continue;
                         }
                         if(privateRecord && row[0]=="GameGrades"){gameGrades=true;continue;}
                         if(privateRecord && row[0]=="AutoTiming" && row.Length==2 && (row[1]=="scene" || row[1]=="matched" || row[1]=="game")){autoTiming=row[1];continue;}
@@ -146,7 +171,8 @@ namespace VoltexScope {
                 SongId=songId,Difficulty=difficulty,HiSpeed=hi,FixedLane=fixedLane,EndOfTake=endOfTake,SpeedMode=speedMode,SpeedValue=speedValue};
             if(tempos.Count>0)chart.Tempo=new TempoMap(tempos.ToArray());
             if(scroll.Count>0)chart.Scroll=new TempoMap(true,scroll.ToArray());
-            if(tiltUnits!=null || pitch.Count+zoom.Count+tilt.Count>0)chart.Camera=new LaneCamera(pitch,zoom,tilt,tiltUnits);
+            if(tiltUnits!=null || pitchUnits!=null || pitch.Count+zoom.Count+tilt.Count+rotZ.Count+tiltSequences.Count+spins.Count>0)
+                chart.Camera=new LaneCamera(pitch,zoom,tilt,tiltUnits,pitchUnits,tiltSequences,spins,rotZ);
             chart.Measures=measures.ToArray();chart.ReferenceBpm=reference;chart.SpeedOrigin=speedOrigin;
             foreach(var k in raw)chart.RecordKeys(k.Time,k.Mask,k.Baseline);
             foreach(var k in knobs)chart.RecordKnobs(k.Time,k.State);
@@ -173,6 +199,12 @@ namespace VoltexScope {
                     WriteCamera(w,"CAM_Radi",camera.ZoomChanges);
                     foreach(var mode in camera.TiltChanges)w.WriteLine("TiltMode,"+mode.Key.ToString("R",Inv)+","+mode.Value.ToString(Inv));
                     w.WriteLine("TiltUnits,"+string.Join(",",camera.TiltUnits.Select(x=>x.ToString("R",Inv))));
+                    w.WriteLine("CAM_Pitch,"+string.Join(",",camera.PitchUnits.Select(x=>x.ToString("R",Inv))));
+                    WriteCamera(w,"CAM_RotZ",camera.RotZChanges);
+                    foreach(var keys in camera.TiltSequences)
+                        w.WriteLine("TiltSequence,"+string.Join(",",keys.Select(k=>k.Key.ToString("R",Inv)+","+k.Value.ToString("R",Inv))));
+                    foreach(var s in camera.Spins)w.WriteLine(string.Join(",","CAM_Spin",s.Start.ToString("R",Inv),s.Length.ToString("R",Inv),
+                        s.Kind.ToString(Inv),s.Direction.ToString(Inv)));
                 }
                 if(!chart.Estimated)w.WriteLine("GameGrades,1");
                 if(chart.AutoTiming!="")w.WriteLine("AutoTiming,"+chart.AutoTiming);
@@ -246,7 +278,8 @@ namespace VoltexScope {
                 if(!control && !tiltMode && section!="#BEAT INFO" && section!="#BPM INFO" &&
                     !(section.Length==7 && section.StartsWith("#TRACK") && section[6]>='1' && section[6]<='8')) continue;
                 var fields=line.Split((char[])null,StringSplitOptions.RemoveEmptyEntries);
-                bool lens=control && fields.Length>=7 && (fields[1]=="CAM_RotX" || fields[1]=="CAM_Radi" || fields[1]=="Realize" && fields[2]=="3");
+                bool lens=control && fields.Length>=7 && (fields[1]=="CAM_RotX" || fields[1]=="CAM_Radi" || fields[1]=="Tilt" ||
+                    fields[1]=="BIL_RotZ" || fields[1]=="Realize" && (fields[2]=="3" || fields[2]=="4"));
                 if(control && !lens && (fields.Length<5 || fields[1]!="ManualSpeed" || fields[2]!="0" || fields[3]!="0"))continue;
                 if(tiltMode && fields.Length<2)continue;
                 var ts=fields[0].Split(',');
@@ -286,7 +319,7 @@ namespace VoltexScope {
                 while(lo+1<hi){int mid=(lo+hi)/2;if(tempos[mid].Tick<=t)lo=mid;else hi=mid;}
                 var b=tempos[lo];return b.Seconds+(t-b.Tick)*60/(resolution*b.Bpm);
             };
-            int[] lanes={6,4,0,1,2,3,5,7}; var notes=new List<Note>();
+            int[] lanes={6,4,0,1,2,3,5,7}; var notes=new List<Note>();var spins=new List<LaneCamera.Spin>();
             foreach(var group in rows.Where(r=>r.Section.StartsWith("#TRACK")).GroupBy(r=>r.Section[6]-'1')) {
                 int lane=lanes[group.Key]; Row prev=null; float prevX=0; bool prevWide=false;
                 bool normalized=format>=12 || group.Any(r=>r.Fields[1].Contains(".") && Number(r.Fields[1])<=1)
@@ -302,6 +335,17 @@ namespace VoltexScope {
                         int flag=Int(r.Fields[2]); float x=(float)(Number(r.Fields[1])/(normalized?1:127));
                         if(prev!=null && flag!=1)notes.Add(new Note{Lane=lane,Time=seconds(tick(prev)),End=t,
                             X=prevX,EndX=x,Segment=true,Wide=prevWide,TickBeats=TickBeats(prev,format>=13?10:9,resolution)});
+                        // A slam's first row may carry a lane animation: its fourth field is the kind (1-7) and a later
+                        // field its length in beats (tenths for kinds 6 and 7), 0 meaning the kind's default.
+                        int spin;
+                        if(prev!=null && tick(prev)==at && x!=prevX && prev.Fields.Length>3 && int.TryParse(prev.Fields[3],NumberStyles.Integer,Inv,out spin) &&
+                            spin>=1 && spin<=7){
+                            int column=format>=13?9:8;double count;
+                            if(!(prev.Fields.Length>column && double.TryParse(prev.Fields[column],NumberStyles.Float,Inv,out count) && count>0 && count<=1000))
+                                count=LaneCamera.SpinBeats[spin]/LaneCamera.SpinUnit(spin);
+                            double length=seconds(at+count*LaneCamera.SpinUnit(spin)*resolution)-t;
+                            if(length>0)spins.Add(new LaneCamera.Spin(t,length,spin,x>prevX?1:-1));
+                        }
                         prev=(flag==2)?null:r; prevX=x; prevWide=r.Fields.Length>5 && r.Fields[5]=="2";
                     }
                 }
@@ -325,14 +369,15 @@ namespace VoltexScope {
                 }
                 chart.Scroll=new TempoMap(true,rates.ToArray());
             }
-            chart.Camera=ReadCamera(cameraRows.Where(r=>r.M<=maxMeasure),tick,seconds);
+            chart.Camera=ReadCamera(cameraRows.Where(r=>r.M<=maxMeasure),tick,seconds,spins);
             return chart;
         }
         // The lane camera only changes how the play screen looks, so a malformed row is skipped instead of
         // refusing the chart.
-        static LaneCamera ReadCamera(IEnumerable<Row> rows,Func<Row,double> tick,Func<double,double> seconds){
-            var pitch=new List<LaneCamera.Ramp>();var zoom=new List<LaneCamera.Ramp>();
-            var modes=new List<KeyValuePair<double,int>>();float[] amplitudes=null;
+        static LaneCamera ReadCamera(IEnumerable<Row> rows,Func<Row,double> tick,Func<double,double> seconds,IEnumerable<LaneCamera.Spin> spins){
+            var pitch=new List<LaneCamera.Ramp>();var zoom=new List<LaneCamera.Ramp>();var rotZ=new List<LaneCamera.Ramp>();
+            var modes=new List<KeyValuePair<double,int>>();float[] amplitudes=null,angles=null;
+            var tiltRows=new List<Row>();
             Func<string,double,double,double?> read=(s,low,high)=>{
                 double v;
                 return double.TryParse(s,NumberStyles.Float,Inv,out v) && v>=low && v<=high?v:(double?)null;
@@ -345,16 +390,49 @@ namespace VoltexScope {
                     continue;
                 }
                 if(r.Fields[1]=="Realize"){
-                    var values=r.Fields.Skip(4).Take(3).Select(s=>read(s,0,1000)).ToArray();
-                    if(values.Length==3 && values.All(v=>v.HasValue))amplitudes=values.Select(v=>(float)v.Value).ToArray();
+                    bool distance=r.Fields[2]=="3";
+                    var values=r.Fields.Skip(4).Take(3).Select(s=>distance?read(s,0,1000):read(s,-10,10)).ToArray();
+                    if(values.Length==3 && values.All(v=>v.HasValue)){
+                        var units=values.Select(v=>(float)v.Value).ToArray();
+                        if(distance)amplitudes=units;else angles=units;
+                    }
                     continue;
                 }
-                var length=read(r.Fields[3],0,1000000);var from=read(r.Fields[4],-10,10);var to=read(r.Fields[5],-10,10);
+                if(r.Fields[1]=="Tilt"){tiltRows.Add(r);continue;}
+                // BIL_RotZ values are degrees, written with a d prefix.
+                bool degrees=r.Fields[1]=="BIL_RotZ";
+                double limit=degrees?3600:10;
+                var length=read(r.Fields[3],0,1000000);
+                var from=read(degrees?r.Fields[4].TrimStart('d'):r.Fields[4],-limit,limit);
+                var to=read(degrees?r.Fields[5].TrimStart('d'):r.Fields[5],-limit,limit);
                 if(!length.HasValue || !from.HasValue || !to.HasValue)continue;
                 var ramp=new LaneCamera.Ramp(seconds(at),seconds(at+length.Value),(float)from.Value,(float)to.Value);
-                (r.Fields[1]=="CAM_RotX"?pitch:zoom).Add(ramp);
+                (degrees?rotZ:r.Fields[1]=="CAM_RotX"?pitch:zoom).Add(ramp);
             }
-            return new LaneCamera(pitch,zoom,modes,amplitudes);
+            return new LaneCamera(pitch,zoom,modes,amplitudes,angles,TiltSequences(tiltRows.OrderBy(tick).ToList(),tick,seconds,read),spins,rotZ);
+        }
+        // Tilt rows form sequences by their seventh field: 2 opens one, 0 continues it, 3 closes it and 1 is a sequence of
+        // its own. Each row keys its start value at its time; a closing row, or a single one, also keys its end value at
+        // its end. Values within 0.01 of zero count as zero.
+        static List<KeyValuePair<double,float>[]> TiltSequences(List<Row> rows,Func<Row,double> tick,Func<double,double> seconds,
+            Func<string,double,double,double?> read){
+            var sequences=new List<KeyValuePair<double,float>[]>();
+            List<KeyValuePair<double,float>> open=null;
+            Func<double,float> clean=v=>Math.Abs(v)<=.01?0:(float)v;
+            Action close=()=>{if(open!=null && open.Count>0)sequences.Add(open.ToArray());open=null;};
+            foreach(var r in rows){
+                if(r.Fields.Length<7)continue;
+                var length=read(r.Fields[3],0,1000000);var from=read(r.Fields[4],-10,10);var to=read(r.Fields[5],-10,10);var kind=read(r.Fields[6],0,3);
+                if(!length.HasValue || !from.HasValue || !to.HasValue || !kind.HasValue)continue;
+                double at=tick(r),start=seconds(at),end=seconds(at+length.Value);
+                int type=(int)kind.Value;
+                if(type==1 || type==2)close();
+                if(open==null)open=new List<KeyValuePair<double,float>>();
+                open.Add(new KeyValuePair<double,float>(start,clean(from.Value)));
+                if(type==1 || type==3){open.Add(new KeyValuePair<double,float>(end,clean(to.Value)));close();}
+            }
+            close();
+            return sequences;
         }
     }
 }

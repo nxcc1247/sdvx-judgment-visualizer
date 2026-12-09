@@ -17,13 +17,15 @@ namespace VoltexScope {
         internal const float W=1080,H=1920;
         internal static readonly Size ScreenSize=new Size((int)W,(int)H);
         internal const float CritY=1355,FarY=662; // the far end at the reference camera, also used to place the side track
-        const float Horizon=598.4f,Margin=GameLaser.Width,ReferenceZoom=-.25f;
+        const float Horizon=598.4f,Margin=GameLaser.Width;
         static readonly float LaneAtCrit=.2365f*(CritY-Horizon),A=(CritY-Horizon)/(FarY-Horizon)-1;
-        // A pinhole camera with its principal point at the screen centre fits the measured horizons for every pitch.
-        const double Focal=1663,CentreY=960;
-        static readonly double CritRay=Math.Atan((CritY-CentreY)/Focal),RestAngle=CritRay-Math.Atan((Horizon-CentreY)/Focal);
-        // Lens of the frame being drawn: horizon line, lane width at the judgement line, depth factor, and roll.
-        float horizon=Horizon,laneAtCrit=LaneAtCrit,depth=A,near=-.06f,rollCos=1,rollSin=0;
+        // Roll turns the lane about the screen centre. A spin turns it about SpinCentreY on the centre line, where the far
+        // end of the lane rests: in direct captures the far end stays near there while the lane comes round
+        // (サイハテ MXM bar 45).
+        const float CentreY=960,SpinCentreY=660;
+        // Lens of the frame being drawn: horizon line, lane width at the judgement line, depth factor, the lane's roll and
+        // spin, and the lean of the judgement line and controller, which roll with the lane but do not spin.
+        float horizon=Horizon,laneAtCrit=LaneAtCrit,depth=A,near=-.06f,rollCos=1,rollSin=0,spinCos=1,spinSin=0,leanCos=1,leanSin=0;
         const string Notes="ver06/game_notes:",Lane="ver06/game_lane:",Effect="ver06/game_effect:",Hud="ver07/game_hud:",
             Line="ver07/game_nemsys:",Level="ver07/psd_level:",Stage="game_bg/gmbg_0103_space:";
         readonly GameSkin skin;
@@ -42,22 +44,21 @@ namespace VoltexScope {
         // Roll turns the picture about the screen centre; it is applied before the homogeneous divide, so textures stay
         // perspective correct.
         P Floor(float u,float v){
-            float w=1+depth*v,r=1/w,x=u*laneAtCrit*r,y=horizon+(CritY-horizon)*r-(float)CentreY;
-            return new P{X=W/2+x*rollCos-y*rollSin,Y=(float)CentreY+x*rollSin+y*rollCos,Wc=w};
+            float w=1+depth*v,r=1/w,x=u*laneAtCrit*r,y=horizon+(CritY-horizon)*r-CentreY;
+            float sx=x*rollCos-y*rollSin,sy=CentreY+x*rollSin+y*rollCos-SpinCentreY;
+            return new P{X=W/2+sx*spinCos-sy*spinSin,Y=SpinCentreY+sx*spinSin+sy*spinCos,Wc=w};
         }
-        // Negative lens pitch closes the angle between the lane and the line of sight. Positive pitch opens it by
-        // 14 degrees per unit. CAM_Radi moves the camera along the ray to the judgement line, which
-        // scales the lane by exp(-0.611 per unit) and leaves the horizon in place. The depth factor carries an extra
-        // exp(-0.55*pitch) seen in the captures.
-        void SetLens(float pitch,float zoom,float roll){
-            double angle=pitch<0?RestAngle*(1+Math.Max(-.995,pitch)):RestAngle+pitch*14*Math.PI/180;
-            double ray=Math.Max(-80*Math.PI/180,CritRay-angle);
-            horizon=(float)(CentreY+Focal*Math.Tan(ray));
-            float scale=(float)Math.Exp(-.611*(zoom-ReferenceZoom));
-            laneAtCrit=LaneAtCrit*scale;
-            depth=(float)(A*scale*Math.Cos(ray)/Math.Cos(CritRay-RestAngle)*Math.Exp(-.55*pitch));
+        // The lane seen from the camera's pitch (radians) and distance; see LaneCamera for how the chart sets them. The
+        // horizon rises with tan(pitch), the lane's width at the judgement line scales with 1/distance and its depth
+        // factor with cos(pitch)/distance, from the measured lane at the rest camera.
+        void SetLens(double pitch,double radius,float roll,float spin,float lean){
+            horizon=(float)(CritY-(CritY-Horizon)*LaneCamera.HorizonRise(pitch));
+            laneAtCrit=LaneAtCrit*(float)LaneCamera.WidthScale(radius);
+            depth=(float)(A*LaneCamera.DepthScale(pitch,radius));
             near=-Math.Min(.06f,.65f/depth); // keep the near edge in front of the camera when it moves in close
             rollCos=(float)Math.Cos(roll*Math.PI/180);rollSin=(float)Math.Sin(roll*Math.PI/180);
+            spinCos=(float)Math.Cos(spin*Math.PI/180);spinSin=(float)Math.Sin(spin*Math.PI/180);
+            leanCos=(float)Math.Cos((roll+lean)*Math.PI/180);leanSin=(float)Math.Sin((roll+lean)*Math.PI/180);
         }
         static void V(P p,float s,float t){GL.glTexCoord2f(s,t);GL.glVertex4f(p.X*p.Wc,p.Y*p.Wc,0,p.Wc);}
         static float LaneU(int lane){return lane<4?lane-1.5f:lane==4?-1:1;}
@@ -202,11 +203,11 @@ namespace VoltexScope {
             Func<double,float> vOf=t=>1-f.ScrollDepth(t,origin,Frame.GameLaneUnits);
             Func<double,float> laserV=t=>LaserReach*vOf(t)+LaserLead;
             var source=chart??f.ReplayChart;
-            if(source==null)SetLens(0,ReferenceZoom,0);
+            if(source==null)SetLens(LaneCamera.RestPitch,LaneCamera.RestRadius,0,0,0);
             else{
                 var camera=source.Camera;
-                double cameraTime=Math.Max(0,now);
-                SetLens(camera.ScenePitchAt(cameraTime,f.Review),camera.ZoomAt(cameraTime),camera.RollAt(cameraTime));
+                double cameraTime=Math.Max(0,now);float lean,spin=camera.SpinAt(cameraTime,out lean);
+                SetLens(camera.PitchAngleAt(cameraTime),camera.RadiusAt(cameraTime),camera.RollAt(cameraTime),spin,lean);
             }
             DrawStage(now);
             DrawTrack();
@@ -510,8 +511,8 @@ namespace VoltexScope {
         // 60 px a second, the walls shine white, and the ends brighten where they enter the sockets.
         const float LineLeft=41,LineRight=1037,HolderRow=126,TubeCentre=124-HolderRow,TubeWall=9.5f,SloganSpeed=60;
         P Screen(float x,float y){
-            float dx=x-W/2,dy=y-(float)CentreY;
-            return new P{X=W/2+dx*rollCos-dy*rollSin,Y=(float)CentreY+dx*rollSin+dy*rollCos,Wc=1};
+            float dx=x-W/2,dy=y-CentreY;
+            return new P{X=W/2+dx*leanCos-dy*leanSin,Y=CentreY+dx*leanSin+dy*leanCos,Wc=1};
         }
         void DrawLine(double now){
             var line=new Frame2(Screen(LineLeft,CritY),Screen(LineRight,CritY));

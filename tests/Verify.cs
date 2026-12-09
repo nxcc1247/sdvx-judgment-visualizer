@@ -776,28 +776,46 @@ namespace VoltexScope {
                 "#TILT MODE INFO\n001,01,00\t0\n003,01,00\t1\n#END\n#SPCONTROLER\n"+
                 "001,01,00\tRealize\t3\t0\t36.12\t60.12\t110.12\t0.00\n001,01,00\tRealize\t4\t0\t0.62\t0.72\t1.03\t0.00\n"+
                 "002,01,00\tCAM_RotX\t2\t192\t0.00\t0.50\t0.00\t0.00\n002,01,00\tCAM_Radi\t2\t0\t0.00\t-0.25\t0.00\t0.00\n"+
-                "002,03,00\tCAM_Radi\t2\tbad\t0.00\t0.75\t0.00\t0.00\n#END\n"+
-                "#TRACK1\n001,01,00\t0.000000\t1\t0\t0\t1\t0\t0\t0\t0\n001,03,00\t1.000000\t2\t0\t0\t1\t0\t0\t0\t0\n#END\n"+
+                "002,03,00\tCAM_Radi\t2\tbad\t0.00\t0.75\t0.00\t0.00\n"+
+                "003,01,00\tTilt\t2\t48\t0.00\t-0.50\t2.00\t0.00\n003,02,00\tTilt\t2\t48\t-0.50\t0.00\t3.00\t0.00\n"+
+                "005,01,00\tBIL_RotZ\t2\t192\td0.00\td-20.00\td0.00\td0.00\n#END\n"+
+                "#TRACK1\n001,01,00\t0.000000\t1\t0\t0\t1\t0\t0\t0\t0\n001,03,00\t1.000000\t2\t0\t0\t1\t0\t0\t0\t0\n"+
+                "005,01,00\t0.000000\t1\t1\t0\t1\t0\t0\t0\t2\n005,01,00\t1.000000\t2\t0\t0\t1\t0\t0\t0\t0\n#END\n"+
                 "#TRACK8\n004,01,00\t1.000000\t1\t0\t0\t2\t0\t0\t0\t0\n004,02,00\t0.000000\t2\t0\t0\t2\t0\t0\t0\t0\n#END\n"+
                 "#TRACK3\n001,01,00\t0\t0\n006,01,00\t0\t0\n#END\n");
             var c=Readers.Load(path);var camera=c.Camera;
-            var edgeOn=new LaneCamera(new[]{new LaneCamera.Ramp(0,0,0,-1),new LaneCamera.Ramp(0,6,-1,-1),
-                new LaneCamera.Ramp(6,7,-1,-.5f),new LaneCamera.Ramp(7,8,-.5f,0)},new LaneCamera.Ramp[0],
-                new KeyValuePair<double,int>[0],null);
-            Check(edgeOn.PitchAt(1.5)==-1 && edgeOn.ScenePitchAt(0,true)==-.75f && edgeOn.ScenePitchAt(5.99,true)==-.75f &&
-                edgeOn.ScenePitchAt(6.5,true)>-.75f && edgeOn.ScenePitchAt(6.5,true)<-.5f &&
-                edgeOn.ScenePitchAt(7,true)==edgeOn.PitchAt(7) && edgeOn.ScenePitchAt(7.5,true)==edgeOn.PitchAt(7.5),
-                "replay keeps edge-on opening notes visible and rejoins the authored camera ramp");
-            var pullback=new LaneCamera(new[]{new LaneCamera.Ramp(0,0,0,-1),new LaneCamera.Ramp(0,6,-1,-1),
-                new LaneCamera.Ramp(6,7,-1,-.5f),new LaneCamera.Ramp(7,9,-.5f,.5f),
-                new LaneCamera.Ramp(10,10,0,-.25f)},new[]{new LaneCamera.Ramp(0,0,0,1),new LaneCamera.Ramp(1,6,1,.25f)},
-                new KeyValuePair<double,int>[0],null);
-            foreach(bool review in new[]{true,false})
-                Check(Math.Abs(pullback.ScenePitchAt(0,review)+.182f)<.0001 && pullback.ZoomAt(6)==.25f &&
-                    pullback.ScenePitchAt(7,review)==-.14f && pullback.ScenePitchAt(7.5,review)==-.07f &&
-                    pullback.ScenePitchAt(8,review)==0 && pullback.ScenePitchAt(10,review)==-.25f &&
-                    pullback.ScenePitchAt(1,review)==pullback.ScenePitchAt(0,review),
-                    "game camera opening, intervening zoom, authored return through neutral and backward seek");
+            // Pitch and distance follow the Realize rows on physical values. The horizon they give lands on the horizons
+            // measured at a pulled-back chart opening: y 738 at RotX -1, 706 at -0.5 and 598.4 at 0.
+            var opening=new LaneCamera(new[]{new LaneCamera.Ramp(0,0,0,-1),new LaneCamera.Ramp(6,7,-1,-.5f),new LaneCamera.Ramp(7,8,-.5f,0)},
+                new[]{new LaneCamera.Ramp(1,3,.75f,-.75f)},new KeyValuePair<double,int>[0],null);
+            Func<double,double> horizonAt=t=>1355-756.6*LaneCamera.HorizonRise(opening.PitchAngleAt(t));
+            Check(Math.Abs(opening.PitchAngleAt(1)-.62)<1e-6 && Math.Abs(horizonAt(1)-738)<4 && Math.Abs(horizonAt(7)-706)<4 &&
+                Math.Abs(horizonAt(9)-598.4)<.01,"lane pitch follows Realize 4 onto the measured horizons");
+            Check(Math.Abs(opening.RadiusAt(0)-60.12)<1e-4 && Math.Abs(opening.RadiusAt(2)-(95.1825+39.6825)/2)<1e-4,
+                "camera distance follows Realize 3 and ramps on distances");
+            // サイハテ MXM writes Realize 4 as 0.00 0.72 1.03; its measured horizons at RotX -0.5 and -0.13 are y 977 and
+            // 702, while EXH (the standard row) measured 553 and 493 at RotX 0.13 and 0.25.
+            Func<float[],float,double> horizonFor=(units,v)=>1355-756.6*LaneCamera.HorizonRise(
+                new LaneCamera(new[]{new LaneCamera.Ramp(0,0,0,v)},new LaneCamera.Ramp[0],new KeyValuePair<double,int>[0],null,units).PitchAngleAt(1));
+            var mxm=new[]{0f,.72f,1.03f};var exh=new[]{.62f,.72f,1.03f};
+            Check(Math.Abs(horizonFor(mxm,-.5f)-977)<5 && Math.Abs(horizonFor(mxm,-.13f)-702)<5 &&
+                Math.Abs(horizonFor(exh,.13f)-553)<5 && Math.Abs(horizonFor(exh,.25f)-493)<15,"each chart's own Realize 4 gives its measured horizons");
+            // A Tilt sequence holds the lane at -23.75 degrees a unit in place of the laser tilt, BIL_RotZ adds degrees,
+            // and a slam's spin turns the lane the opposite way to the slam while the controller leans with it.
+            var turning=new LaneCamera(new LaneCamera.Ramp[0],new LaneCamera.Ramp[0],new KeyValuePair<double,int>[0],null,null,
+                new[]{new[]{new KeyValuePair<double,float>(1,0),new KeyValuePair<double,float>(1.1,-.5f),
+                    new KeyValuePair<double,float>(3,-.5f),new KeyValuePair<double,float>(3.5,0)}},
+                new[]{new LaneCamera.Spin(5,.5,1,-1),new LaneCamera.Spin(7,2,5,1)},new[]{new LaneCamera.Ramp(8,9,0,-30)});
+            turning.EnsureRoll(new Note[0],null);float lean;
+            Check(turning.RollAt(.5)==0 && Math.Abs(turning.RollAt(2.5)-11.875)<.01 && Math.Abs(turning.RollAt(9.5)+30)<.01,
+                "a Tilt sequence sets the roll and BIL_RotZ adds to it");
+            Check(Math.Abs(turning.SpinAt(5.1,out lean)-168)<.01 && lean>0 && turning.SpinAt(5.51,out lean)==0,
+                "a slam to the left spins the lane clockwise once");
+            Check(turning.SpinAt(7.48,out lean)<-55 && lean==-33,"a slam to the right swings the lane anticlockwise");
+            var spin=camera.Spins.Single();var keys=camera.TiltSequences.Single();
+            Check(keys.Length==3 && keys[1].Key==4.5 && keys[1].Value==-.5f && keys[2].Key==5 && camera.RotZChanges.Single().To==-20 &&
+                spin.Start==8 && Math.Abs(spin.Length-1)<1e-9 && spin.Kind==1 && spin.Direction==1,
+                "the VOX supplies a Tilt sequence, BIL_RotZ in degrees and a slam's two-beat spin");
             Check(camera.PitchAt(1)==0 && Math.Abs(camera.PitchAt(3)-.25)<1e-6 && camera.PitchAt(5)==.5f &&
                 camera.ZoomAt(1.9)==0 && camera.ZoomAt(2)==-.25f && camera.ZoomAt(9)==-.25f,"lane pitch ramps and zoom steps; a malformed row is skipped");
             var lasers=c.Notes.Where(n=>n.Segment).ToList();
@@ -810,7 +828,9 @@ namespace VoltexScope {
             using(var stream=new MemoryStream()){
                 Readers.WriteRecord(c,stream);stream.Position=0;var take=Readers.ReadCsv(stream,"take",true);
                 Check(take.Camera.PitchAt(3)==camera.PitchAt(3) && take.Camera.ZoomAt(5)==-.25f &&
-                    take.Camera.AmplitudeAt(6.5)==camera.AmplitudeAt(6.5) && take.Camera.RollAt(6.5)==camera.RollAt(6.5),
+                    take.Camera.AmplitudeAt(6.5)==camera.AmplitudeAt(6.5) && take.Camera.RollAt(6.5)==camera.RollAt(6.5) &&
+                    take.Camera.RollAt(9)==camera.RollAt(9) && take.Camera.Spins.Single().Length==spin.Length &&
+                    take.Camera.TiltSequences.Single().Length==3 && take.Camera.PitchAngleAt(3)==camera.PitchAngleAt(3),
                     "camera from the game-opened VOX survives without the installed chart");
                 string legacy=string.Join("\n",System.Text.Encoding.UTF8.GetString(stream.ToArray()).Split('\n')
                     .Where(line=>!line.StartsWith("CAM_") && !line.StartsWith("Tilt")));
