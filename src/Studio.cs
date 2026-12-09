@@ -311,11 +311,35 @@ namespace VoltexScope {
             browser.VisibleChanged+=delegate{PlaceWindowButtons();};
             Activated+=delegate{LoadFrameLimit();if(guard!=null)guard.FocusChanged();};
             Deactivate+=delegate{if(guard!=null)guard.FocusChanged();};
+            // The start-up screen: the shutter is shut before the window first shows and opens on the first page.
+            Load+=delegate{
+                if(nativePlayback || gameDesk || file=="--game-view")return;
+                if(StartPosition==FormStartPosition.CenterScreen)CenterToScreen(); // the cover is placed over the final position
+                bootCover=ShutterTransition.Cover(this);
+            };
             Shown+=delegate{if(!nativePlayback)guard=new WorkspaceGuard();GuardState();if(!gameDesk && file!="--game-view"){
                 SetChart(chart,mode);if(file!=null && file!="--standalone")LoadPath(file);else if(!OpenLatestGame())ShowLibrary(false);}
-                try{LocalTakes.MigrateLast();}catch(Exception e){message="旧回放迁移失败："+e.Message;}};
+                try{LocalTakes.MigrateLast();}catch(Exception e){message="旧回放迁移失败："+e.Message;}
+                RevealWhenReady();};
             timer.Interval=16;timer.Tick+=delegate{UpdateView();};timer.Start();
             playbackFrame=PlaybackFrame;
+        }
+        ShutterTransition bootCover;
+        // Opens the start-up shutter once the first page has painted under it. When that page is the song list still
+        // reading the library, the doors wait for the library (at most 6 s), so they open on a finished page.
+        void RevealWhenReady(){
+            var cover=bootCover;bootCover=null;
+            if(cover==null || cover.IsDisposed)return;
+            Action open=delegate{if(!IsDisposed)Refresh();cover.Reveal();};
+            if(!browser.Visible || !browser.Loading){open();return;}
+            var limit=new Timer{Interval=6000};
+            Action<string> loaded=null;Action unavailable=null;bool opened=false;
+            Action done=delegate{
+                if(opened)return;opened=true;
+                limit.Stop();limit.Dispose();browser.LibraryLoaded-=loaded;browser.LibraryUnavailable-=unavailable;open();
+            };
+            loaded=delegate{done();};unavailable=delegate{done();};
+            browser.LibraryLoaded+=loaded;browser.LibraryUnavailable+=unavailable;limit.Tick+=delegate{done();};limit.Start();
         }
         void LoadSkin(string path){
             if(string.IsNullOrEmpty(path) || (gameSkin!=null && string.Equals(path,skinRoot,StringComparison.OrdinalIgnoreCase)))return;

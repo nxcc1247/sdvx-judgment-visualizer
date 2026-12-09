@@ -15,10 +15,13 @@ namespace VoltexScope {
     internal sealed class ShutterTransition : Form {
         // timing (ms): doors close 0–320 (accelerating), hold to 560, open 560–940 (decelerating)
         const double CloseEnd=320,HoldEnd=560,OpenEnd=940;
+        // While the studio starts, the doors stay shut at this point of the hold (emblem landed, nameplate shown).
+        const double CoverHold=540;
         static ShutterTransition current;
         readonly Bitmap snapshot;readonly ShutterCard card;
-        readonly Stopwatch clock=Stopwatch.StartNew();
+        readonly Stopwatch clock=Stopwatch.StartNew(),spinClock=Stopwatch.StartNew();
         readonly Action frame;
+        bool covering,revealRequested;double phaseOffset;
         readonly int w,h;readonly float k;
         IntPtr memDc,dib,oldBitmap;Bitmap surface;Graphics g;
         Bitmap leftDoor,rightDoor,plate,glow,face;Graphics glowGraphics;int leftX,rightX;float seamTop,seamBottom,travel;
@@ -52,6 +55,31 @@ namespace VoltexScope {
             t.clock.Restart();DisplayClock.Add(t.frame);
         }
 
+        // The start-up screen: the shutter already shut over the owner before it first appears. The doors meet with their
+        // flash, the emblem lands and the nameplate reads 正在载入; then they wait, the bezel still turning, until Reveal
+        // opens them on the first page (never before the emblem has landed). Null when animation effects are off.
+        internal static ShutterTransition Cover(Form owner){
+            if(!Allowed || owner.WindowState==FormWindowState.Minimized)return null;
+            if(current!=null)current.Finish();
+            var t=new ShutterTransition(owner,null,new ShutterCard{Title="SDVX 判定工作台",Artist="正在载入"}){covering=true};
+            current=t;t.Prepare();t.Render(CloseEnd);t.Show(owner);
+            if((GetWindowLong(owner.Handle,-20)&0x8)!=0)SetWindowPos(t.Handle,(IntPtr)(-1),0,0,0,0,0x13);
+            // the cover follows the window if it moves while loading; a new size would need new doors, so it just leaves
+            EventHandler follow=null;
+            follow=delegate{
+                if(t.IsDisposed){owner.LocationChanged-=follow;owner.SizeChanged-=follow;return;}
+                var r=owner.RectangleToScreen(owner.ClientRectangle);
+                if(r.Width!=t.w || r.Height!=t.h || owner.WindowState==FormWindowState.Minimized){t.Finish();return;}
+                t.Location=r.Location;
+            };
+            owner.LocationChanged+=follow;owner.SizeChanged+=follow;
+            t.FormClosed+=delegate{owner.LocationChanged-=follow;owner.SizeChanged-=follow;};
+            t.clock.Restart();DisplayClock.Add(t.frame);
+            return t;
+        }
+        // Opens a start-up cover on the page now under it.
+        internal void Reveal(){revealRequested=true;}
+
         ShutterTransition(Form owner,Bitmap snapshot,ShutterCard card){
             this.snapshot=snapshot;this.card=card;
             FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;
@@ -61,7 +89,12 @@ namespace VoltexScope {
             CreateSurface();
             leftDoor=Door(true,out leftX);rightDoor=Door(false,out rightX);
             frame=delegate{
-                double ms=clock.Elapsed.TotalMilliseconds;
+                if(covering){
+                    double held=Math.Min(CoverHold,CloseEnd+clock.Elapsed.TotalMilliseconds);
+                    if(revealRequested && held>=CoverHold){covering=false;phaseOffset=HoldEnd;clock.Restart();}
+                    else{Render(held);return;}
+                }
+                double ms=phaseOffset+clock.Elapsed.TotalMilliseconds;
                 if(ms>=OpenEnd)Finish();else Render(ms);
             };
         }
@@ -79,7 +112,7 @@ namespace VoltexScope {
         }
         protected override void Dispose(bool disposing){
             if(disposing){
-                DisplayClock.Remove(frame);snapshot.Dispose();
+                DisplayClock.Remove(frame);if(snapshot!=null)snapshot.Dispose();
                 if(leftDoor!=null)leftDoor.Dispose();if(rightDoor!=null)rightDoor.Dispose();if(plate!=null)plate.Dispose();
                 if(glowGraphics!=null)glowGraphics.Dispose();if(glow!=null)glow.Dispose();if(face!=null)face.Dispose();
                 if(g!=null)g.Dispose();if(surface!=null)surface.Dispose();
@@ -209,7 +242,8 @@ namespace VoltexScope {
             if(ms<HoldEnd){double t=Clamp((ms-300)/180);s=EmblemMax-.35*OutBack(t);a=Clamp((ms-300)/90);}
             else{double t=Clamp((ms-HoldEnd)/150);s=1+.28*OutCubic(t);a=1-t;}
             if(a<=0)return;
-            float cx=w/2f,cy=h*.4f,R=(float)(170*k*s),alpha=(float)a,spin=(float)(ms*.22);
+            // the bezel turns on its own clock, so it keeps turning while a start-up cover holds
+            float cx=w/2f,cy=h*.4f,R=(float)(170*k*s),alpha=(float)a,spin=(float)(spinClock.Elapsed.TotalMilliseconds*.22);
             if(UiSkin.Image(Parts[1].Id)==null){
                 // without the game's textures: a lime ring and a ∇ in the same proportions
                 using(var pen=new Pen(Color.FromArgb((int)(230*alpha),UiSkin.Lime),6*k))g.DrawEllipse(pen,cx-R,cy-R,2*R,2*R);
