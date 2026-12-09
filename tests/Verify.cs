@@ -160,6 +160,7 @@ namespace VoltexScope {
             CheckControllerMapping(dir);
             CheckGameViewport();
             CheckDeck();
+            CheckHoldReleases();
             CheckComparison();
             CheckScrollSpeed();
             CheckLaneSpeed();
@@ -489,6 +490,33 @@ namespace VoltexScope {
                 song.RecordKeys(1,8,true);
                 Check(new Frame{ReplayChart=song}.ButtonMaskAt(1.2)==8,"replay deck uses recorded inputs");
             }
+        }
+        // Holds are judged by their ticks, as the chain count is: a long hold's last one or two ticks are not judged, and
+        // holds that meet end to end on a lane are one hold.
+        static void CheckHoldReleases(){
+            // 120 BPM by default: a 1–5 s hold has ticks every quarter beat from beat 2 to 9.75; the last two are not
+            // judged, so the last judged tick is at beat 9.25, 4.625 s.
+            Func<double,KeyAction> releaseAt=t=>{
+                var chart=new Chart("长条松手",new List<Note>{new Note{Lane=0,Time=1,End=5}},true){Estimated=true,EndOfTake=6};
+                chart.RecordKeys(0,0,true);chart.RecordKeys(1,1,false);chart.RecordKeys(t,0,false);
+                return chart.Actions.Last();
+            };
+            var late=releaseAt(4.7);
+            Check(!late.Down && !late.Problem && late.Label=="长条松开" && late.TargetTime==5,"release after the last judged tick is not an early release");
+            var early=releaseAt(4.5);
+            Check(early.Problem && early.Marker=="早松" && early.Label=="长条早松" && early.TargetTime==5,"release before the last judged tick is an early release");
+            // Two holds meeting end to end: one press held through both.
+            var first=new Note{Lane=1,Time=1,End=2};var second=new Note{Lane=1,Time=2,End=3};
+            var joined=new Chart("相接长条",new List<Note>{first,second},true){Estimated=true,EndOfTake=4};
+            joined.RecordKeys(0,0,true);joined.RecordKeys(1,2,false);joined.RecordKeys(3,0,false);
+            var release=joined.Actions.Last();
+            Check(!joined.MissedHead(second,4) && !joined.MissedButton(second,4) && !joined.MissedHead(first,4),"the joined hold has no second head to miss");
+            Check(!release.Problem && release.Label=="长条松开" && release.TargetTime==3,"release is measured against the end of the joined hold");
+            Check(joined.Actions.Count==2 && !joined.Actions.Any(a=>a.Problem),"holding through the joint makes no problem action");
+            // Released at the joint without pressing again: the second part's ticks are missed, not a second head.
+            var cut=new Chart("相接长条",new List<Note>{new Note{Lane=1,Time=1,End=2},new Note{Lane=1,Time=2,End=3}},true){Estimated=true,EndOfTake=4};
+            cut.RecordKeys(0,0,true);cut.RecordKeys(1,2,false);cut.RecordKeys(2,0,false);
+            Check(cut.Actions.Last().Problem && cut.Actions.Last().Marker=="早松" && !cut.MissedHead(cut.Notes[1],4),"letting go at the joint is an early release of the joined hold");
         }
         static void CheckComparison(){
             var adjacent=new Chart("相邻键位",new List<Note>{new Note{Lane=0,Time=1,End=1}},true){Estimated=true,EndOfTake=2};

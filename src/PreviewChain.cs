@@ -50,20 +50,13 @@ namespace VoltexScope {
             foreach(var n in chart.Notes.Where(n=>n.Chip || n.Tick))result.Add(new ChainTick(n.Time,n));
             // Adjacent VOX rows on a button lane can change the FX of a single hold.
             // Apply release leniency only at the end of that physical hold.
-            foreach(var lane in chart.Notes.Where(n=>n.Lane<6 && !n.Segment && !n.Tick && !n.Chip).GroupBy(n=>n.Lane)){
-                var holds=lane.ToArray();
-                for(int first=0;first<holds.Length;){
-                    int end=first+1;
-                    while(end<holds.Length && holds[end].Time==holds[end-1].End)end++;
-                    var ticks=Grid(chart,tempo,holds,first,end,true,boundaries);
-                    int count=ticks.Count;
-                    int tail=count>=7?2:count>=6?1:0;
-                    int hold=first;
-                    for(int i=0;i<count-tail;i++){
-                        while(hold+1<end && holds[hold+1].Time<=ticks[i]+Epsilon)hold++;
-                        result.Add(new ChainTick(ticks[i],holds[hold]));
-                    }
-                    first=end;
+            foreach(var holds in chart.PhysicalHolds()){
+                var ticks=Grid(chart,tempo,holds,0,holds.Length,true,boundaries);
+                int count=ticks.Count-UnjudgedTail(ticks.Count);
+                int hold=0;
+                for(int i=0;i<count;i++){
+                    while(hold+1<holds.Length && holds[hold+1].Time<=ticks[i]+Epsilon)hold++;
+                    result.Add(new ChainTick(ticks[i],holds[hold]));
                 }
             }
             for(int lane=6;lane<=7;lane++){
@@ -100,6 +93,16 @@ namespace VoltexScope {
                 }
             }
             return result.OrderBy(t=>t.Time).ThenBy(t=>t.Note.Lane).ToArray();
+        }
+        // The game does not judge the last ticks of a long hold: two of seven or more, one of six.
+        static int UnjudgedTail(int count){return count>=7?2:count>=6?1:0;}
+        // The last tick the game judges on one physical hold (its parts in order), or null when it has none; letting go
+        // after it misses nothing. It is worked out from this hold alone, on the plain grid (no boundary variants), so it
+        // can be asked while a take is still being loaded, before the chart's cached chain is complete.
+        internal static double? LastJudgedTick(Chart chart,Note[] hold){
+            var ticks=Grid(chart,chart.Tempo??new TempoMap(new TempoPoint{Bpm=120}),hold,0,hold.Length,true,null);
+            int judged=ticks.Count-UnjudgedTail(ticks.Count);
+            return judged>0?ticks[judged-1]:(double?)null;
         }
         static double Interval(TempoMap tempo,double time){return tempo.BpmAt(time+Epsilon)<255?.25:.5;}
         static List<double> Grid(Chart chart,TempoMap tempo,Note[] notes,int first,int end,bool includeOffGridHead,double[] boundaries){

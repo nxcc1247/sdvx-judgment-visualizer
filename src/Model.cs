@@ -157,6 +157,31 @@ namespace VoltexScope {
         public int SpeedMode=-1;
         public string SpeedOrigin="";
         public double SpeedValue=3;
+        // Holds that meet end to end on a button lane are one hold in the game; the rows only change its effect. Each group
+        // lists the parts of one physical hold in order.
+        internal IEnumerable<Note[]> PhysicalHolds(){
+            foreach(var lane in Notes.Where(n=>n.Lane<6 && !n.Segment && !n.Tick && !n.Chip).GroupBy(n=>n.Lane)){
+                var holds=lane.ToArray();
+                for(int first=0;first<holds.Length;){
+                    int end=first+1;
+                    while(end<holds.Length && holds[end].Time==holds[end-1].End)end++;
+                    var group=new Note[end-first];Array.Copy(holds,first,group,0,group.Length);
+                    yield return group;
+                    first=end;
+                }
+            }
+        }
+        Dictionary<Note,Note[]> holdGroups;
+        // The physical hold that a hold part belongs to; any other note stands alone.
+        internal Note[] PhysicalHold(Note n){
+            if(holdGroups==null){
+                holdGroups=new Dictionary<Note,Note[]>();
+                foreach(var group in PhysicalHolds())foreach(var part in group)holdGroups[part]=group;
+            }
+            Note[] found;return holdGroups.TryGetValue(n,out found)?found:new[]{n};
+        }
+        // A later part of a physical hold: it has no head of its own to press or to miss.
+        internal bool ContinuesHold(Note n){var group=PhysicalHold(n);return group.Length>1 && group[0]!=n;}
         public readonly List<KeyPoint> Keys=new List<KeyPoint>();
         public readonly List<KeyAction> Actions=new List<KeyAction>();
         readonly Note[] heldNotes=new Note[6];
@@ -175,7 +200,8 @@ namespace VoltexScope {
                 if(a.Down){
                     if(AutoTiming=="scene"){a.Label="按下";Actions.Add(a);continue;}
                     var near=Visible(t-MatchWindow,t+MatchWindow).Where(n=>n.Lane<6 && !n.Tick && !n.Segment).ToArray();
-                    var target=near.Where(n=>n.Lane==lane && !consumed.Contains(n) && Math.Abs(t-n.Time)<=MatchWindow)
+                    // A later part of a physical hold has no head; pressing near it resumes the hold below.
+                    var target=near.Where(n=>n.Lane==lane && !consumed.Contains(n) && !ContinuesHold(n) && Math.Abs(t-n.Time)<=MatchWindow)
                         .OrderBy(n=>Math.Abs(t-n.Time)).FirstOrDefault();
                     if(target!=null){
                         consumed.Add(target);a.TargetTime=target.Time;a.Label=target.Chip?"短键":"长条头";
@@ -189,13 +215,17 @@ namespace VoltexScope {
                     }else if((hold=near.FirstOrDefault(n=>n.Lane==lane && n.Time<=t && t<n.End))!=null){
                         a.Label="长条中途按下";a.Marker="中途按下";a.Problem=true;heldNotes[lane]=hold;
                     }else{
-                        var other=near.Where(n=>n.Lane!=lane && !consumed.Contains(n) && Math.Abs(t-n.Time)<=MatchWindow)
+                        var other=near.Where(n=>n.Lane!=lane && !consumed.Contains(n) && !ContinuesHold(n) && Math.Abs(t-n.Time)<=MatchWindow)
                             .OrderBy(n=>Math.Abs(t-n.Time)).FirstOrDefault();
                         a.Marker="多按";a.Problem=true;
                         a.Label=other==null?"空按 / 多按":"多按 · 邻近 "+Lanes[other.Lane];
                     }
                 }else if(hold!=null){
-                    double delta=t-hold.End;a.TargetTime=hold.End;a.Problem=delta<-.001;if(a.Problem)a.Marker="早松";
+                    // The game judges a hold by its ticks and leaves the last one or two of a long hold unjudged, so letting
+                    // go after the last judged tick misses nothing. The target stays the end of the whole physical hold.
+                    var whole=PhysicalHold(hold);
+                    double? last=PreviewChain.LastJudgedTick(this,whole);
+                    a.TargetTime=whole[whole.Length-1].End;a.Problem=last.HasValue && t<last.Value-.001;if(a.Problem)a.Marker="早松";
                     a.Label=a.Problem?"长条早松":"长条松开";heldNotes[lane]=null;
                 }else a.Label="松开";
                 Actions.Add(a);
@@ -205,12 +235,13 @@ namespace VoltexScope {
             int lo=0,hi=Keys.Count;while(lo<hi){int m=(lo+hi)/2;if(Keys[m].Time<=t)lo=m+1;else hi=m;}
             return lo;
         }
+        // Only a chip or the first part of a physical hold has a head that can be missed.
         public bool MissedHead(Note n,double recordedThrough){
             return !n.Hit.HasValue && AutoTiming!="game" && AutoTiming!="scene" && Keys.Count>0 && n.Lane<6 && !n.Tick && !n.Segment && n.Time>=Keys[0].Time &&
-                n.Time+MatchWindow<=recordedThrough && !consumed.Contains(n);
+                n.Time+MatchWindow<=recordedThrough && !consumed.Contains(n) && !ContinuesHold(n);
         }
         internal bool MissedButton(Note n,double recordedThrough){
-            if(n.Lane>=6 || n.Tick || n.Segment)return false;
+            if(n.Lane>=6 || n.Tick || n.Segment || ContinuesHold(n))return false;
             if(Replay && !Estimated){
                 if(n.Chip)return n.Hit.HasValue && n.DisplayGrade(false)=="ERROR (MISS)";
                 // VOX hold geometry uses doubles; the game's tick timestamps are floats.
