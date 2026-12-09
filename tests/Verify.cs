@@ -445,26 +445,24 @@ namespace VoltexScope {
         static void CheckDeck(){
             using(var view=new Highway{Size=new Size(420,640)})
             using(var image=new Bitmap(view.Width,view.Height)){
+                var lanes=Highway.TrackLanes(view.ClientSize);
+                Func<int,Color> lamp=lane=>{var b=Highway.LampBox(lanes,lane);return image.GetPixel((int)(b.Left+b.Width/2),(int)(b.Top+b.Height/2));};
+                // Both rails are searched across the lanes for the colour of each turn direction.
+                Func<int,Color,bool> turning=(side,colour)=>{
+                    int row=(int)Math.Round(Highway.RailRow(lanes,side));
+                    for(int y=row-4;y<=row+4;y++)for(int x=(int)lanes.Left;x<(int)lanes.Right;x++)
+                        if(image.GetPixel(x,y).ToArgb()==colour.ToArgb())return true;
+                    return false;
+                };
                 var frame=new Frame{Mask=63,Knobs=new Knobs{Left=new KnobState(.5f,-1),Right=new KnobState(.5f,1)}};
                 view.Current=frame;view.DrawToBitmap(image,view.ClientRectangle);
-                int[] knobPixels=new int[2];int squareRow=-1,fxRow=-1;
-                for(int y=440;y<620;y++){
-                    int white=0,orange=0;
-                    for(int x=70;x<350;x++){
-                        var c=image.GetPixel(x,y);
-                        if(c.ToArgb()==Palette.TurnLeft.ToArgb() && x<210)knobPixels[0]++;
-                        if(c.ToArgb()==Palette.TurnRight.ToArgb() && x>210)knobPixels[1]++;
-                        if(c.ToArgb()==Palette.Text.ToArgb())white++;
-                        if(c.R>100 && c.R>c.G+25 && c.G>c.B+15)orange++;
-                    }
-                    if(white>135)squareRow=y;
-                    if(orange>90)fxRow=y;
-                }
-                Check(knobPixels.All(n=>n>18) && squareRow>480 && fxRow>squareRow,"two distinct turn indicators above four BT and two FX");
-                for(int i=0;i<4;i++)Check(image.GetPixel(134+i*51,squareRow-3).ToArgb()==Palette.Text.ToArgb(),"four lit BT squares");
-                var litFx=image.GetPixel(143,fxRow-4);
+                Check(turning(0,Palette.TurnLeft) && turning(1,Palette.TurnRight) && !turning(0,Palette.TurnRight) && !turning(1,Palette.TurnLeft),
+                    "two distinct turn indicators on the knob rails");
+                for(int i=0;i<4;i++)Check(lamp(i).ToArgb()==Palette.Text.ToArgb(),"four lit BT lamps under their lanes");
+                var litFx=lamp(4);
+                Check(litFx.R>200 && litFx.R>litFx.G+60 && litFx.G>litFx.B+60 && lamp(5)==litFx,"two lit FX lamps");
                 frame.Mask=0;view.Current=frame;view.DrawToBitmap(image,view.ClientRectangle);
-                Check(image.GetPixel(134,squareRow-3).ToArgb()!=Palette.Text.ToArgb(),"button releases clear the deck");
+                Check(lamp(0).ToArgb()!=Palette.Text.ToArgb() && lamp(4)!=litFx,"button releases clear the deck");
                 var song=new Chart("Automatic controller",new List<Note>{
                     new Note{Lane=0,Time=1,End=1},new Note{Lane=0,Time=1.05,End=1.05},
                     new Note{Lane=1,Time=1,End=1.6},new Note{Lane=4,Time=1,End=1.3},
@@ -476,17 +474,11 @@ namespace VoltexScope {
                     demo.ButtonMaskAt(1.05)==51 && demo.ButtonMaskAt(1.2)==18 && demo.ButtonMaskAt(1.3)==2 &&
                     demo.ButtonMaskAt(1.6)==0 && demo.ButtonMaskAt(1.2)==18,"chords, distinct repeated chips, hold and seek");
                 demo.Time=1.2;view.Current=demo;view.DrawToBitmap(image,view.ClientRectangle);
-                Check(image.GetPixel(185,squareRow-3).ToArgb()==Palette.Text.ToArgb() &&
-                    image.GetPixel(134,squareRow-3).ToArgb()!=Palette.Text.ToArgb() &&
-                    image.GetPixel(143,fxRow-4)==litFx &&
-                    image.GetPixel(246,fxRow-4)!=litFx,"automatic BT and FX on the rendered deck");
-                Check(Enumerable.Range(440,squareRow-440).Any(y=>Enumerable.Range(135,50).Any(x=>
-                    image.GetPixel(x,y).ToArgb()==Palette.TurnLeft.ToArgb())) &&
-                    Enumerable.Range(440,squareRow-440).Any(y=>Enumerable.Range(238,50).Any(x=>
-                    image.GetPixel(x,y).ToArgb()==Palette.TurnRight.ToArgb())),"both automatic knob directions on the rendered deck");
+                Check(lamp(1).ToArgb()==Palette.Text.ToArgb() && lamp(0).ToArgb()!=Palette.Text.ToArgb() &&
+                    lamp(4)==litFx && lamp(5)!=litFx,"automatic BT and FX on the rendered deck");
+                Check(turning(0,Palette.TurnLeft) && turning(1,Palette.TurnRight),"both automatic knob directions on the rendered deck");
                 demo.Time=.99;view.DrawToBitmap(image,view.ClientRectangle);
-                Check(image.GetPixel(185,squareRow-3).ToArgb()!=Palette.Text.ToArgb() &&
-                    image.GetPixel(143,fxRow-4)!=litFx,"seek before hold clears the deck");
+                Check(lamp(1).ToArgb()!=Palette.Text.ToArgb() && lamp(4)!=litFx,"seek before hold clears the deck");
                 Check(song.Keys.Count==0 && song.Actions.Count==0,"preview never records its simulated presses");
                 song.RecordKeys(1,8,true);
                 Check(new Frame{ReplayChart=song}.ButtonMaskAt(1.2)==8,"replay deck uses recorded inputs");
@@ -530,7 +522,7 @@ namespace VoltexScope {
             using(var view=new Highway{Size=new Size(600,640)})
             using(var image=new Bitmap(view.Width,view.Height)){
                 view.Current=f;view.DrawToBitmap(image,view.ClientRectangle);
-                // Locate the two track backgrounds and the common judgment line in the actual drawing.
+                // Locate the two track backgrounds (lanes plus laser margins) and the common judgment line in the actual drawing.
                 var rails=new List<int>();bool inside=false;
                 for(int x=0;x<image.Width;x++){
                     bool next=image.GetPixel(x,33).ToArgb()!=Palette.Bg.ToArgb();
@@ -540,8 +532,9 @@ namespace VoltexScope {
                     Math.Abs(rails[0]+rails[1]-view.Width)<=2,"central chart above controller and equally scaled side track");
                 int judge=Enumerable.Range(31,440).First(y=>image.GetPixel(300,y).ToArgb()==Palette.Mint.ToArgb());
                 Func<double,int> row=t=>(int)Math.Round(judge-(f.Units(t)-f.Units(f.Time))*(judge-31)/8);
-                int width=rails[1]-rails[0],a=rails[2]+width/8,d=rails[2]+7*width/8;
-                var targetPixel=image.GetPixel(rails[0]+width/8,row(1.5));
+                int margin=(int)Highway.LaserMargin(Highway.TrackLanes(view.ClientSize).Width);
+                int width=rails[1]-rails[0]-2*margin,main=rails[0]+margin,input=rails[2]+margin,a=input+width/8,d=input+7*width/8;
+                var targetPixel=image.GetPixel(main+width/8,row(1.5));
                 Check(Math.Abs(row(1.5)-row(earlyPress))>=5 &&
                     image.GetPixel(a,row(earlyPress)).ToArgb()==Palette.Blue.ToArgb() &&
                     targetPixel.R>170 && Math.Abs(targetPixel.B-targetPixel.R)<12,
@@ -555,19 +548,21 @@ namespace VoltexScope {
                     f.MissedButtons=new Note[0];view.DrawToBitmap(unmarked,view.ClientRectangle);
                     f.MissedButtons=markers;
                     foreach(var note in new[]{missed,nearbyChip}){
-                        bool fx=note.Lane>=4;int py=row(note.Time),cx=fx?rails[2]+width/4:d;
+                        bool fx=note.Lane>=4;int py=row(note.Time),cx=fx?input+width/4:d;
                         Func<int,int,bool> marked=(x,y)=>image.GetPixel(x,y)!=unmarked.GetPixel(x,y);
-                        int markedWidth=Enumerable.Range(rails[2],width).Count(x=>marked(x,py));
-                        int halfHeight=fx?4:2;
-                        Check(Math.Abs(markedWidth-width*(fx?1.72:.78)/4)<=2 &&
+                        int markedWidth=Enumerable.Range(input,width).Count(x=>marked(x,py));
+                        // The cap is 0.66 (BT) or 1.84 (FX) lanes wide and 4 px high; its dashed outline adds about a pixel.
+                        const int halfHeight=2;
+                        Check(Math.Abs(markedWidth-(width*(fx?1.84:.66)/4+1))<=2 &&
                             marked(cx,py) && marked(cx,py+halfHeight-1) && !marked(cx,py+halfHeight+2),
                             "miss marker follows its BT or FX cap width and thickness, even over a held key");
                     }
                 }
                 Check(Enumerable.Range(missRow-24,13).Any(py=>Enumerable.Range(d-10,21).Count(px=>red(image.GetPixel(px,py)))>=3),
                     "a missed button has a red caption above its block");
-                Check(image.GetPixel(rails[0]+width/8,row(1.85)).ToArgb()==Palette.Panel.ToArgb() &&
-                    image.GetPixel(a,row(1.85)).ToArgb()!=Palette.Panel.ToArgb(),"only the input track carries the held body");
+                Func<Color,bool> amber=c=>c.R>c.G+25 && c.G>c.B+15;
+                Check(amber(image.GetPixel(main+width/8,row(1.85))) && image.GetPixel(main+width/8,row(1.85))!=image.GetPixel(a,row(1.85)),
+                    "the main track draws the chart hold, the input track the recorded press");
                 foreach(var side in new[]{InputSide.Right,InputSide.Left}){
                     live.Side=side;
                     view.Current=Frame.Decode(live.Encode());view.DrawToBitmap(image,view.ClientRectangle);
@@ -580,9 +575,9 @@ namespace VoltexScope {
                 foreach(var side in new[]{InputSide.Left,InputSide.Hidden}){
                     f.Side=side;view.DrawToBitmap(image,view.ClientRectangle);
                     Check(Frame.Decode(f.Encode()).Side==side &&
-                        image.GetPixel(rails[0]+width/8,row(1.5))==targetPixel &&
+                        image.GetPixel(main+width/8,row(1.5))==targetPixel &&
                         image.GetPixel(a,row(earlyPress)).ToArgb()==Palette.Bg.ToArgb(),"switch side without moving central chart");
-                    int leftInput=view.Width-rails[3]+width/8;
+                    int leftInput=view.Width-rails[3]+margin+width/8;
                     Check(image.GetPixel(leftInput,row(earlyPress)).ToArgb()==(side==InputSide.Left?Palette.Blue:Palette.Bg).ToArgb(),
                         "left input track or hidden");
                 }
@@ -658,16 +653,17 @@ namespace VoltexScope {
                 new Note{Lane=6,Time=1,End=1,X=.55f,EndX=.95f,Segment=true}},false);
             var preview=new Frame{FixedLane=480,Notes=chart.Notes,KnobTargets=true,PreviewChart=chart};
             var replay=new Frame{FixedLane=480,Notes=chart.Notes,Review=true,Side=InputSide.Hidden};
-            using(var view=new Highway{WorkbenchCanvas=true,Size=new Size(696,655)})
+            using(var view=new Highway{WorkbenchCanvas=true,DetachedInputs=true,Size=new Size(696,655)})
             using(var demoImage=new Bitmap(view.Width,view.Height))
             using(var replayImage=new Bitmap(view.Width,view.Height)){
                 float judge=Highway.WorkbenchJudgeFraction*view.Height;
+                var lanes=Highway.WorkbenchTrack;int laneA=(int)Math.Round(lanes.Left+lanes.Width/8);
                 foreach(double time in new[]{.1,.2,.7,.8,.9}){
                     preview.Time=replay.Time=time;
                     view.Current=preview;view.DrawToBitmap(demoImage,view.ClientRectangle);
                     view.Current=replay;view.DrawToBitmap(replayImage,view.ClientRectangle);
-                    int row=(int)Math.Round(31+(judge-31)*time);
-                    Check(demoImage.GetPixel(270,row).ToArgb()==Palette.Text.ToArgb(),
+                    int row=(int)Math.Round(lanes.Top+(judge-lanes.Top)*time);
+                    Check(demoImage.GetPixel(laneA,row).ToArgb()==Palette.Text.ToArgb(),
                         "straight demo chip travels equal pixels per 100 ms");
                     for(int y=31;y<(int)judge+12;y+=3)for(int x=220;x<450;x+=3)
                         Check(demoImage.GetPixel(x,y)==replayImage.GetPixel(x,y),
@@ -817,9 +813,11 @@ namespace VoltexScope {
                     Func<int,int,double,double,int> widthAt=(x,y,nx,ny)=>Enumerable.Range(-16,33).Count(d=>
                         ink(x+(int)Math.Round(d*nx),y+(int)Math.Round(d*ny)));
                     var diagonal=Math.Sqrt(.5);
+                    // The ribbon is the game's 0.69-lane laser: about 29 px across a 200 px laser range.
                     foreach(var pixels in new[]{widthAt(60,160,1,0),widthAt(90,100,diagonal,diagonal),widthAt(150,70,0,1)})
-                        Check(Math.Abs(pixels-13)<=2,"vertical, diagonal and instant slam share one lane-relative thickness");
-                    Check(ink(120,70) && !ink(180,50) && ink(180,20),"continuous laser corner and separate next phrase");
+                        Check(Math.Abs(pixels-PreviewHighway.LaserWidthRatio*200)<=2,"vertical, diagonal and instant slam share one lane-relative thickness");
+                    // The slam's tail reaches one ribbon width above it (y 41); the next phrase starts at y 30.
+                    Check(ink(120,70) && !ink(180,35) && ink(180,20),"continuous laser corner and separate next phrase");
                 }
                 var camera=new TrackProjection(20,400,470,true);
                 var straight=new Frame{FixedLane=480,Notes=new List<Note>{segment(0,2,.5f,.5f)}};
@@ -829,14 +827,16 @@ namespace VoltexScope {
                     foreach(int y in new[]{24,75,220,390,448}){
                         int pixels=Enumerable.Range(210,80).Count(x=>Math.Max(image.GetPixel(x,y).R,image.GetPixel(x,y).B)>125);
                         float trackWidth=400*(.14f+.86f*(y-20)/380f);
-                        Check(Math.Abs(pixels-trackWidth*.065f)<=2,"laser keeps its fraction of the lane from far end to foot");
+                        Check(Math.Abs(pixels-trackWidth*PreviewHighway.LaserWidthRatio)<=2,"laser keeps its fraction of the lane from far end to foot");
                     }
                     float begin=lane==6?.2f:.8f,end=1-begin;
                     var slam=new Frame{FixedLane=480,Notes=new List<Note>{segment(1,1,begin,end)}};
                     g.Clear(Color.Transparent);
-                    DrawTestLasers(g,slam,250,400,8,camera,20,470);
-                    int exitX=(int)(250+(end-.5f)*400*camera.ScaleAt(365));
-                    int entryX=(int)(250+(begin-.5f)*400*camera.ScaleAt(450));
+                    // A laser range that keeps the ribbon 26 px wide at the line, so the face and lips fall on the probes.
+                    float slamRange=26/PreviewHighway.LaserWidthRatio;
+                    DrawTestLasers(g,slam,250,slamRange,8,camera,20,470);
+                    int exitX=(int)(250+(end-.5f)*slamRange*camera.ScaleAt(365));
+                    int entryX=(int)(250+(begin-.5f)*slamRange*camera.ScaleAt(450));
                     Func<int,int,int> intensity=(x,y)=>{var p=image.GetPixel(x,y);return Math.Max(p.R,p.B);};
                     Check(intensity(exitX,365)==200 && intensity(entryX,450)==200 &&
                           intensity(250,355)==0 && intensity(250,450)==0 && intensity(250,400)==200,
@@ -853,12 +853,11 @@ namespace VoltexScope {
                 notes.Add(new Note{Lane=lane,Time=.75,End=.75,X=.38f,EndX=start,Segment=true});
                 notes.Add(new Note{Lane=lane,Time=.9,End=.9,X=start,EndX=1-start,Segment=true});
             }
-            using(var blue=new Bitmap(1,1))using(var pink=new Bitmap(1,1))
             using(var view=new Highway{Size=new Size(600,640)})
             using(var empty=new Bitmap(600,640))using(var left=new Bitmap(600,640))
             using(var right=new Bitmap(600,640))using(var pair=new Bitmap(600,640)){
-                blue.SetPixel(0,0,Color.FromArgb(128,30,180,240));pink.SetPixel(0,0,Color.FromArgb(255,145,7,74));
-                view.SetLaserSkin(id=>id.Contains("_00_")?blue:pink);
+                int leftBody=LaserLightSurface.Emission(Color.FromArgb(Highway.Ink.LaserBody,Highway.Ink.LeftLaser));
+                int rightBody=LaserLightSurface.Emission(Color.FromArgb(Highway.Ink.LaserBody,Highway.Ink.RightLaser));
                 Action<Bitmap,int> render=(img,mask)=>{
                     view.Current=new Frame{KnobTargets=true,FixedLane=480,Time=.4,
                         Notes=notes.Where(n=>(mask&(1<<(n.Lane-6)))!=0).ToList()};
@@ -872,12 +871,12 @@ namespace VoltexScope {
                     var both=pair.GetPixel(x,y);
                     Check(both.R==Math.Min(255,l.R+r.R-bg.R) && both.G==Math.Min(255,l.G+r.G-bg.G) &&
                         both.B==Math.Min(255,l.B+r.B-bg.B),"straight lasers add both contributions to the underlying track");
-                    if(l.R-bg.R==15 && l.G-bg.G==90 && l.B-bg.B==120 && r.R-bg.R==145){
+                    if(l.R-bg.R==(leftBody>>16&255) && l.G-bg.G==(leftBody>>8&255) && l.B-bg.B==(leftBody&255) && r.R-bg.R==(rightBody>>16&255)){
                         if(y<240)sameSlam++;else sameBody++;
                     }
                     if(both.R==255 && both.G==255 && both.B==255 && y>360)sameCursor++;
                 }
-                Check(sameBody>100 && sameSlam>50 && sameCursor>4,"body, crossing slam and coincident cursors use the skin and additive light");
+                Check(sameBody>100 && sameSlam>50 && sameCursor>4,"body, crossing slam and coincident cursors use the laser body colour and additive light");
                 render(pair,0);Check(pair.GetPixel(278,328)==empty.GetPixel(278,328),"seek clears previous laser light");
             }
         }
@@ -968,7 +967,9 @@ namespace VoltexScope {
                     var pink=bitmap.GetPixel(x,127);pinkSlam|=pink.R>140 && pink.B>70 && pink.G<100;
                 }
                 Check(blueBefore && blueAfter && !blueGap && pinkSlam,"painted side ribbon, empty missed section and horizontal slam");
-                Check(bitmap.GetPixel(65,125).R>140 && bitmap.GetPixel(65,120).R<140,
+                // The ribbon is 0.69 lanes wide as in the game, 16 px on this 96 px track, centred on the slam's row 127.5.
+                Check(bitmap.GetPixel(65,121).R>140 && bitmap.GetPixel(65,134).R>140 &&
+                    bitmap.GetPixel(65,117).R<140 && bitmap.GetPixel(65,138).R<140,
                     "floating slam uses the straight ribbon width on both sides of its timestamp");
             }
             var tempo=new TempoMap(new TempoPoint{Bpm=120},new TempoPoint{Time=1.5,Bpm=240});

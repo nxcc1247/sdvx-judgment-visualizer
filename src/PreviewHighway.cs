@@ -129,7 +129,11 @@ namespace VoltexScope {
     }
 
     internal static class PreviewHighway {
-        internal const float LaserWidthRatio=.065f;
+        // Straight views place lasers as the game view does (GameLaser.LaneX): the ribbon is GameLaser.Width lane widths
+        // wide and a knob at 0 or 1 fills the laser lane beside the BT lanes; wide lasers cover twice the range. The
+        // ribbon width is given as a share of the laser range that DrawLasers receives.
+        internal const float LaserReach=GameLaser.Width/2,LaserBand=GameLaser.Width,LaserWidthRatio=LaserBand/(4+2*LaserReach);
+        internal static float LaserRange(float lanes){return lanes*(4+2*LaserReach)/4;}
         internal static void DrawLasers(LaserLightSurface light,Frame frame,Note[] segments,float cx,float width,double origin,TrackProjection camera){
             if(segments.Length==0)return;
             // A slam face may still cross the edge after its center has passed it.
@@ -137,7 +141,7 @@ namespace VoltexScope {
             double padding=ribbonWidth*2*camera.RibbonAspect*camera.UnitsPerFloorPixel;
             double from=frame.TimeAt(origin+Frame.LaneUnits*(1-camera.FootTravel)-padding);
             double until=frame.TimeAt(origin+Frame.LaneUnits+padding);
-            Func<float,double,PointF> floor=(x,t)=>camera.RibbonCenter(cx,width,x,frame.ScrollDepth(t,origin));
+            Func<Note,float,double,PointF> floor=(n,x,t)=>camera.RibbonCenter(cx,n.Wide?2*width:width,x,frame.ScrollDepth(t,origin));
             for(int lane=6;lane<=7;lane++){
                 var points=new List<PointF>();
                 Note last=null;
@@ -145,8 +149,8 @@ namespace VoltexScope {
                     if(n.Lane!=lane || n.End<from || n.Time>until)continue;
                     double a=Math.Max(from,n.Time),b=Math.Min(until,n.End);
                     if(a==b && n.End>n.Time)continue;
-                    var start=floor(PositionAt(frame.Tempo,n,a,n.X),a);
-                    var end=floor(PositionAt(frame.Tempo,n,b,n.EndX),b);
+                    var start=floor(n,PositionAt(frame.Tempo,n,a,n.X),a);
+                    var end=floor(n,PositionAt(frame.Tempo,n,b,n.EndX),b);
                     if(start==end)continue;
                     if(last!=null && (last.End!=n.Time || last.EndX!=n.X)){
                         PaintRibbon(light,points,last,cx,width,camera);
@@ -161,7 +165,7 @@ namespace VoltexScope {
                         IEnumerable<double> changes=frame.Tempo.ChangesBetween(a,b);
                         if(frame.Scroll!=null)changes=changes.Union(frame.Scroll.ChangesBetween(a,b)).OrderBy(t=>t);
                         foreach(double t in changes){
-                            var p=floor(PositionAt(frame.Tempo,n,t,n.X),t);
+                            var p=floor(n,PositionAt(frame.Tempo,n,t,n.X),t);
                             if(p!=points[points.Count-1] && p!=end)points.Add(p);
                         }
                     }
@@ -206,7 +210,17 @@ namespace VoltexScope {
                 offsets[i]=new PointF((previous.X+next.X)*factor,(previous.Y+next.Y)*factor);
                 previous=next;
             }
+            CutLevel(points,offsets,0,1,radius);CutLevel(points,offsets,points.Count-1,points.Count-2,radius);
             PaintStrip(light,points,offsets,first,points.Count-first,last.Lane,cx,camera);
+        }
+        // Cut the ribbon across the lane where it starts or ends on a sloped leg, as a chart editor does, instead of square
+        // to the leg. A nearly level leg is a slam and keeps its square end.
+        static void CutLevel(List<PointF> points,PointF[] offsets,int end,int next,float radius){
+            if(next<0 || next>=points.Count)return;
+            float dx=points[next].X-points[end].X,dy=points[next].Y-points[end].Y,length=(float)Math.Sqrt(dx*dx+dy*dy);
+            if(length==0 || Math.Abs(dy)<.35f*length)return;
+            float across=radius*length/Math.Abs(dy);
+            offsets[end]=new PointF(Math.Sign(offsets[end].X)*across,0);
         }
         static void PaintStrip(LaserLightSurface light,List<PointF> points,PointF[] offsets,int first,int count,int lane,float cx,TrackProjection camera){
             var p=points[first];var off=offsets[first];

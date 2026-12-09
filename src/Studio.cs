@@ -324,8 +324,6 @@ namespace VoltexScope {
             if(gameView!=null){gameView.Dispose();gameView=null;}
             if(gameSkin!=null)gameSkin.Dispose();
             UiSkin.Skin=gameSkin=skin;skinRoot=path;hudChart=null;
-            Func<string,Bitmap> laserImage=skin==null?null:(Func<string,Bitmap>)skin.Image;
-            highway.SetLaserSkin(laserImage);gameInputs.SetLaserSkin(laserImage);
             if(gameSkin!=null){
                 gameView=new GameView(gameSkin,nativePlayback){Visible=false,AccessibleName="游戏画面回放",Text="游戏画面回放"};
                 trackHost.Controls.Add(gameView);
