@@ -29,12 +29,14 @@ namespace VoltexScope {
     internal sealed class ReplayListDialog : GameDialog {
         // One take. ToString is what list readers announce.
         sealed class Take {
-            internal string Path,Title,Kind,Place;internal decimal Level;internal DateTime? Played;internal bool Broken;
+            internal string Path,Title,Kind,Place,Jacket;internal decimal Level;internal DateTime? Played;internal bool Broken;
+            internal Image Thumb;
             public override string ToString(){return (Broken?"[无法读取] ":"")+LocalTakes.DisplayName(Path);}
         }
         // "yyyy-MM-dd HH-mm-ss fff  <title>"; the title is "游戏  <song> · <KIND>" for games recorded by the background
         // and "<song>  ·  <KIND>  <level>" for takes saved in the workbench.
         static readonly Regex Difficulty=new Regex(@"^(.*\S)\s+·\s+([A-Z]{3})(?:\s+(\d+(?:\.\d+)?))?$");
+        static readonly Regex Practice=new Regex(@"^练习 (.*\S)\s+·\s+([A-Z]{3}(?:\s+\d+(?:\.\d+)?)?)\s+·\s+(\d+–\d+)$");
         static Take Read(string path,bool broken){
             var take=new Take{Path=path,Broken=broken};
             string name=LocalTakes.DisplayName(path),title=name;
@@ -44,6 +46,9 @@ namespace VoltexScope {
             }
             take.Place="工作台";
             if(title.StartsWith("游戏  ",StringComparison.Ordinal)){take.Place="游戏";title=title.Substring(4);}
+            // a practice song played in the game: "练习 <song> · <KIND>  <level> · <first>–<last>"
+            var practice=Practice.Match(title);
+            if(practice.Success){title=practice.Groups[1].Value+" · "+practice.Groups[2].Value;take.Place+=" · 第 "+practice.Groups[3].Value+" 小节练习";}
             var m=Difficulty.Match(title);
             if(m.Success){
                 title=m.Groups[1].Value;take.Kind=m.Groups[2].Value;
@@ -56,15 +61,20 @@ namespace VoltexScope {
         readonly WrapLabel detail=new WrapLabel("");
         readonly GameButton open=new GameButton("观看回放",GameButtonLook.Primary);
         const float BoxWidth=640,Side=20;
+        const float JacketSize=50;
         // load opens a take and reports whether it could be read; unreadable holds the reasons of takes that could not.
-        internal ReplayListDialog(string[] paths,IDictionary<string,string> unreadable,Func<string,bool> load)
+        // jacketOf finds a song's jacket file by title and chart kind (null when the library has none).
+        internal ReplayListDialog(string[] paths,IDictionary<string,string> unreadable,Func<string,bool> load,Func<string,string,string> jacketOf)
             :base("MY REPLAYS","我的回放",BoxWidth,560){
             list=new RowList<Take>(DialogRows.Painter<Take>(K,PaintTake),take=>take.ToString(),"回放列表");
             Controls.Add(list);Place(list,Side,62,BoxWidth-2*Side,FooterTop-62-10);list.RowHeight=(int)Math.Round(64*K);
             Footer=true;
             Controls.Add(detail);Place(detail,Side+4,FooterTop+12,BoxWidth-2*Side-200,48);
             Controls.Add(open);Place(open,BoxWidth-Side-180,FooterTop+12,180,48);
-            list.SetItems(paths.Select(p=>Read(p,unreadable.ContainsKey(p))).ToList(),null);
+            var takes=paths.Select(p=>Read(p,unreadable.ContainsKey(p))).ToList();
+            foreach(var take in takes)take.Jacket=jacketOf(take.Title,take.Kind);
+            list.SetItems(takes,null);
+            Shown+=delegate{LoadJackets(takes);}; // the window exists from here, so finished pictures can be handed to it
             Action select=delegate{
                 if(list.SelectedIndex<0)return;
                 string error;bool failed=unreadable.TryGetValue(paths[list.SelectedIndex],out error);
@@ -82,15 +92,54 @@ namespace VoltexScope {
             AcceptButton=open;list.Activated+=delegate{open.PerformClick();};Shown+=delegate{list.Focus();};
             select();
         }
+        // Jackets are read on a worker thread, shrunk to the row's size, and each row repaints when its picture arrives,
+        // so a long list opens at once. Pictures that arrive after the dialog closed are dropped.
+        void LoadJackets(List<Take> takes){
+            int side=(int)Math.Ceiling(JacketSize*K);
+            var wanted=takes.Where(t=>t.Jacket!=null).ToList();
+            if(wanted.Count==0)return;
+            System.Threading.Tasks.Task.Run(delegate{
+                var cache=new Dictionary<string,Image>(StringComparer.OrdinalIgnoreCase);
+                foreach(var take in wanted){
+                    Image thumb;
+                    if(!cache.TryGetValue(take.Jacket,out thumb)){thumb=Shrink(take.Jacket,side);cache[take.Jacket]=thumb;}
+                    if(thumb==null)continue;
+                    var t=take;var picture=thumb;
+                    try{BeginInvoke((Action)delegate{if(IsDisposed)return;t.Thumb=picture;list.RefreshItem(t);});}
+                    catch(InvalidOperationException){ // the dialog has closed: nothing will show these pictures
+                        foreach(var image in cache.Values)if(image!=null)image.Dispose();
+                        return;
+                    }
+                }
+            });
+            FormClosed+=delegate{foreach(var image in takes.Select(t=>t.Thumb).Where(i=>i!=null).Distinct())image.Dispose();};
+        }
+        static Image Shrink(string file,int side){
+            using(var source=ReplayArt.LoadPicture(file)){
+                if(source==null)return null;
+                var thumb=new Bitmap(side,side);
+                using(var g=Graphics.FromImage(thumb)){
+                    g.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode=System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;g.DrawImage(source,0,0,side,side);
+                }
+                return thumb;
+            }
+        }
         static void PaintTake(Graphics g,RectangleF row,Take take){
             float x=row.X+18;
+            // the song's jacket at the right end of the row; a dark square while it loads or when the library lacks it
+            var jacket=new RectangleF(row.Right-24-JacketSize,row.Y+(row.Height-JacketSize)/2,JacketSize,JacketSize);
+            UiSkin.Jacket(g,take.Thumb,jacket);
+            using(var p=new Pen(Color.FromArgb(120,UiSkin.Cyan),1))g.DrawRectangle(p,jacket.X,jacket.Y,jacket.Width,jacket.Height);
+            float right=jacket.Left-12;
             if(take.Kind!=null){UiSkin.KindPlate(g,take.Kind,take.Level,new RectangleF(x,row.Y+8,104,26));x+=116;}
+            float tag=take.Broken?ReplayArt.TagWidth(g,"无法读取")+12:0;
             UiSkin.Text(g,take.Title,UiSkin.Title,19,take.Broken?UiSkin.Muted:Color.White,x,row.Y+21,0,false,FontStyle.Regular,
-                Math.Max(10,row.Right-x-(take.Broken?140:24)));
+                Math.Max(10,right-x-tag));
             string when=take.Played.HasValue?take.Played.Value.ToString("yyyy-MM-dd HH:mm:ss",CultureInfo.InvariantCulture):"";
             float w=UiSkin.Text(g,when,UiSkin.Latin,13,UiSkin.Muted,row.X+20,row.Y+44);
             UiSkin.Text(g,take.Place,UiSkin.Cjk,13,UiSkin.Muted,row.X+20+w+(w>0?12:0),row.Y+44);
-            if(take.Broken)ReplayArt.Tag(g,"无法读取",row.Right-30-ReplayArt.TagWidth(g,"无法读取"),row.Y+row.Height/2,UiSkin.Danger);
+            if(take.Broken)ReplayArt.Tag(g,"无法读取",right-ReplayArt.TagWidth(g,"无法读取"),row.Y+row.Height/2,UiSkin.Danger);
         }
     }
 

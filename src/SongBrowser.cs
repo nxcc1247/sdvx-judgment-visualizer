@@ -171,6 +171,14 @@ namespace VoltexScope {
         }
         public void LeaveLibrary(){active=false;StopSample();Visible=false;}
         internal Song IndexedSong(int id){Song song;return songIndex.TryGetValue(id,out song)?song:null;}
+        // A song's jacket from the loaded library by its title, for the chart kind when that chart has one; null while
+        // the library is not loaded or when it has no such song. Takes name their song only by title.
+        internal string JacketOf(string title,string kind){
+            var song=songs.FirstOrDefault(s=>s.Title==title);
+            if(song==null)return null;
+            var chart=song.Charts.FirstOrDefault(c=>c.Kind==kind && c.Jacket!=null)??song.Charts.FirstOrDefault(c=>c.Jacket!=null);
+            return chart==null?null:chart.Jacket;
+        }
         internal bool NeedsSong(int id){return songs.Count==0 && !songIndex.ContainsKey(id);}
         internal void EnsureSong(int id){
             if(!loading || requestedSong.HasValue && requestedSong.Value!=id)Scan(root,id);

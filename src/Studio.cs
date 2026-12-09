@@ -648,7 +648,7 @@ namespace VoltexScope {
                 LocalTakes.MigrateLast();
                 var paths=LocalTakes.List();
                 if(paths.Length==0){message="还没有本机回放。启用自动录制后，在游戏里完成一局即可查看。";UpdateView();return;}
-                using(var f=new ReplayListDialog(paths,unreadableTakes,p=>LoadPath(p,true,true))){Motion.FadeIn(f);f.ShowDialog(this);}
+                using(var f=new ReplayListDialog(paths,unreadableTakes,p=>LoadPath(p,true,true),browser.JacketOf)){Motion.FadeIn(f);f.ShowDialog(this);}
             }catch(Exception e){message="无法读取本机回放："+e.Message;}finally{choosingTake=false;}
         }
         uint foregroundPid;
