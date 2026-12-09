@@ -131,7 +131,7 @@ namespace VoltexScope {
         }
         void LayoutPlates(){
             int n=Math.Max(1,plates.Count);
-            float left=portrait?450:60,top=portrait?560:744,room=portrait?570:740,max=portrait?130:156;
+            float left=portrait?450:60,top=portrait?606:744,room=portrait?570:740,max=portrait?130:156;
             float size=Math.Min(max,(room-(n-1)*20)/n);
             for(int i=0;i<plates.Count;i++)Place(plates[i],left+i*(size+20),top+(max-size)/2,size,size);
         }

@@ -111,7 +111,8 @@ namespace VoltexScope {
                 bool destructive,Control extra){
             using(var box=new MessageDialog(title,text,tone,confirm,cancel,destructive,extra)){
                 Motion.FadeIn(box);
-                return owner==null?box.ShowDialog():box.ShowDialog(owner);
+                try{return owner==null?box.ShowDialog():box.ShowDialog(owner);}
+                finally{if(extra!=null && extra.Parent==box)box.Controls.Remove(extra);}
             }
         }
         sealed class MessageDialog : GameDialog {

@@ -200,7 +200,9 @@ namespace VoltexScope {
             int parent;if(args.Length==2 && args[0]=="--workspace-guard" && int.TryParse(args[1],out parent)){WorkspaceGuard.Run(parent);return;}
             if(args.Length==1 && args[0]=="--detect-library"){Environment.ExitCode=Library.DiscoverRoot(System.Threading.CancellationToken.None)==null?1:0;return;}
             if(args.Length==2 && args[0]=="--software-maintenance"){
-                try{BackgroundTask.Configure(args[1]);}catch(Exception e){GameMessage.Show(null,"软件维护",e.Message);Environment.ExitCode=1;}return;
+                try{BackgroundTask.Configure(args[1]);}
+                catch(Exception e){SetProcessDPIAware();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);GameMessage.Show(null,"软件维护",e.Message);Environment.ExitCode=1;}
+                return;
             }
             SetProcessDPIAware();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
             int gameId,generation;if(args.Length==3 && args[0]=="--native-workbench" && int.TryParse(args[1],out gameId) && int.TryParse(args[2],out generation)){NativeDesk.Run(gameId,generation);return;}
