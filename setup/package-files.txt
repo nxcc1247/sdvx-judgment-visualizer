@@ -39,6 +39,7 @@ src/AutoTake.cs
 src/Controller.cs
 src/Display.cs
 src/GameChartTrace.cs
+src/GameControls.cs
 src/GameGrades.cs
 src/GamePicture.cs
 src/GameRecorder.cs
