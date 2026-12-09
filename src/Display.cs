@@ -506,10 +506,18 @@ namespace VoltexScope {
                 int? score=f.Review && f.ReplayChart!=null?f.ReplayChart.ReplayChain.ScoreAt(now):null;
                 DrawHeader(g,mainClip,time,score);
                 if(showInput)g.DrawString("实际按键",small,muted,inputLeft-margin,8);
-                var target=g;var old=target.Save();target.SetClip(mainClip,CombineMode.Intersect);
+                // A wide laser covers twice the range and runs up to one and a half lane widths past the laser lanes. It
+                // lights the free canvas beside the track, short of the input track where that is drawn.
+                var laserClip=mainClip;
+                if(Array.Exists(f.Lasers,n=>n.Wide)){
+                    float from=showInput && f.Side==InputSide.Left?inputLeft+sideWidth+margin:0;
+                    float to=showInput && f.Side!=InputSide.Left?inputLeft-margin:canvasWidth;
+                    laserClip=RectangleF.FromLTRB(Math.Min(mainClip.Left,from),top,Math.Max(mainClip.Right,to),bottom);
+                }
+                var target=g;var old=target.Save();target.SetClip(laserClip,CombineMode.Intersect);
                 LaserLightSurface light=null;
                 if(f.Lasers.Length>0){
-                    light=GetLaserSurface(ref laserSurface);g=light.Begin(mainClip);g.SetClip(mainClip);
+                    light=GetLaserSurface(ref laserSurface);g=light.Begin(laserClip);g.SetClip(mainClip);
                 }
                 DrawGrid(g,track,LaneMargin(w),f,now,y);
                 DrawJudgeGlow(g,mainClip.Left,mainClip.Right,judge);
@@ -548,18 +556,28 @@ namespace VoltexScope {
                 DrawJudgeLine(g,mainClip.Left,mainClip.Right,judge);
                 if(demo && light!=null){
                     light.Flush();
-                    if(knobs.Left.Position.HasValue)light.Cursor(KnobX(left,w,knobs.Left.Position.Value),judge,Palette.Blue);
-                    if(knobs.Right.Position.HasValue)light.Cursor(KnobX(left,w,knobs.Right.Position.Value),judge,Palette.Pink);
+                    // the cursor sits on the laser it follows, which a wide laser places across twice the range
+                    Note followLeft,followRight;Chart.ActiveLasers(f.Lasers,now,out followLeft,out followRight);
+                    if(knobs.Left.Position.HasValue)
+                        light.Cursor(KnobX(left,w,knobs.Left.Position.Value,followLeft!=null && followLeft.Wide),judge,Palette.Blue);
+                    if(knobs.Right.Position.HasValue)
+                        light.Cursor(KnobX(left,w,knobs.Right.Position.Value,followRight!=null && followRight.Wide),judge,Palette.Pink);
                 }
-                if(!f.Review || !f.HideReplayLabels)DrawLaserMisses(g,track,mainClip,f,y,camera);
+                if(!f.Review || !f.HideReplayLabels){
+                    g.SetClip(laserClip);DrawLaserMisses(g,track,laserClip,f,y,camera);g.SetClip(mainClip);
+                }
                 if(light!=null){light.Present(target);g=target;}
                 g.Restore(old);
                 DrawMeasureNumbers(g,mainClip,f,now,y);
                 if(showInput){
                     track.X=inputLeft;track.Width=sideWidth;
                     var sideClip=RectangleF.Inflate(track,margin,0);
-                    old=g.Save();g.SetClip(sideClip,CombineMode.Intersect);
-                    DrawInputTrack(g,track,sideClip,f,now,units,camera);
+                    // the input track's wide lasers run out to the canvas edge away from the main track
+                    var sideLasers=!Array.Exists(f.SideLasers,n=>n.Wide)?sideClip:f.Side==InputSide.Left?
+                        RectangleF.FromLTRB(0,sideClip.Top,sideClip.Right,sideClip.Bottom):
+                        RectangleF.FromLTRB(sideClip.Left,sideClip.Top,Math.Max(sideClip.Right,canvasWidth),sideClip.Bottom);
+                    old=g.Save();g.SetClip(sideLasers,CombineMode.Intersect);
+                    DrawInputTrack(g,track,sideClip,f,now,units,camera,sideLasers);
                     g.Restore(old);
                 }
                 DrawKnobDial(g,lanes,0,knobs.Left,Palette.Blue);DrawKnobDial(g,lanes,1,knobs.Right,Palette.Pink);
@@ -643,7 +661,7 @@ namespace VoltexScope {
         }
         // A knob is a rail across the lanes, where lasers travel: a dot at its position and an arrow while it turns.
         // Where a knob position falls across the laser range of lanes starting at left and width wide.
-        static float KnobX(float left,float width,float position){return left+width/2+(position-.5f)*PreviewHighway.LaserRange(width);}
+        static float KnobX(float left,float width,float position,bool wide=false){return left+width/2+(position-.5f)*PreviewHighway.LaserRange(width)*(wide?2:1);}
         static void DrawKnobRail(Graphics g,float left,float width,float y,KnobState knob,Color color){
             using(var rail=new Pen(Color.FromArgb(knob.Known?150:60,color)))g.DrawLine(rail,KnobX(left,width,0),y,KnobX(left,width,1),y);
             if(!knob.Position.HasValue)return;
@@ -716,7 +734,7 @@ namespace VoltexScope {
             foreach(var m in f.LaserMisses){
                 float py=y(m.Time);if(py<track.Top || py>track.Bottom)continue;
                 int side=m.Lane-6;
-                float x=Math.Max(bounds.Left+5,Math.Min(bounds.Right-5,track.Left+track.Width/2+(m.X-.5f)*PreviewHighway.LaserRange(track.Width)*camera.ScaleAt(py)));
+                float x=Math.Max(bounds.Left+5,Math.Min(bounds.Right-5,track.Left+track.Width/2+(m.X-.5f)*PreviewHighway.LaserRange(track.Width)*(m.Wide?2:1)*camera.ScaleAt(py)));
                 Color color=side==0?Palette.Blue:Palette.Pink;
                 using(var outline=new Pen(Palette.Bg,5))using(var mark=new Pen(color,2)){
                     foreach(var pen in new[]{outline,mark}){
@@ -803,10 +821,12 @@ namespace VoltexScope {
                 laserProfiles[i]=profile;
             }
         }
-        void DrawInputTrack(Graphics target,RectangleF track,RectangleF bounds,Frame f,double now,double origin,TrackProjection camera){
+        void DrawInputTrack(Graphics target,RectangleF track,RectangleF bounds,Frame f,double now,double origin,TrackProjection camera,
+            RectangleF? laserBounds=null){
             Func<double,float> y=t=>camera.Row(f.ScrollDepth(t,origin));
             LaserLightSurface light=f.Review && f.SideLasers.Length>0?GetLaserSurface(ref inputLaserSurface):null;
-            Graphics g=light==null?target:light.Begin(bounds);
+            Graphics g=light==null?target:light.Begin(laserBounds??bounds);
+            if(light!=null)g.SetClip(bounds);
             DrawGrid(g,track,LaneMargin(track.Width),f,now,y);
             if(!InputOnly)DrawJudgeGlow(g,bounds.Left,bounds.Right,y(now));
             if(light!=null){
