@@ -317,11 +317,13 @@ namespace VoltexScope {
                         bool holding=n.Time<now && (pressed&(1<<n.Lane))!=0;
                         var body=Tex(Notes+(fx?(holding?"notes_FX_long_onlp":"notes_FX_long_lp"):(holding?"notes_BT_long_onlp":"notes_BT_long_lp")));
                         float bw=fx?.98f:.46f;GL.glColor4f(1,1,1,fx?.7f:.9f);FloorQuad(body,u-bw,u+bw,Math.Max(0,v0),v1);GL.glColor4f(1,1,1,1);
-                    }else if(n.Time>=now-.01){
+                    // v 0 is the judgement line. A chip is gone the moment it reaches the line, with nothing drawn past it,
+                    // in demos and replays alike; a missed chip is marked by the replay's own miss markers.
+                    }else if(n.Time>=now){
                         float cv=vOf(n.Time);
                         if(cv<near || cv>1)continue;
                         float reach=(ChipDepth+ChipGrowth*cv)/2;
-                        FloorQuad(Tex(Notes+(fx?"notes_FX_chip":"notes_BT_chip")),u-half*.97f,u+half*.97f,cv-reach,cv+reach);
+                        FloorQuad(Tex(Notes+(fx?"notes_FX_chip":"notes_BT_chip")),u-half*.97f,u+half*.97f,Math.Max(0,cv-reach),cv+reach);
                     }
                 }
             }

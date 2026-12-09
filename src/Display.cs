@@ -523,6 +523,9 @@ namespace VoltexScope {
                     if(n.Lane>=6 || f.Review && n.Tick && (!n.Hit.HasValue || n.Feedback(f.Strict)==""))continue;
                     float py=y(n.Time);
                     if(py<top-4 || py>bottom+4)continue;
+                    // a demo hits every chip at the line, as it consumes holds there; a replay keeps passed chips under
+                    // the line, where their grades are read
+                    if(demo && py>judge)continue;
                     var head=ButtonHead(left,unit,n.Lane,py);
                     if(!n.Tick)using(var b=new SolidBrush(n.Lane>=4?Ink.FxChip:Ink.BtChip))g.FillRectangle(b,head);
                     if(f.Review && f.HideReplayLabels)continue;
