@@ -214,8 +214,11 @@ namespace VoltexScope {
             var pressed=f.ButtonMaskAt(now);
             if(f.Review && source!=null)pressed&=source.PreviewMaskAt(now);
             Add();
-            for(int lane=0;lane<6;lane++)if((pressed&1<<lane)!=0){float u=LaneU(lane),half=lane<4?.5f:1f;
-                GL.glColor4f(1,1,1,.55f);FloorQuad(Tex(Lane+"beam_gre"),u-half,u+half,0,.35f);}
+            for(int lane=0;lane<6;lane++){
+                string beam;double at;if(!LatestBeam(f,lane,now,out beam,out at))continue;
+                float u=LaneU(lane),half=lane<4?.5f:1f;
+                GL.glColor4f(1,1,1,BeamAlpha*(1-(float)((now-at)/BeamFade)));FloorQuad(Tex(beam),u-half,u+half,0,.35f);
+            }
             GL.glColor4f(1,1,1,1);Alpha();
             DrawNotes(f,now,vOf,pressed);
             DrawLasers(f,now,f.TimeAt(origin-Frame.GameLaneUnits*LaserLead/LaserReach,Frame.GameLaneUnits),laserV);
@@ -223,7 +226,7 @@ namespace VoltexScope {
             DrawLine(now);
             DrawDeck(f,now);
             DrawCursors(f,now,laserV);
-            if(!f.Review || !f.HideReplayLabels)DrawJudgements(f,now);
+            if(!f.Review || !f.HideReplayLabels)DrawJudgements(f,now,pressed);
             DrawHud(f,info,now,f.ChainAt(now));
             if(f.Review)DrawTiming(f,now);
         }
@@ -607,15 +610,49 @@ namespace VoltexScope {
                 var stand=Tex(Effect+"cursor_dai");c.Quad(stand,-40,0,19,31,fade);c.Quad(stand,40,0,19,31,fade);
             }
         }
-        void DrawJudgements(Frame f,double now){
-            Add();var used=new List<float>();
-            foreach(var n in f.Notes.Where(n=>n.Lane<6 && !n.Segment && (!n.Tick || f.Review) && n.Time<=now && n.Time>now-.5).OrderByDescending(n=>n.Time)){
+        // The grade a hit shows on the lane. A demo plays every note perfectly, which the game shows as S-CRITICAL while
+        // S-CRITICAL is displayed; a replay shows each note's own grade. Empty for a note that has not been judged.
+        static string HitGrade(Frame f,Note n){
+            if(f.MissedHeads.Contains(n))return "MISS";
+            if(!f.Review)return f.Strict?"S-CRITICAL":"CRITICAL";
+            if(!n.Hit.HasValue)return "";
+            string grade=n.DisplayGrade(f.Strict);
+            return grade.StartsWith("ERROR",StringComparison.Ordinal)?"MISS":grade;
+        }
+        // Each hit lights its lane from the judgement line up with the beam of its grade (game_lane): beam_scri is the
+        // rainbow of S-CRITICAL, beam_gre the yellow of CRITICAL, beam_goo the magenta of NEAR and beam_mis the blue of a
+        // pressed ERROR. In direct captures the lanes of an S-CRITICAL hit take a faint cyan-blue tint that is gone about
+        // a quarter second later, so a beam fades out over BeamFade from the hit. A note never pressed lights nothing.
+        const double BeamFade=.25;const float BeamAlpha=.45f;
+        bool LatestBeam(Frame f,int lane,double now,out string beam,out double at){
+            string grade="";at=now-BeamFade;
+            foreach(var n in f.Notes){
+                if(n.Lane!=lane || n.Segment || !(n.Chip || n.Tick) || f.MissedHeads.Contains(n))continue;
+                double hit=n.Hit??n.Time;if(hit>now || hit<=at)continue;
+                string g=HitGrade(f,n);if(g!=""){grade=g;at=hit;}
+            }
+            beam=Lane+(grade=="S-CRITICAL"?"beam_scri":grade=="CRITICAL"?"beam_gre":grade=="NEAR"?"beam_goo":"beam_mis");
+            return grade!="";
+        }
+        // Hit effects as in direct captures: every judged chip and hold tick bursts at the judgement line with its grade
+        // baked into the sprite. S-CRITICAL is ef_critical_S, a rainbow word over a pink hexagon (362x302), CRITICAL the
+        // yellow-green ef_critical (362x272); both bursts sit 11 px below their texture's centre, so they share one
+        // centre at one scale. A held hold also sparkles at the line with ef_long, a 30-frame loop.
+        const float HitScale=250f/362;
+        void DrawJudgements(Frame f,double now,int pressed){
+            // One effect per lane, the latest; neighbouring lanes burst side by side as in the captures.
+            Add();var used=new HashSet<int>();
+            foreach(var n in f.Notes.Where(n=>n.Lane<6 && !n.Segment && !n.Tick && n.End>n.Time && n.Time<now && now<n.End && (pressed&1<<n.Lane)!=0)){
+                var p=Floor(LaneU(n.Lane),0);float width=(n.Lane<4?362:580)*HitScale;
+                Sprite(Tex(Effect+"ef_long_"+((int)(now*60)%30).ToString("00")),p.X,p.Y,width,width*152/362);
+            }
+            foreach(var n in f.Notes.Where(n=>n.Lane<6 && (n.Chip || n.Tick) && n.Time<=now && n.Time>now-.6).OrderByDescending(n=>n.Hit??n.Time)){
                 double at=n.Hit??n.Time;if(at>now || at<now-.55)continue;
-                bool miss=f.MissedHeads.Contains(n);string grade=miss?"MISS":f.Review?n.Feedback(f.Strict):"";
-                if(f.Review && !ShowReplayLabel(n,grade))continue;
-                var p=Floor(LaneU(n.Lane),0);if(used.Any(x=>Math.Abs(x-p.X)<200))continue;used.Add(p.X);
+                string grade=HitGrade(f,n);
+                if(grade=="" || grade=="MISS" && !n.Chip)continue; // a broken hold is marked by the replay's own markers
+                if(!used.Add(n.Lane))continue;
+                var p=Floor(LaneU(n.Lane),0);
                 int frame=Math.Min(34,(int)((now-at)*60));
-                if(grade=="CRITICAL"){Alpha();Text(grade,UiSkin.Latin,30,Color.PaleGoldenrod,p.X,p.Y-128,1);Add();continue;}
                 if(grade=="MISS"){
                     var texture=ErrorTexture();var size=ErrorSize(texture,HitTimingHeight);
                     Alpha();Sprite(texture,p.X,p.Y-128,size.Width,size.Height,1-frame/40f);Add();continue;
@@ -623,7 +660,8 @@ namespace VoltexScope {
                 if(grade=="NEAR"){
                     // The top fifth of each NEAR sprite contains the baked-in word, above the hit particles.
                     Rect(Tex(Effect+"ef_near_"+frame.ToString("00")),p.X-125,p.Y-114,250,188,1,1,.2f);
-                }else Sprite(Tex(Effect+"ef_critical_"+frame.ToString("00")),p.X,p.Y-20,250,188);
+                }else if(grade=="S-CRITICAL")Sprite(Tex(Effect+"ef_critical_S_"+frame.ToString("00")),p.X,p.Y-20,362*HitScale,302*HitScale);
+                else Sprite(Tex(Effect+"ef_critical_"+frame.ToString("00")),p.X,p.Y-20,362*HitScale,272*HitScale);
             }
             Alpha();
         }
