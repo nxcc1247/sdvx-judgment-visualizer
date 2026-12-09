@@ -172,6 +172,7 @@ namespace VoltexScope {
             CheckGameGradeSnapshot();
             CheckSideLaserRibbon();
             CheckSoftwareOptions(args[0]);
+            CheckComboMessages();
             var ix=new Song{Title="IX",Id=393,SearchKey="IX TAKA"};
             var mix=new Song{Title="Powerless Mix",Id=1,SearchKey="POWERLESS MIX"};
             ix.Charts.Add(new SongChart{Kind="MXM",Level=20});ix.Charts.Add(new SongChart{Kind="NOV",Level=6});
@@ -263,6 +264,21 @@ namespace VoltexScope {
             }
             Console.WriteLine("PASS: controller mappings, chart timing, grades, knobs, estimates, IPC, fragmented plain/encrypted API, reconnect.");
         }
+        // Messages other than key presses may carry a handle or pointer in wParam that does not fit an int; the drop-down
+        // must pass them on, as a 64-bit wParam once raised OverflowException while a demo opened.
+        static void CheckComboMessages(){
+            Exception failure=null;
+            System.Threading.ThreadExceptionEventHandler caught=(s,e)=>failure=e.Exception;
+            System.Windows.Forms.Application.ThreadException+=caught;
+            try{
+                using(var combo=new GameCombo()){
+                    combo.Items.Add("A");combo.CreateControl();
+                    SendMessage(combo.Handle,0,new IntPtr(0x1234567890L),IntPtr.Zero); // WM_NULL
+                }
+            }finally{System.Windows.Forms.Application.ThreadException-=caught;}
+            Check(failure==null,"drop-down rejects a 64-bit wParam: "+(failure==null?"":failure.Message));
+        }
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window,int message,IntPtr wParam,IntPtr lParam);
         static void CheckSoftwareOptions(string temp){
             string previous=Environment.GetEnvironmentVariable("VOLTEX_REPLAY_DIR");
             string root=Path.Combine(temp,"software-settings"),folder=Path.Combine(root,"Replays");

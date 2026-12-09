@@ -313,18 +313,48 @@ namespace VoltexScope {
     }
 
     // Drop-down list with the search box's slanted cyan frame and a lime arrow. It stays a ComboBox (drop-down list), so
-    // keyboard selection, accessibility and the window tests work as before; the closed box and the items are painted here.
+    // keyboard selection, accessibility and the window tests work as before. The system list never opens: a click, F4,
+    // Alt+arrow or an expand request show this control's own list instead, so no system-styled frame flashes up.
     internal sealed class GameCombo : ComboBox {
-        bool hover;
+        bool hover,open,clickClosed;
         internal static readonly Color Panel=Color.FromArgb(10,22,30);
+        ToolStripDropDown popup;PopupList list;
         internal GameCombo(){
             DropDownStyle=ComboBoxStyle.DropDownList;DrawMode=DrawMode.OwnerDrawFixed;FlatStyle=FlatStyle.Flat;Cursor=Cursors.Hand;
             SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);
-            BackColor=Panel;ForeColor=Color.White;Chrome.Dark(this,"DarkMode_CFD");
+            BackColor=Panel;ForeColor=Color.White;
         }
+        protected override void WndProc(ref Message m){
+            const int WM_KEYDOWN=0x100,WM_SYSKEYDOWN=0x104,WM_LBUTTONDOWN=0x201,WM_LBUTTONDBLCLK=0x203,CB_SHOWDROPDOWN=0x14F;
+            if(m.Msg==WM_LBUTTONDOWN || m.Msg==WM_LBUTTONDBLCLK){
+                // a click that just closed the list (it closes on clicks outside it, this box included) does not reopen it
+                if(clickClosed)clickClosed=false;else if(Enabled){Focus();ShowList();}
+                return;
+            }
+            if(m.Msg==CB_SHOWDROPDOWN){if(m.WParam!=IntPtr.Zero)ShowList();else CloseList();m.Result=(IntPtr)1;return;}
+            // Only key messages carry a key code; other messages may carry a handle or pointer that does not fit an int.
+            long key=m.Msg==WM_KEYDOWN || m.Msg==WM_SYSKEYDOWN?m.WParam.ToInt64():0;
+            if((m.Msg==WM_KEYDOWN && key==0x73) || (m.Msg==WM_SYSKEYDOWN && (key==0x26 || key==0x28))){ShowList();return;} // F4, Alt+Up/Down
+            base.WndProc(ref m);
+        }
+        void ShowList(){
+            if(open || Items.Count==0)return;
+            if(popup==null){
+                list=new PopupList(this);
+                var host=new ToolStripControlHost(list){Padding=Padding.Empty,Margin=Padding.Empty,AutoSize=false};
+                popup=new ToolStripDropDown{Padding=Padding.Empty,Margin=Padding.Empty,AutoSize=false,DropShadowEnabled=false,Renderer=new PlainRenderer()};
+                popup.Items.Add(host);
+                popup.Closing+=(s,e)=>{if(e.CloseReason==ToolStripDropDownCloseReason.AppClicked && ClientRectangle.Contains(PointToClient(MousePosition)))clickClosed=true;};
+                popup.Closed+=delegate{open=false;Invalidate();};
+            }
+            list.Open();
+            var size=list.Size;popup.Items[0].Size=size;popup.Size=size;
+            open=true;Invalidate();
+            popup.Show(this,new Point(0,Height-1));list.Focus();
+        }
+        internal void CloseList(){if(popup!=null && popup.Visible)popup.Close();}
+        protected override void Dispose(bool disposing){if(disposing && popup!=null){popup.Dispose();popup=null;}base.Dispose(disposing);}
         protected override void OnSelectedIndexChanged(EventArgs e){Invalidate();base.OnSelectedIndexChanged(e);}
-        protected override void OnDropDown(EventArgs e){Invalidate();base.OnDropDown(e);}
-        protected override void OnDropDownClosed(EventArgs e){Invalidate();base.OnDropDownClosed(e);}
         protected override void OnMouseEnter(EventArgs e){hover=true;Invalidate();base.OnMouseEnter(e);}
         protected override void OnMouseLeave(EventArgs e){hover=false;Invalidate();base.OnMouseLeave(e);}
         protected override void OnGotFocus(EventArgs e){Invalidate();base.OnGotFocus(e);}
@@ -335,7 +365,7 @@ namespace VoltexScope {
             var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
             if(Parent!=null){var state=g.Save();g.TranslateTransform(-Left,-Top);InvokePaintBackground(Parent,new PaintEventArgs(g,Bounds));g.Restore(state);}
             else using(var b=new SolidBrush(Panel))g.FillRectangle(b,ClientRectangle);
-            bool open=DroppedDown,lit=open || hover || Focused;float h=Height;
+            bool lit=open || hover || Focused;float h=Height;
             UiSkin.Slant(g,new RectangleF(1,1,Width-3,h-3),h*.32f,Color.FromArgb(235,Panel),Color.FromArgb(lit?255:190,UiSkin.Cyan),open?1.8f:1.3f,open);
             string text=SelectedIndex>=0?GetItemText(SelectedItem):"";
             float arrow=Width-h*.72f;
@@ -346,16 +376,80 @@ namespace VoltexScope {
                 new[]{new PointF(arrow-s*1.3f,cy-s*.6f),new PointF(arrow+s*1.3f,cy-s*.6f),new PointF(arrow,cy+s*.8f)});
             if(Focused && ShowFocusCues)using(var p=new Pen(Color.FromArgb(160,UiSkin.Cyan)){DashStyle=DashStyle.Dot})g.DrawRectangle(p,h*.4f,3,Width-h*.8f,h-7);
         }
-        // Items in the open list: dark rows, the hot one framed in cyan.
-        protected override void OnDrawItem(DrawItemEventArgs e){
-            if(e.Index<0)return;
-            var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
-            bool hot=(e.State&DrawItemState.Selected)!=0;
-            using(var b=new SolidBrush(Color.FromArgb(8,16,22)))g.FillRectangle(b,e.Bounds);
-            var r=new RectangleF(e.Bounds.X+3,e.Bounds.Y+2,e.Bounds.Width-7,e.Bounds.Height-4);
-            if(hot)UiSkin.Slant(g,r,r.Height*.3f,Color.FromArgb(14,48,60),UiSkin.Cyan,1.2f);
-            UiSkin.Text(g,GetItemText(Items[e.Index]),UiSkin.Cjk,e.Bounds.Height*.5f,hot?Color.White:Color.FromArgb(210,222,228),
-                r.X+r.Width/2,r.Y+r.Height/2,1,false,hot?FontStyle.Bold:FontStyle.Regular,Math.Max(1,r.Width-8));
+
+        // The popup carries no border or background of its own; the list paints everything.
+        sealed class PlainRenderer : ToolStripRenderer {
+            protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e){using(var b=new SolidBrush(Panel))e.Graphics.FillRectangle(b,e.AffectedBounds);}
+            protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e){}
+        }
+
+        // The open list: dark rows as tall as the box's items, the chosen one framed in cyan, the one under the pointer or
+        // the keyboard lit. Up to twelve rows show; the wheel and the arrow keys scroll the rest.
+        sealed class PopupList : Control {
+            const int MaxRows=12,Pad=4;
+            readonly GameCombo owner;int hot=-1,top;
+            internal PopupList(GameCombo owner){
+                this.owner=owner;
+                SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.Selectable,true);
+                BackColor=Panel;
+            }
+            int RowHeight {get{return Math.Max(16,owner.ItemHeight);}}
+            int Shown {get{return Math.Min(MaxRows,owner.Items.Count);}}
+            internal void Open(){
+                hot=owner.SelectedIndex;top=0;Reveal(hot);
+                Size=new Size(owner.Width,Shown*RowHeight+2*Pad);
+            }
+            void Reveal(int index){
+                if(index<0)return;
+                if(index<top)top=index;else if(index>=top+Shown)top=index-Shown+1;
+            }
+            int RowAt(int y){int i=top+(y-Pad)/RowHeight;return y<Pad || i<0 || i>=owner.Items.Count || i>=top+Shown?-1:i;}
+            void Choose(int index){if(index>=0){owner.SelectedIndex=index;owner.CloseList();}}
+            protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);int i=RowAt(e.Y);if(i!=hot){hot=i;Invalidate();}}
+            protected override void OnMouseClick(MouseEventArgs e){base.OnMouseClick(e);if(e.Button==MouseButtons.Left)Choose(RowAt(e.Y));}
+            protected override void OnMouseWheel(MouseEventArgs e){
+                base.OnMouseWheel(e);
+                top=Math.Max(0,Math.Min(owner.Items.Count-Shown,top-Math.Sign(e.Delta)*3));Invalidate();
+            }
+            protected override bool IsInputKey(Keys key){
+                var k=key&Keys.KeyCode;
+                return k==Keys.Up || k==Keys.Down || k==Keys.PageUp || k==Keys.PageDown || k==Keys.Home || k==Keys.End || k==Keys.Enter || base.IsInputKey(key);
+            }
+            protected override void OnKeyDown(KeyEventArgs e){
+                base.OnKeyDown(e);
+                int last=owner.Items.Count-1,next=hot;
+                switch(e.KeyCode){
+                    case Keys.Up:next=Math.Max(0,hot-1);break;
+                    case Keys.Down:next=Math.Min(last,hot+1);break;
+                    case Keys.PageUp:next=Math.Max(0,hot-Shown);break;
+                    case Keys.PageDown:next=Math.Min(last,hot+Shown);break;
+                    case Keys.Home:next=0;break;
+                    case Keys.End:next=last;break;
+                    case Keys.Enter:Choose(hot);e.Handled=true;return;
+                    case Keys.Escape:owner.CloseList();e.Handled=true;return;
+                    default:return;
+                }
+                hot=next;Reveal(hot);Invalidate();e.Handled=true;
+            }
+            protected override void OnPaint(PaintEventArgs e){
+                var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
+                g.Clear(Color.FromArgb(8,16,22));
+                int rh=RowHeight,selected=owner.SelectedIndex;
+                for(int i=top;i<top+Shown;i++){
+                    var r=new RectangleF(5,Pad+(i-top)*rh+2,Width-(owner.Items.Count>Shown?18:11),rh-4);
+                    bool chosen=i==selected,lit=i==hot && !chosen;
+                    if(chosen)UiSkin.Slant(g,r,r.Height*.3f,Color.FromArgb(14,48,60),UiSkin.Cyan,1.4f);
+                    else if(lit)UiSkin.Slant(g,r,r.Height*.3f,Color.FromArgb(24,36,46),Color.FromArgb(120,UiSkin.Cyan),1);
+                    UiSkin.Text(g,owner.GetItemText(owner.Items[i]),UiSkin.Cjk,rh*.5f,chosen || lit?Color.White:Color.FromArgb(205,218,224),
+                        r.X+r.Width/2,r.Y+r.Height/2,1,false,chosen?FontStyle.Bold:FontStyle.Regular,Math.Max(1,r.Width-8));
+                }
+                if(owner.Items.Count>Shown){
+                    float track=Height-2*Pad,thumb=Math.Max(rh,track*Shown/owner.Items.Count),y=Pad+(track-thumb)*top/Math.Max(1,owner.Items.Count-Shown);
+                    using(var b=new SolidBrush(Color.FromArgb(40,200,220,230)))g.FillRectangle(b,Width-8,Pad,3,track);
+                    using(var b=new SolidBrush(UiSkin.Cyan))g.FillRectangle(b,Width-8,y,3,thumb);
+                }
+                using(var p=new Pen(Color.FromArgb(200,UiSkin.Cyan)))g.DrawRectangle(p,0,0,Width-1,Height-1);
+            }
         }
     }
 }
