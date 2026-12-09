@@ -359,13 +359,23 @@ namespace VoltexScope {
             }
             Alpha();
         }
-        // The laser being followed is lit as a whole, including the tail after a final slam.
+        // The laser being followed is lit as a whole, including the tail after a final slam. In direct captures a lit
+        // laser keeps the colours of the _lp texture, about a tenth brighter, with a thin halo of its edge colour: across
+        // the cyan one the centre reads about 0,125,165 and the edges 45,230,252, across the pink one 170,0,88 and
+        // 254,106,200. The light yellow edge lines of the game's _on textures do not appear there. So a lit laser is the
+        // _lp texture over a copy GlowWidth times as wide at GlowAlpha.
+        const float GlowWidth=1.3f,GlowAlpha=.1f;
+        float laserWidth=Margin;
         void DrawLaser(Frame f,double now,double atLine,Func<double,float> vOf,List<Note> segments,int first,int last){
             var end=segments[last];bool endsOnSlam=end.Time==end.End;
             bool lit=segments[first].Time<=now && (now<=end.End || endsOnSlam && vOf(end.Time)+SlamTail>0);
-            var body=Tex(GameLaser.Texture(end.Lane,false,lit));var band=Tex(GameLaser.Texture(end.Lane,true,lit));
-            float half=Margin/2,covered=float.MinValue;
+            var body=Tex(GameLaser.Texture(end.Lane,false));var band=Tex(GameLaser.Texture(end.Lane,true));
             StartMark(segments[first],vOf(segments[first].Time));
+            if(lit){laserWidth=Margin*GlowWidth;GL.glColor4f(1,1,1,GlowAlpha);LaserPath(f,atLine,vOf,segments,first,last,body,band);laserWidth=Margin;}
+            GL.glColor4f(1,1,1,1);LaserPath(f,atLine,vOf,segments,first,last,body,band);
+        }
+        void LaserPath(Frame f,double atLine,Func<double,float> vOf,List<Note> segments,int first,int last,GlTexture body,GlTexture band){
+            float half=laserWidth/2,covered=float.MinValue;
             for(int i=first;i<=last;i++){
                 var s=segments[i];float v=vOf(s.Time);
                 if(v>1)break;
@@ -438,16 +448,17 @@ namespace VoltexScope {
         }
         // A laser running along the lane from x0 at depth v0 to x1 at v1; nothing nearer than depth from is drawn.
         void Ribbon(GlTexture body,float x0,float v0,float x1,float v1,float from){
-            FloorPolygon(body,from,1,Along(x0-Margin/2,v0,x0),Along(x0+Margin/2,v0,x0),Along(x1+Margin/2,v1,x1),Along(x1-Margin/2,v1,x1));
+            float half=laserWidth/2;
+            FloorPolygon(body,from,1,Along(x0-half,v0,x0),Along(x0+half,v0,x0),Along(x1+half,v1,x1),Along(x1-half,v1,x1));
         }
         // Texture coordinates for the laser's cross profile: across a laser centred at centre, or across the depth of a
         // band from b0 to b1.
-        static Corner Along(float u,float v,float centre){return new Corner(u,v,(u-centre)/Margin+.5f,.5f);}
+        Corner Along(float u,float v,float centre){return new Corner(u,v,(u-centre)/laserWidth+.5f,.5f);}
         static Corner Across(float u,float v,float b0,float b1){return new Corner(u,v,.5f,(v-b0)/(b1-b0));}
         // Two body triangles share their diagonals with the horizontal texture. At the far lip
         // the outgoing triangle has exactly the cross section of the continuing ribbon.
         void SlamBand(GlTexture band,GlTexture body,float start,float target,float exit,float nearDepth,float farDepth){
-            float offset=target>=start?Margin/2:-Margin/2;
+            float offset=target>=start?laserWidth/2:-laserWidth/2;
             // A tight reversal may already have crossed the start by the far lip. Keep the
             // two mitres touching there so the additive faces never fold over one another.
             float farStart=offset>0?Math.Min(start,exit):Math.Max(start,exit);

@@ -11,9 +11,9 @@ namespace VoltexScope {
         // position until SlamTail. Both are lengths of the lane (0 at the judgement line, 1 at the far end).
         internal const float Width=.69f,SlamDepth=.09f,SlamTail=.19f;
         internal static float LaneX(float x,bool wide){return (x-.5f)*(4+Width)*(wide?2:1);}
-        // While a laser is being followed the game lights all of it: brighter fill and yellow edges.
-        internal static string Texture(int lane,bool slam,bool lit=false){
-            return "ver06/game_notes:notes_AD_"+(lane==6?"00":"01")+(slam?"_w_":"_h_")+(lit?"on":"lp");
+        // The ribbon (_h_) and slam band (_w_) textures; GameScene lights a followed laser by drawing them brighter.
+        internal static string Texture(int lane,bool slam){
+            return "ver06/game_notes:notes_AD_"+(lane==6?"00":"01")+(slam?"_w_":"_h_")+"lp";
         }
     }
 
