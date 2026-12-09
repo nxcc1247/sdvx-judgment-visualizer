@@ -431,7 +431,34 @@ namespace VoltexScope {
         protected override void Dispose(bool disposing){if(disposing && !released){released=true;current=null;pacer.Dispose();DisposeFonts();noteTip.Dispose();if(inputLaserSurface!=null)inputLaserSurface.Dispose();if(laserSurface!=null)laserSurface.Dispose();}base.Dispose(disposing);}
         protected override void OnPaintBackground(PaintEventArgs e){} // DrawFrame covers the entire double buffer.
         public Highway(){DoubleBuffered=true;ResizeRedraw=true;BackColor=Palette.Bg;TabStop=false;
-            pacer=new FramePacer(this);VisibleChanged+=delegate{Schedule();};}
+            pacer=new FramePacer(this);VisibleChanged+=delegate{Schedule();};StyleTip(noteTip);}
+        // The note and input details on hover: a dark panel with a cyan edge in place of the system's light tip. The
+        // first line (lane and grade, or the input) is bold; the chart time below it is muted.
+        static readonly Color TipEdge=Color.FromArgb(80,215,255);
+        static void StyleTip(ToolTip tip){
+            tip.OwnerDraw=true;
+            Func<Font> regular=()=>new Font("Microsoft YaHei UI",10f),bold=()=>new Font("Microsoft YaHei UI",10f,FontStyle.Bold);
+            tip.Popup+=(s,e)=>{
+                string[] lines=(tip.GetToolTip(e.AssociatedControl)??"").Split('\n');
+                int w=0,h=0;
+                using(var head=bold())using(var rest=regular())
+                    for(int i=0;i<lines.Length;i++){var size=TextRenderer.MeasureText(lines[i],i==0?head:rest);w=Math.Max(w,size.Width);h+=size.Height;}
+                e.ToolTipSize=new Size(w+30,h+16);
+            };
+            tip.Draw+=(s,e)=>{
+                var g=e.Graphics;var r=e.Bounds;
+                using(var b=new SolidBrush(Color.FromArgb(8,14,20)))g.FillRectangle(b,r);
+                using(var b=new SolidBrush(TipEdge))g.FillRectangle(b,r.X,r.Y,3,r.Height);
+                using(var p=new Pen(Color.FromArgb(150,TipEdge)))g.DrawRectangle(p,r.X,r.Y,r.Width-1,r.Height-1);
+                string[] lines=(e.ToolTipText??"").Split('\n');int y=r.Y+8;
+                using(var head=bold())using(var rest=regular())
+                    for(int i=0;i<lines.Length;i++){
+                        var font=i==0?head:rest;
+                        TextRenderer.DrawText(g,lines[i],font,new Point(r.X+16,y),i==0?Color.FromArgb(236,240,244):Palette.Muted,TextFormatFlags.NoPrefix);
+                        y+=TextRenderer.MeasureText(lines[i],font).Height;
+                    }
+            };
+        }
         protected override void OnPaint(PaintEventArgs e){
             try{DrawFrame(e.Graphics);}finally{pacer.Painted();}
         }

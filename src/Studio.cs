@@ -75,7 +75,7 @@ namespace VoltexScope {
         void GuardState(){
             if(guard!=null)guard.Update(GuardOptions|(Visible && !showingGame && WindowState!=FormWindowState.Minimized?WorkspaceGuard.VisibleWindow:0));
         }
-        void OpenSoftwareSettings(){using(var dialog=new SoftwareDialog())if(dialog.ShowDialog(this)==DialogResult.Abort)Close();}
+        void OpenSoftwareSettings(){using(var dialog=new SoftwareDialog()){Motion.FadeIn(dialog);if(dialog.ShowDialog(this)==DialogResult.Abort)Close();}}
         static void LoadFrameLimit(){
             try{FrameCadence.Unlimited=SoftwareOptions.Load().UnlimitedFrames;}
             catch(IOException){FrameCadence.Unlimited=false;}catch(UnauthorizedAccessException){FrameCadence.Unlimited=false;}
@@ -92,7 +92,7 @@ namespace VoltexScope {
         static string JudgeFile {get{return Path.Combine(LocalTakes.Root,"judgment.txt");}}
         static string SideFile {get{return Path.Combine(LocalTakes.Root,"input-side.txt");}}
         readonly Button play=new PlayButton();readonly GameButton overlay=new GameButton(""),save=new GameButton("");
-        readonly ChoiceStrip corner=new ChoiceStrip("悬浮窗位置",new[]{"右上","左上","右下","左下"});readonly ComboBox monitor=new ComboBox();
+        readonly ChoiceStrip corner=new ChoiceStrip("悬浮窗位置",new[]{"右上","左上","右下","左下"});readonly GameCombo monitor=new GameCombo();
         readonly Timer timer=new Timer();
         Chart chart=Chart.Empty;
         bool Reviewing {get{return chart.Replay || chart.Estimated;}}
@@ -200,7 +200,7 @@ namespace VoltexScope {
             int parent;if(args.Length==2 && args[0]=="--workspace-guard" && int.TryParse(args[1],out parent)){WorkspaceGuard.Run(parent);return;}
             if(args.Length==1 && args[0]=="--detect-library"){Environment.ExitCode=Library.DiscoverRoot(System.Threading.CancellationToken.None)==null?1:0;return;}
             if(args.Length==2 && args[0]=="--software-maintenance"){
-                try{BackgroundTask.Configure(args[1]);}catch(Exception e){MessageBox.Show(e.Message,"软件维护");Environment.ExitCode=1;}return;
+                try{BackgroundTask.Configure(args[1]);}catch(Exception e){GameMessage.Show(null,"软件维护",e.Message);Environment.ExitCode=1;}return;
             }
             SetProcessDPIAware();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
             int gameId,generation;if(args.Length==3 && args[0]=="--native-workbench" && int.TryParse(args[1],out gameId) && int.TryParse(args[2],out generation)){NativeDesk.Run(gameId,generation);return;}
@@ -271,9 +271,8 @@ namespace VoltexScope {
             StyleButton(save,"保存到本机",delegate{SaveLocal();});
             StyleButton(eventsButton,"按键明细 / 定位",delegate{ShowActions();});
             StyleButton(overlay,"打开悬浮窗",delegate{ToggleHud();});
-            monitor.DropDownStyle=ComboBoxStyle.DropDownList;monitor.AccessibleName="悬浮窗显示器";
+            monitor.AccessibleName="悬浮窗显示器";
             monitor.Items.AddRange(Screen.AllScreens.Select((s,i)=>"显示器 "+(i+1)+(s.Primary?"（主）":"")).ToArray());monitor.SelectedIndex=0;
-            monitor.BackColor=Color.FromArgb(18,30,36);monitor.ForeColor=Color.White;Chrome.Dark(monitor,"DarkMode_CFD");
             StyleButton(play,"暂停",delegate{TogglePlay();});
             seek.ScrubbingChanged+=ScrubPlayback;
             seek.ValueChanged+=delegate{if(!adjusting)Seek(timelineStart+(Duration-timelineStart)*seek.Value/seek.Maximum);};
@@ -415,14 +414,9 @@ namespace VoltexScope {
         void ShowActions(){
             if(chart.Actions.Count==0)return;
             if(running)TogglePlay();
-            using(var f=new Form{Text="本局按键明细",Size=new Size(570,600),StartPosition=FormStartPosition.CenterParent,Font=Font}){
-                var list=new ListBox{Dock=DockStyle.Fill,IntegralHeight=false};
-                var filter=new CheckBox{Dock=DockStyle.Top,Height=32,Text="只看多按和长条异常"};
-                var jump=new Button{Dock=DockStyle.Bottom,Text="定位到选中操作",Height=36};
-                Action show=delegate{list.BeginUpdate();list.Items.Clear();list.Items.AddRange(chart.Actions.Where(a=>!filter.Checked || a.Problem).ToArray());list.EndUpdate();};
-                Action go=delegate{var a=list.SelectedItem as KeyAction;if(a!=null){Seek(a.Time);UpdateView();f.Close();}};
-                filter.CheckedChanged+=delegate{show();};jump.Click+=delegate{go();};list.DoubleClick+=delegate{go();};
-                f.Controls.Add(list);f.Controls.Add(filter);f.Controls.Add(jump);show();Motion.FadeIn(f);f.ShowDialog(this);
+            using(var f=new KeyLogDialog(chart.Actions)){
+                Motion.FadeIn(f);
+                if(f.ShowDialog(this)==DialogResult.OK && f.Chosen!=null){Seek(f.Chosen.Time);UpdateView();}
             }
         }
         static void StyleButton(Button b,string text,EventHandler action){
@@ -470,7 +464,7 @@ namespace VoltexScope {
                 if(sectionOnly)open();
                 else Transition(new ShutterCard{Title=song.Title,Artist=song.Artist??"",Kind=selection.Kind,
                     Level=selection.Level>0?selection.Level.ToString("0.#",System.Globalization.CultureInfo.InvariantCulture):""},open);
-            }catch(Exception e){MessageBox.Show(this,e.Message,"载入曲目失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+            }catch(Exception e){GameMessage.Show(this,"载入曲目失败",e.Message);}
         }
         void OpenSectionPreview(Song song,SongChart selection){
             if(chart.Measures.Length<2){message="这份谱面缺少小节时间。";return;}
@@ -490,7 +484,7 @@ namespace VoltexScope {
             try{c=privateTake?LocalTakes.Open(file):Readers.Load(file);}
             catch(Exception e){
                 if(privateTake){unreadableTakes[file]=e.Message;message="回放无法读取："+e.Message;}
-                else MessageBox.Show(this,e.Message,"打开失败",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                else GameMessage.Show(this,"打开失败",e.Message);
                 return false;
             }
             unreadableTakes.Remove(file);
@@ -627,27 +621,7 @@ namespace VoltexScope {
                 LocalTakes.MigrateLast();
                 var paths=LocalTakes.List();
                 if(paths.Length==0){message="还没有本机回放。启用自动录制后，在游戏里完成一局即可查看。";UpdateView();return;}
-                using(var f=new Form{Text="我的回放",Size=new Size(510,400),StartPosition=FormStartPosition.CenterParent,Font=Font}){
-                    var list=new ListBox{Dock=DockStyle.Fill,HorizontalScrollbar=true};
-                    Func<string,string> label=p=>(unreadableTakes.ContainsKey(p)?"[无法读取] ":"")+LocalTakes.DisplayName(p);
-                    var detail=new Label{Dock=DockStyle.Bottom,Height=46};
-                    var open=new Button{Dock=DockStyle.Bottom,Height=36,Text="观看回放"};
-                    Action select=delegate{
-                        if(list.SelectedIndex<0)return;
-                        string error;bool failed=unreadableTakes.TryGetValue(paths[list.SelectedIndex],out error);
-                        detail.Text=failed?error:unreadableTakes.ContainsKey(paths[0])?"最近一局无法读取，可以选择其他回放。":"";
-                        open.Text=failed?"重试这条回放":"观看回放";
-                    };
-                    list.Items.AddRange(paths.Select(label).ToArray());list.SelectedIndexChanged+=delegate{select();};
-                    list.SelectedIndex=Math.Max(0,Array.FindIndex(paths,p=>!unreadableTakes.ContainsKey(p)));
-                    open.Click+=delegate{
-                        int index=list.SelectedIndex;if(index<0)return;
-                        if(LoadPath(paths[index],true,true)){f.DialogResult=DialogResult.OK;return;}
-                        list.Items[index]=label(paths[index]);select();
-                    };
-                    f.Controls.Add(list);f.Controls.Add(detail);f.Controls.Add(open);f.AcceptButton=open;list.DoubleClick+=delegate{open.PerformClick();};
-                    Motion.FadeIn(f);f.ShowDialog(this);
-                }
+                using(var f=new ReplayListDialog(paths,unreadableTakes,p=>LoadPath(p,true,true))){Motion.FadeIn(f);f.ShowDialog(this);}
             }catch(Exception e){message="无法读取本机回放："+e.Message;}finally{choosingTake=false;}
         }
         uint foregroundPid;

@@ -9,8 +9,15 @@ namespace VoltexScope {
         readonly string alias="voltex"+Guid.NewGuid().ToString("N");
         string temporary;
         bool opened;
+        int volume=100;
         public double Length {get;private set;}
         public bool IsOpen {get{return opened;}}
+        // 0–100 %, applied to the open track and to every track opened later. Full volume unless a caller sets it.
+        public int Volume {
+            get{return volume;}
+            set{volume=Math.Max(0,Math.Min(100,value));if(opened)ApplyVolume();}
+        }
+        void ApplyVolume(){Command("setaudio "+alias+" volume to "+volume*10);} // MCI volume runs from 0 to 1000
         [DllImport("winmm.dll",CharSet=CharSet.Unicode)]
         static extern int mciSendString(string command,StringBuilder result,int size,IntPtr callback);
         [DllImport("winmm.dll",CharSet=CharSet.Unicode)]
@@ -50,6 +57,7 @@ namespace VoltexScope {
                 }
                 Command("open \""+file+"\" type MPEGVideo alias "+alias);opened=true;
                 Command("set "+alias+" time format milliseconds");
+                if(volume<100)ApplyVolume();
                 Length=double.Parse(Command("status "+alias+" length"),CultureInfo.InvariantCulture)/1000;
                 if(Length<=0)throw new IOException("音轨长度无效。");
             }catch{Dispose();throw;}

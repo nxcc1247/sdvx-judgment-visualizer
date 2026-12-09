@@ -267,17 +267,23 @@ namespace VoltexScope {
             string root=Path.Combine(temp,"software-settings"),folder=Path.Combine(root,"Replays");
             Directory.CreateDirectory(folder);Environment.SetEnvironmentVariable("VOLTEX_REPLAY_DIR",root);
             try{
-                var options=SoftwareOptions.Load();Check(options.RecordReplay && !options.OpenWithGame && options.ReplayLimit==0 && !options.UnlimitedFrames,"factory software options");
+                var options=SoftwareOptions.Load();Check(options.RecordReplay && !options.OpenWithGame && options.ReplayLimit==0 && !options.UnlimitedFrames &&
+                    options.PreviewVolume==50,"factory software options");
                 foreach(string legacy in new[]{"recordReplay=1","frameLimit=invalid"}){
                     File.WriteAllText(Path.Combine(root,"software-options.txt"),legacy);
                     Check(!SoftwareOptions.Load().UnlimitedFrames,"old and invalid frame settings default to 120");
+                }
+                foreach(string invalid in new[]{"previewVolume=300","previewVolume=-5","previewVolume=x"}){
+                    File.WriteAllText(Path.Combine(root,"software-options.txt"),invalid);
+                    Check(SoftwareOptions.Load().PreviewVolume==50,"invalid preview volume falls back to half");
                 }
                 for(int i=0;i<55;i++)File.WriteAllText(Path.Combine(folder,i.ToString("D3")+".take"),"fixture");
                 LocalTakes.TrimToLimit();Check(LocalTakes.List().Length==55,"unlimited by default");
                 options.OpenWithGame=true;options.RecordReplay=false;
                 foreach(int cap in new[]{50,20}){
-                    options.UnlimitedFrames=cap==50;options.ReplayLimit=cap;options.Save();var read=SoftwareOptions.Load();
-                    Check(read.OpenWithGame && !read.RecordReplay && read.ReplayLimit==cap && read.UnlimitedFrames==options.UnlimitedFrames,"software settings round trip");
+                    options.UnlimitedFrames=cap==50;options.ReplayLimit=cap;options.PreviewVolume=cap==50?0:85;options.Save();var read=SoftwareOptions.Load();
+                    Check(read.OpenWithGame && !read.RecordReplay && read.ReplayLimit==cap && read.UnlimitedFrames==options.UnlimitedFrames &&
+                        read.PreviewVolume==options.PreviewVolume,"software settings round trip");
                     LocalTakes.TrimToLimit();
                     Check(LocalTakes.List().Length==cap && Path.GetFileName(LocalTakes.List().Last())==(55-cap).ToString("D3")+".take","keep most recent saves");
                 }
@@ -419,7 +425,7 @@ namespace VoltexScope {
                             if(!retry)Check(apply.Text=="重试写入" && box.Summary.Contains("LayeredFS"),"failure reason and retry");
                         }
                         Check(apply.Text=="切到游戏" && box.Summary.Contains("1–8") && Descendants(box).Any(c=>c.Text.Contains("LEVEL 1")),"successful apply retains range and game steps");
-                        Descendants(box).OfType<System.Windows.Forms.NumericUpDown>().Single(n=>n.AccessibleName=="结束小节").Value=7;
+                        Descendants(box).OfType<BarStepper>().Single(n=>n.AccessibleName=="结束小节").Value=7;
                         Check(apply.Text=="应用到游戏" && box.Summary==null,"changed range can be applied again");
                     }catch(Exception e){failure=e;}finally{box.Close();}
                 };

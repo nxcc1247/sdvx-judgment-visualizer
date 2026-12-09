@@ -4,57 +4,45 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace VoltexScope {
-    internal sealed class PracticeDialog : Form {
+    // Bar range for the section demo and, in game practice, writing that section into the game's practice song.
+    // Two steppers for the first and last bar, the range's time, and the write status with the next steps.
+    internal sealed class PracticeDialog : GameDialog {
         readonly string root;
         readonly Song song;
         readonly SongChart selection;
         readonly Chart chart;
-        readonly NumericUpDown first=new NumericUpDown(),last=new NumericUpDown();
-        readonly Label time=Line(),status,hint;
-        readonly Button preview=new Button(),done=new Button(),apply;
+        readonly BarStepper first=new BarStepper("开始小节"),last=new BarStepper("结束小节（含）"){AccessibleName="结束小节"};
+        readonly FieldLabel time=new FieldLabel(""){Color=Color.White,TextSize=17};
+        readonly WrapLabel status,hint;
+        readonly GameButton preview,done=new GameButton("关闭"),apply;
         bool applied;string nextStep;
         internal bool Writing {get;private set;}
         internal string Summary {get;private set;}
-        internal int First {get{return (int)first.Value;}}
-        internal int Last {get{return (int)last.Value;}}
+        internal int First {get{return first.Value;}}
+        internal int Last {get{return last.Value;}}
+        const float BoxWidth=560,Side=24;
+        static readonly Color Pending=Color.FromArgb(255,214,120);
 
-        static Label Line(){return new Label{Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true};}
-        internal PracticeDialog(string root,Song song,SongChart selection,Chart chart,Font font,bool gamePractice=false){
+        // font is kept for callers; the dialog sets its own scaled face.
+        internal PracticeDialog(string root,Song song,SongChart selection,Chart chart,Font font,bool gamePractice=false)
+            :base(gamePractice?"PRACTICE":"SECTION",gamePractice?"游戏内片段练习":"片段演示",BoxWidth,gamePractice?384:312){
             this.root=root;this.song=song;this.selection=selection;this.chart=chart;
-            Text=gamePractice?"游戏内片段练习":"片段演示";Font=font;ClientSize=new Size(522,gamePractice?285:190);
-            FormBorderStyle=FormBorderStyle.FixedDialog;StartPosition=FormStartPosition.CenterParent;
-            MinimizeBox=false;MaximizeBox=false;ShowInTaskbar=false;
-            var grid=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=gamePractice?7:5,Padding=new Padding(14)};
-            for(int i=0;i<2;i++)grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));
-            foreach(int height in new[]{32,23,33,26})grid.RowStyles.Add(new RowStyle(SizeType.Absolute,height));
-            if(gamePractice){
-                grid.RowStyles.Add(new RowStyle(SizeType.Absolute,35));grid.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-            }
-            grid.RowStyles.Add(new RowStyle(SizeType.Absolute,37));
-            var title=Line();title.Text=song.Title+" · "+selection;grid.Controls.Add(title,0,0);grid.SetColumnSpan(title,2);
+            float half=(BoxWidth-2*Side-16)/2;
+            Add(first,Side,102,half,80);Add(last,Side+half+16,102,half,80);
+            Add(time,Side,190,BoxWidth-2*Side,32);
             int bars=chart.Measures.Length-1;
-            foreach(var field in new[]{first,last}){
-                field.Minimum=1;field.Maximum=bars;field.Dock=DockStyle.Fill;
-                field.AccessibleName=field==first?"开始小节":"结束小节";
-                int column=field==first?0:1;var label=Line();label.Text=column==0?"开始小节":"结束小节（含）";
-                grid.Controls.Add(label,column,1);grid.Controls.Add(field,column,2);
-            }
+            foreach(var field in new[]{first,last}){field.Minimum=1;field.Maximum=bars;}
             last.Value=Math.Min(8,bars);
-            grid.Controls.Add(time,0,3);grid.SetColumnSpan(time,2);
+            Footer=true;
+            preview=new GameButton("演示此段",gamePractice?GameButtonLook.Lamp:GameButtonLook.Primary){DialogResult=DialogResult.Retry};
+            done.DialogResult=DialogResult.Cancel;CancelButton=done;
             if(gamePractice){
-                status=Line();hint=Line();apply=new Button();
-                status.Font=new Font(font,FontStyle.Bold);
-                grid.Controls.Add(status,0,4);grid.SetColumnSpan(status,2);
-                grid.Controls.Add(hint,0,5);grid.SetColumnSpan(hint,2);
+                status=new WrapLabel(""){Bold=true,TextSize=16};hint=new WrapLabel(""){TextSize=14};apply=new GameButton("应用到游戏",GameButtonLook.Primary);
+                Add(status,Side,226,BoxWidth-2*Side,26);Add(hint,Side,254,BoxWidth-2*Side,48);
+                Add(preview,Side,FooterTop+14,150,44);Add(done,BoxWidth-Side-170-12-110,FooterTop+14,110,44);Add(apply,BoxWidth-Side-170,FooterTop+12,170,48);
+            }else{
+                Add(done,BoxWidth-Side-170-12-110,FooterTop+14,110,44);Add(preview,BoxWidth-Side-170,FooterTop+12,170,48);
             }
-            var buttons=gamePractice?new[]{preview,apply,done}:new[]{preview,done};
-            var actions=new TableLayoutPanel{ColumnCount=buttons.Length,RowCount=1,Dock=DockStyle.Fill,Margin=Padding.Empty};
-            foreach(var b in buttons){
-                actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100f/buttons.Length));b.Dock=DockStyle.Fill;actions.Controls.Add(b);
-            }
-            preview.Text="演示此段";preview.DialogResult=DialogResult.Retry;
-            done.Text="关闭";done.DialogResult=DialogResult.Cancel;CancelButton=done;
-            grid.Controls.Add(actions,0,grid.RowCount-1);grid.SetColumnSpan(actions,2);Controls.Add(grid);
             first.ValueChanged+=delegate{last.Minimum=first.Value;EditRange();};
             last.ValueChanged+=delegate{EditRange();};
             if(apply!=null)apply.Click+=async delegate{
@@ -67,23 +55,30 @@ namespace VoltexScope {
             };
             EditRange();
         }
+        void Add(Control c,float x,float y,float w,float h){Controls.Add(c);Place(c,x,y,w,h);}
+        // The chart: its difficulty plate and the song title.
+        protected override void PaintContent(Graphics g){
+            UiSkin.KindPlate(g,selection.Kind,selection.Level,new RectangleF(Side,62,118,30));
+            UiSkin.Text(g,song.Title,UiSkin.Title,22,Color.White,Side+130,77,0,true,FontStyle.Regular,BoxWidth-2*Side-130);
+        }
+        void SetStatus(string text,Color color){status.Text=text;status.Color=color;status.Invalidate();}
         void EditRange(){
             time.Text=Chart.Clock(chart.Measures[First-1])+"  —  "+Chart.Clock(chart.Measures[Last]);
             if(apply==null)return;
             applied=false;Summary=null;apply.Text="应用到游戏";
-            status.Text="待写入";hint.Text="片段会写入游戏曲目 "+PracticeSlot.Title+"。";
+            SetStatus("待写入",Pending);hint.Text="片段会写入游戏曲目 "+PracticeSlot.Title+"。";
         }
         async Task Publish(){
             if(Writing)return;
             int from=First,to=Last;Writing=true;
             first.Enabled=last.Enabled=preview.Enabled=apply.Enabled=done.Enabled=false;
-            apply.Text="正在写入…";status.Text="正在准备谱面…";hint.Text="";
+            apply.Text="正在写入…";SetStatus("正在准备谱面…",UiSkin.Cyan);hint.Text="";
             IProgress<string> progress=new Progress<string>(s=>{if(Writing && !IsDisposed)status.Text=s;});
             try{
                 bool created=await Task.Run(()=>PracticeSlot.Apply(root,song,selection,chart,from,to,progress.Report));
                 if(IsDisposed)return;
                 applied=true;Summary=song.Title+" · "+selection+" · 第 "+from+"–"+to+" 小节已写入";
-                status.Text="第 "+from+"–"+to+" 小节已写入游戏曲库";apply.Text="切到游戏";
+                SetStatus("第 "+from+"–"+to+" 小节已写入游戏曲库",UiSkin.Lime);apply.Text="切到游戏";
                 bool running=GameWorkspace.GameWindow(root)!=IntPtr.Zero;
                 bool? indexed=running && !created?await Task.Run(()=>PracticeSlot.InMergedIndex(root)):(bool?)null;
                 if(IsDisposed)return;
@@ -93,7 +88,7 @@ namespace VoltexScope {
                 hint.Text=nextStep;
             }catch(Exception e){
                 if(IsDisposed)return;
-                applied=false;status.Text="写入失败";hint.Text=e.Message;Summary=status.Text+" · "+e.Message;apply.Text="重试写入";
+                applied=false;SetStatus("写入失败",UiSkin.Danger);hint.Text=e.Message;Summary=status.Text+" · "+e.Message;apply.Text="重试写入";
             }finally{
                 Writing=false;
                 if(!IsDisposed)first.Enabled=last.Enabled=preview.Enabled=apply.Enabled=done.Enabled=true;

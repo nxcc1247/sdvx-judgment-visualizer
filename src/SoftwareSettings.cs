@@ -12,6 +12,9 @@ namespace VoltexScope {
     internal sealed class SoftwareOptions {
         internal bool OpenWithGame, RecordReplay=true, UnlimitedFrames;
         internal int ReplayLimit;
+        // Song select preview volume in percent; half by default, so the first preview does not start at full volume.
+        internal int PreviewVolume=50;
+        const string VolumeKey="previewVolume=";
         static string FileName {get{return Path.Combine(LocalTakes.Root,"software-options.txt");}}
         internal static SoftwareOptions Load(){
             var result=new SoftwareOptions();
@@ -21,12 +24,15 @@ namespace VoltexScope {
                 if(line=="replayLimit=20")result.ReplayLimit=20;
                 if(line=="replayLimit=50")result.ReplayLimit=50;
                 if(line=="frameLimit=0")result.UnlimitedFrames=true;
+                int volume;
+                if(line.StartsWith(VolumeKey,StringComparison.Ordinal) && int.TryParse(line.Substring(VolumeKey.Length),System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture,out volume) && volume<=100)result.PreviewVolume=volume;
             }}catch(DirectoryNotFoundException){}catch(FileNotFoundException){}
             return result;
         }
         internal void Save(){
             WriteSettings(FileName,new[]{"openWithGame="+(OpenWithGame?"1":"0"),"recordReplay="+(RecordReplay?"1":"0"),"replayLimit="+ReplayLimit,
-                    "frameLimit="+(UnlimitedFrames?"0":"120")});
+                    "frameLimit="+(UnlimitedFrames?"0":"120"),VolumeKey+Math.Max(0,Math.Min(100,PreviewVolume))});
         }
         internal static void WriteSettings(string dest,string[] lines){
             Directory.CreateDirectory(Path.GetDirectoryName(dest));
@@ -94,40 +100,46 @@ namespace VoltexScope {
         }
     }
 
-    internal sealed class SoftwareDialog : Form {
-        readonly CheckBox login=new CheckBox{Text="登录 Windows 时启动后台",AutoSize=true};
-        readonly CheckBox open=new CheckBox{Text="启动 SDVX 时将工作台打开到任务栏",AutoSize=true};
-        readonly CheckBox record=new CheckBox{Text="每局自动录制判定回放",AutoSize=true};
-        readonly Label status=new Label{AutoSize=true,MaximumSize=new Size(440,0)};
-        readonly Button apply=new Button{Text="保存设置",AutoSize=true},repair=new Button{Text="安装 / 修复后台",AutoSize=true},remove=new Button{Text="完整卸载…",AutoSize=true};
-        readonly Button defaults=new Button{Text="恢复出厂设置…",AutoSize=true};
-        readonly ComboBox retention=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,AccessibleName="回放保留数量",Width=150};
-        readonly RadioButton capped=new RadioButton{Text="120 帧",AutoSize=true},unlimited=new RadioButton{Text="无上限",AutoSize=true};
+    // Background, replay and display settings in groups, with the maintenance actions kept apart in red. Design 640 x 640.
+    internal sealed class SoftwareDialog : GameDialog {
+        readonly ToggleSwitch login=new ToggleSwitch("登录 Windows 时启动后台");
+        readonly ToggleSwitch open=new ToggleSwitch("启动 SDVX 时将工作台打开到任务栏");
+        readonly ToggleSwitch record=new ToggleSwitch("每局自动录制判定回放");
+        readonly WrapLabel status=new WrapLabel(""){Color=Color.FromArgb(220,228,232)};
+        readonly GameButton apply=new GameButton("保存设置",GameButtonLook.Primary),close=new GameButton("关闭"){DialogResult=DialogResult.Cancel},
+            repair=new GameButton("安装 / 修复后台"),remove=new GameButton("完整卸载…",GameButtonLook.Danger),
+            defaults=new GameButton("恢复出厂设置…",GameButtonLook.Danger);
+        readonly ChoiceStrip retention=new ChoiceStrip("回放保留数量",new[]{"全部保留","最近 50 局","最近 20 局"});
+        readonly ChoiceStrip frames=new ChoiceStrip("工作台帧数限制",new[]{"120 帧","无上限"});
         int taskState; bool busy;
-        internal SoftwareDialog(){
-            Text="软件设置";StartPosition=FormStartPosition.CenterParent;FormBorderStyle=FormBorderStyle.FixedDialog;
-            MinimizeBox=MaximizeBox=false;ShowInTaskbar=false;AutoScaleMode=AutoScaleMode.Dpi;AutoSize=true;AutoSizeMode=AutoSizeMode.GrowAndShrink;
-            BackColor=Palette.Bg;ForeColor=Palette.Text;Font=new Font("Microsoft YaHei UI",10);
-            var panel=new TableLayoutPanel{AutoSize=true,ColumnCount=1,Padding=new Padding(20),Dock=DockStyle.Fill};
-            Controls.Add(panel);
-            foreach(Control c in new Control[]{login,open,record,status}){c.Margin=new Padding(3,5,3,7);panel.Controls.Add(c);}
-            var limits=new FlowLayoutPanel{AutoSize=true,WrapContents=false};
-            limits.Controls.Add(new Label{Text="回放保留数量",AutoSize=true,Anchor=AnchorStyles.Left});
-            retention.Items.AddRange(new[]{"全部保留","最近 50 局","最近 20 局"});limits.Controls.Add(retention);panel.Controls.Add(limits);
-            var frames=new FlowLayoutPanel{AutoSize=true,WrapContents=false,AccessibleName="工作台帧数限制"};
-            frames.Controls.Add(new Label{Text="帧数限制",AutoSize=true,Anchor=AnchorStyles.Left});
-            frames.Controls.Add(capped);frames.Controls.Add(unlimited);panel.Controls.Add(frames);
-            var actions=new FlowLayoutPanel{AutoSize=true,WrapContents=false,Margin=new Padding(0,10,0,0)};
-            foreach(var b in new[]{apply,defaults,repair,remove}){b.FlatStyle=FlatStyle.Flat;b.BackColor=Palette.Panel;actions.Controls.Add(b);}
-            panel.Controls.Add(actions);AcceptButton=apply;
+        const float Side=24,Inner=640-2*Side;
+        internal SoftwareDialog():base("SETTINGS","软件设置",640,640){
+            Section("BACKGROUND","后台",64);
+            Add(status,Side+2,100,Inner-2,40);
+            Add(login,Side,144,Inner,30);Add(open,Side,184,Inner,30);Add(record,Side,224,Inner,30);
+            Section("REPLAY","回放",272);
+            Add(new FieldLabel("保留数量"){Color=Color.White,TextSize=16},Side,312,110,40);Add(retention,Side+116,312,Inner-116,40);
+            Section("DISPLAY","显示",368);
+            Add(new FieldLabel("帧数限制"){Color=Color.White,TextSize=16},Side,408,110,40);Add(frames,Side+116,408,(Inner-116)*2/3f,40);
+            Section("MAINTENANCE","维护",464);
+            float bw=(Inner-24)/3;
+            Add(repair,Side,500,bw,44);Add(defaults,Side+bw+12,500,bw,44);Add(remove,Side+2*(bw+12),500,bw,44);
+            Footer=true;
+            Add(close,640-Side-170-12-120,FooterTop+14,120,44);Add(apply,640-Side-170,FooterTop+12,170,48);
+            AcceptButton=apply;CancelButton=close;
             var options=SoftwareOptions.Load();open.Checked=options.OpenWithGame;record.Checked=options.RecordReplay;retention.SelectedIndex=options.ReplayLimit==20?2:options.ReplayLimit==50?1:0;
-            unlimited.Checked=options.UnlimitedFrames;capped.Checked=!options.UnlimitedFrames;
+            frames.SelectedIndex=options.UnlimitedFrames?1:0;
             RefreshStatus();
             defaults.Click+=async delegate{await Maintain(false);};
             apply.Click+=async delegate{await Change("save");};
             repair.Click+=async delegate{await Change("repair");};
             remove.Click+=async delegate{await Maintain(true);};
             FormClosing+=delegate(object sender,FormClosingEventArgs e){if(busy)e.Cancel=true;};
+        }
+        void Add(Control c,float x,float y,float w,float h){Controls.Add(c);Place(c,x,y,w,h);}
+        // Section heading at four fifths of the page size, so a dialog's groups sit below its own title.
+        void Section(string english,string chinese,float y){
+            var title=new SectionTitle(english,chinese);Add(title,Side,y,Inner,30);title.SetScale(K*.8f);
         }
         void RefreshStatus(){
             try{taskState=BackgroundTask.State();login.Checked=taskState==1;
@@ -138,47 +150,47 @@ namespace VoltexScope {
         async Task Maintain(bool uninstall){
             if(busy)return;
             string title=uninstall?"完整卸载工作台":"恢复出厂设置";
-            using(var confirm=new Form{Text=title,StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink}){
-                var layout=new FlowLayoutPanel{AutoSize=true,FlowDirection=FlowDirection.TopDown,WrapContents=false,Padding=new Padding(16)};
-                var keep=new CheckBox{Text="保留我的回放和回放使用的练习音频",Checked=true,AutoSize=true};
-                var ok=new Button{Text=uninstall?"确认卸载":"确认恢复",DialogResult=DialogResult.OK,AutoSize=true};
-                var cancel=new Button{Text="取消",DialogResult=DialogResult.Cancel,AutoSize=true};
-                var row=new FlowLayoutPanel{AutoSize=true};row.Controls.Add(cancel);row.Controls.Add(ok);
-                layout.Controls.Add(new Label{AutoSize=true,MaximumSize=new Size(400,0),Text=uninstall?"将退出工作台，移除程序、后台联动和本机设置。":"将退出工作台，移除后台联动并重置全部软件设置，然后重新打开。"});
-                layout.Controls.Add(keep);layout.Controls.Add(row);confirm.Controls.Add(layout);confirm.CancelButton=cancel;confirm.AcceptButton=cancel;
-                if(confirm.ShowDialog(this)!=DialogResult.OK)return;
-                if(!keep.Checked && MessageBox.Show(this,"永久删除本机所有回放及其练习音频？","删除回放",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
-                busy=true;Enabled=false;
-                try{
-                    Maintenance.Preflight();
-                    if(BackgroundTask.State()>=0)await BackgroundTask.Manage("remove");
-                    else GameWorkspace.StopBackground();
-                    Maintenance.RestoreGameOptions();
-                    if(Maintenance.PendingFilters)await BackgroundTask.Manage("cleanup-filters");
-                    Maintenance.Launch(uninstall,keep.Checked);busy=false;DialogResult=DialogResult.Abort;
-                }catch(Exception e){status.Text=e.Message;}finally{busy=false;Enabled=true;}
+            // The switch belongs to the confirmation box and is disposed with it; its state is read right after.
+            bool keepReplays;
+            using(var keep=new ToggleSwitch("保留我的回放和回放使用的练习音频"){Checked=true}){
+                if(GameMessage.Ask(this,title,uninstall?"将退出工作台，移除程序、后台联动和本机设置。":"将退出工作台，移除后台联动并重置全部软件设置，然后重新打开。",
+                    DialogTone.Caution,uninstall?"确认卸载":"确认恢复","取消",true,keep)!=DialogResult.OK)return;
+                keepReplays=keep.Checked;
             }
+            if(!keepReplays && GameMessage.Ask(this,"删除回放","永久删除本机所有回放及其练习音频？",DialogTone.Caution,"永久删除","取消",true,null)!=DialogResult.OK)return;
+            busy=true;Enabled=false;
+            try{
+                Maintenance.Preflight();
+                if(BackgroundTask.State()>=0)await BackgroundTask.Manage("remove");
+                else GameWorkspace.StopBackground();
+                Maintenance.RestoreGameOptions();
+                if(Maintenance.PendingFilters)await BackgroundTask.Manage("cleanup-filters");
+                Maintenance.Launch(uninstall,keepReplays);busy=false;DialogResult=DialogResult.Abort;
+            }catch(Exception e){status.Text=e.Message;}finally{busy=false;Enabled=true;}
         }
         async Task Change(string action){
             if(busy)return;busy=true;
-            var controls=new Control[]{apply,defaults,repair,remove,open,record,login,retention,capped,unlimited};
+            var controls=new Control[]{apply,defaults,repair,remove,open,record,login,retention,frames};
             foreach(var c in controls)c.Enabled=false;
             string message="";
             try{
                 int limit=retention.SelectedIndex==2?20:retention.SelectedIndex==1?50:0;
+                bool unlimited=frames.SelectedIndex==1;
                 var previous=SoftwareOptions.Load();
-                bool frameOnly=action=="save" && previous.UnlimitedFrames!=unlimited.Checked && previous.ReplayLimit==limit &&
+                bool frameOnly=action=="save" && previous.UnlimitedFrames!=unlimited && previous.ReplayLimit==limit &&
                     previous.RecordReplay==record.Checked && previous.OpenWithGame==open.Checked && login.Checked==(taskState==1);
                 if(!frameOnly){
                     int extra=limit==0?0:Math.Max(0,LocalTakes.List().Length-limit);
-                    if(extra>0 && MessageBox.Show(this,"保存后会永久删除最早的 "+extra+" 局回放，继续吗？","回放保留数量",MessageBoxButtons.OKCancel,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.OK)return;
+                    if(extra>0 && GameMessage.Ask(this,"回放保留数量","保存后会永久删除最早的 "+extra+" 局回放，继续吗？",DialogTone.Caution,"继续保存","取消",true,null)!=DialogResult.OK)return;
                     bool needBackground=login.Checked || open.Checked || record.Checked;
                     if(action=="repair" || (taskState>=0 && (taskState==1)!=login.Checked) || (taskState==-1 && needBackground)
                         || (taskState>=0 && needBackground && !GameWorkspace.BackgroundRunning()))
                         await BackgroundTask.Manage(login.Checked?"logon":"manual");
                 }
-                new SoftwareOptions{OpenWithGame=open.Checked,RecordReplay=record.Checked,ReplayLimit=limit,UnlimitedFrames=unlimited.Checked}.Save();
-                FrameCadence.Unlimited=unlimited.Checked;
+                // settings this dialog does not show (the preview volume) are kept as they are
+                previous.OpenWithGame=open.Checked;previous.RecordReplay=record.Checked;previous.ReplayLimit=limit;previous.UnlimitedFrames=unlimited;
+                previous.Save();
+                FrameCadence.Unlimited=unlimited;
                 if(!frameOnly)LocalTakes.TrimToLimit();
                 message=action=="repair"?"后台已修复。":"设置已保存。";
             }catch(Win32Exception e){message=e.NativeErrorCode==1223?"已取消管理员授权。":e.Message;}

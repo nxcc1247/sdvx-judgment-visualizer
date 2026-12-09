@@ -14,7 +14,7 @@ namespace VoltexScope {
     internal sealed class SongBrowser : UserControl {
         const float DesignW=1920,DesignH=1080;
         readonly TextBox search=new TextBox();
-        readonly ComboBox kind=new ComboBox(),level=new ComboBox();
+        readonly GameCombo kind=new GameCombo(),level=new GameCombo();
         readonly List<LevelPlate> plates=new List<LevelPlate>();
         readonly SongList list;
         readonly AccessibleCaption titleCaption=new AccessibleCaption();
@@ -22,6 +22,9 @@ namespace VoltexScope {
         readonly GameButton play=new GameButton("演示谱面",GameButtonLook.Primary),
             preview=new GameButton("试听"),rootButton=new GameButton("曲库位置"),importButton=new GameButton("导入文件…"),backButton=new GameButton("返回工作台"),softwareButton=new GameButton("软件设置");
         readonly Timer delay=new Timer{Interval=320},finish=new Timer();
+        // The preview volume takes effect at once; the setting is written once dragging or stepping has paused.
+        readonly VolumeSlider volume=new VolumeSlider();
+        readonly Timer volumeSave=new Timer{Interval=600};
         readonly SongAudio sample=new SongAudio();
         readonly Dictionary<string,Image> thumbs=new Dictionary<string,Image>();
         readonly Queue<string> thumbOrder=new Queue<string>();
@@ -56,29 +59,25 @@ namespace VoltexScope {
             Combo(kind,"难度分类");kind.Items.Add("全部难度");kind.SelectedIndex=0;
             Combo(level,"等级");level.Items.Add("全部等级");for(int i=1;i<=20;i++)level.Items.Add("Lv. "+i);level.SelectedIndex=0;
             list.ForeColor=Color.White;
-            Chrome.Dark(kind,"DarkMode_CFD");Chrome.Dark(level,"DarkMode_CFD"); // dark drop-down chrome
             foreach(var l in new[]{count,status}){l.BackColor=Color.Transparent;l.ForeColor=UiSkin.Muted;l.AutoEllipsis=true;}
             count.TextAlign=ContentAlignment.MiddleRight;status.TextAlign=ContentAlignment.MiddleLeft;
             softwareButton.Click+=delegate{software();};
             rootButton.Click+=delegate{PickRoot();};importButton.Click+=delegate{import();};backButton.Click+=delegate{back();};
             preview.Click+=delegate{TogglePreview();};play.Click+=delegate{SelectChart();};
-            Controls.AddRange(new Control[]{search,kind,level,list,count,status,play,preview,rootButton,importButton,backButton,softwareButton,titleCaption});
+            Controls.AddRange(new Control[]{search,kind,level,list,count,status,play,preview,volume,rootButton,importButton,backButton,softwareButton,titleCaption});
+            volume.Value=SoftwareOptions.Load().PreviewVolume;sample.Volume=volume.Value;
+            volume.ValueChanged+=delegate{
+                try{sample.Volume=volume.Value;}catch(IOException e){status.Text=e.Message;}
+                volumeSave.Stop();volumeSave.Start();
+            };
+            volumeSave.Tick+=delegate{SaveVolume();};
             search.TextChanged+=delegate{Filter(true);};kind.SelectedIndexChanged+=delegate{Filter();};level.SelectedIndexChanged+=delegate{Filter();};
             list.SelectedIndexChanged+=delegate{if(!filtering)ShowSong();};list.Activated+=delegate{SelectChart();};
             delay.Tick+=delegate{delay.Stop();StartSample();};finish.Tick+=delegate{StopSample();};
             retry.Tick+=delegate{if(!active || loading)return;var found=Library.DefaultRoot();if(found!=null)Scan(found);};
         }
-        static void Combo(ComboBox box,string name){
-            box.DropDownStyle=ComboBoxStyle.DropDownList;box.AccessibleName=name;
-            box.BackColor=Color.FromArgb(18,30,36);box.ForeColor=Color.White;box.DrawMode=DrawMode.OwnerDrawFixed;
-            box.DrawItem+=(s,e)=>{
-                if(e.Index<0)return;
-                bool hot=(e.State&DrawItemState.Selected)!=0 && (e.State&DrawItemState.ComboBoxEdit)==0;
-                using(var b=new SolidBrush(hot?Color.FromArgb(30,70,82):Color.FromArgb(18,30,36)))e.Graphics.FillRectangle(b,e.Bounds);
-                TextRenderer.DrawText(e.Graphics,box.Items[e.Index].ToString(),box.Font,e.Bounds,Color.White,
-                    TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
-            };
-        }
+        static void Combo(ComboBox box,string name){box.AccessibleName=name;}
+
         // Two design canvases: 1920x1080 when the window is at least as wide as tall, 1080x1920 for portrait screens.
         bool portrait;
         float DesignWidth {get{return portrait?1080:1920;}}
@@ -111,14 +110,14 @@ namespace VoltexScope {
             ox=(ClientSize.Width-DesignWidth*k)/2;oy=(ClientSize.Height-DesignHeight*k)/2;
             if(portrait){
                 Place(rootButton,60,110,190,46);Place(importButton,264,110,190,46);Place(backButton,468,110,190,46);Place(softwareButton,672,110,190,46);
-                Place(preview,450,476,236,52);Place(play,305,760,470,92);
+                Place(preview,450,476,236,52);Place(volume,450,540,236,48);Place(play,305,760,470,92);
                 Place(search,94,922,500,30);
                 Place(kind,640,914,190,40);Place(level,840,914,190,40);
                 Place(count,620,966,400,28);Place(status,60,868,960,28);
                 Place(list,40,1000,1000,850);Place(titleCaption,450,222,570,56);
             }else{
                 Place(softwareButton,946,26,180,46);Place(rootButton,1140,26,180,46);Place(importButton,1334,26,180,46);Place(backButton,1528,26,180,46);
-                Place(preview,572,316,236,52);Place(play,243,926,360,92);
+                Place(preview,572,316,236,52);Place(volume,572,382,236,48);Place(play,243,926,360,92);
                 Place(search,914,136,500,30);
                 Place(kind,1462,132,190,40);Place(level,1666,132,190,40);
                 Place(count,1460,192,400,28);Place(status,60,890,740,28);
@@ -126,7 +125,7 @@ namespace VoltexScope {
             }
             SetFontSize(search,22*k);
             foreach(var box in new[]{kind,level}){SetFontSize(box,20*k);box.ItemHeight=Math.Max(16,(int)(30*k));}
-            SetFontSize(count,18*k);SetFontSize(status,18*k);
+            SetFontSize(count,18*k);SetFontSize(status,18*k);volume.SetScale(k);
             list.RowHeight=Math.Max(40,(int)(110*k));
             LayoutPlates();layer.Dirty();Invalidate();
         }
@@ -287,12 +286,7 @@ namespace VoltexScope {
                 s.Charts.FirstOrDefault(c=>c.Matches(Category,Grade))??s.Charts[0];
             var img=first.Jacket==null?null:Thumb(s,first.Jacket,(int)(80*u));
             UiSkin.Jacket(g,img,new RectangleF(row.X+34*u,row.Y+9*u,80*u,80*u));
-            var plate=new RectangleF(row.X+130*u,row.Y+12*u,150*u,38*u);
-            if(!UiSkin.Draw(g,"ver07/psd_level:level_small_"+first.Kind.ToLowerInvariant(),plate))
-                UiSkin.Text(g,first.Kind,UiSkin.Latin,16*u,Color.White,plate.X+10*u,plate.Y+plate.Height/2);
-            // the plate's caption sits on rows 21-29 of its 52 px texture; the level shares that centre line
-            if(first.Level>0)UiSkin.Text(g,first.Level.ToString("0.#",System.Globalization.CultureInfo.InvariantCulture),UiSkin.Digits,13*u,Color.White,
-                plate.X+(164f-14)/178*plate.Width,plate.Y+25f/52*plate.Height,2);
+            UiSkin.KindPlate(g,first.Kind,first.Level,new RectangleF(row.X+130*u,row.Y+12*u,150*u,38*u));
             float textLeft=row.X+300*u,textWidth=row.Right-textLeft-40*u;
             UiSkin.Text(g,s.Title,UiSkin.Title,28*u,Color.White,textLeft,row.Y+34*u,0,false,FontStyle.Regular,textWidth);
             UiSkin.Text(g,s.Artist,UiSkin.Subtitle,19*u,UiSkin.Muted,textLeft+2*u,row.Y+72*u,0,false,FontStyle.Regular,textWidth);
@@ -310,9 +304,16 @@ namespace VoltexScope {
                 finish.Interval=Math.Max(1,(int)(duration*1000)+150);finish.Start();preview.Text="停止试听";preview.On=true;preview.Invalidate();
             }catch(Exception e){StopSample();status.Text=e.Message;}
         }
+        void SaveVolume(){
+            volumeSave.Stop();
+            try{var options=SoftwareOptions.Load();options.PreviewVolume=volume.Value;options.Save();}
+            catch(IOException e){status.Text="试听音量未能保存："+e.Message;}
+            catch(UnauthorizedAccessException e){status.Text="试听音量未能保存："+e.Message;}
+        }
         void SelectChart(){if(Current!=null && Chart!=null){StopSample();choose(Current,Chart,false);}}
         protected override void Dispose(bool disposing){
             if(disposing){active=false;generation++;if(scanStop!=null)scanStop.Cancel();retry.Dispose();StopSample();delay.Dispose();finish.Dispose();
+                if(volumeSave.Enabled)SaveVolume();volumeSave.Dispose();
                 if(cover!=null)cover.Dispose();foreach(var image in thumbs.Values)if(image!=null)image.Dispose();layer.Dispose();
                 foreach(var font in ownFonts.Values)font.Dispose();ownFonts.Clear();}
             base.Dispose(disposing);

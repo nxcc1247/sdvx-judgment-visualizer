@@ -153,4 +153,209 @@ namespace VoltexScope {
             if(Focused && ShowFocusCues)using(var p=new Pen(Color.FromArgb(170,UiSkin.Cyan)){DashStyle=DashStyle.Dot})g.DrawRectangle(p,0,0,Width-1,Height-1);
         }
     }
+
+    // Multi-line text painted in the page style, wrapped to the control's width. Design units.
+    internal sealed class WrapLabel : SkinControl {
+        internal Color Color=UiSkin.Muted;internal float TextSize=15;internal bool Bold;
+        internal WrapLabel(string text){Text=text;AccessibleRole=AccessibleRole.StaticText;}
+        protected override void OnTextChanged(EventArgs e){base.OnTextChanged(e);AccessibleName=Text;Invalidate();}
+        protected override void OnPaint(PaintEventArgs e){
+            var g=Begin(e);g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            using(var f=new Font(UiSkin.Cjk,TextSize,Bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel))
+            using(var b=new SolidBrush(Enabled?Color:Color.FromArgb(120,Color)))
+                g.DrawString(Text,f,b,new RectangleF(0,0,Wd,Hd));
+        }
+    }
+
+    // Preview volume, 0–100 %. "VOLUME" and the value on top; below, the speaker mark, then a slanted track filled in lime
+    // up to the value with a handle. The track starts clear of the speaker's sound waves. Dragging, clicking, the wheel and
+    // the arrow keys set it. Design size about 236 x 48.
+    internal sealed class VolumeSlider : SkinControl {
+        int level=50;bool dragging;
+        internal event EventHandler ValueChanged;
+        internal VolumeSlider(){
+            Text=AccessibleName="试听音量";AccessibleRole=AccessibleRole.Slider;Cursor=Cursors.Hand;TabStop=true;
+            SetStyle(ControlStyles.Selectable,true);
+        }
+        internal int Value {
+            get{return level;}
+            set{
+                int v=Math.Max(0,Math.Min(100,value));if(v==level)return;
+                level=v;Invalidate();AccessibilityNotifyClients(AccessibleEvents.ValueChange,-1);
+                if(ValueChanged!=null)ValueChanged(this,EventArgs.Empty);
+            }
+        }
+        const float TrackLeft=42;
+        RectangleF Track {get{return new RectangleF(TrackLeft,Hd-19,Math.Max(10,Wd-TrackLeft-10),10);}}
+        void SetFrom(float x){var t=Track;Value=(int)Math.Round((x/K-t.Left)/t.Width*100);}
+        protected override void OnMouseDown(MouseEventArgs e){
+            base.OnMouseDown(e);
+            if(e.Button!=MouseButtons.Left)return;
+            Focus();dragging=true;Capture=true;SetFrom(e.X);
+        }
+        protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);if(dragging)SetFrom(e.X);}
+        protected override void OnMouseUp(MouseEventArgs e){base.OnMouseUp(e);dragging=false;Capture=false;}
+        protected override void OnMouseWheel(MouseEventArgs e){
+            base.OnMouseWheel(e);Value+=Math.Sign(e.Delta)*5;
+            var h=e as HandledMouseEventArgs;if(h!=null)h.Handled=true;
+        }
+        protected override bool IsInputKey(Keys key){
+            var k=key&Keys.KeyCode;return k==Keys.Left || k==Keys.Right || k==Keys.Up || k==Keys.Down || base.IsInputKey(key);
+        }
+        protected override void OnKeyDown(KeyEventArgs e){
+            base.OnKeyDown(e);
+            int step=e.KeyCode==Keys.Left || e.KeyCode==Keys.Down?-5:e.KeyCode==Keys.Right || e.KeyCode==Keys.Up?5:
+                e.KeyCode==Keys.PageDown?-10:e.KeyCode==Keys.PageUp?10:0;
+            if(step!=0){Value+=step;e.Handled=true;}
+            else if(e.KeyCode==Keys.Home){Value=0;e.Handled=true;}
+            else if(e.KeyCode==Keys.End){Value=100;e.Handled=true;}
+        }
+        protected override void OnGotFocus(EventArgs e){Invalidate();base.OnGotFocus(e);}
+        protected override void OnLostFocus(EventArgs e){Invalidate();base.OnLostFocus(e);}
+        protected override AccessibleObject CreateAccessibilityInstance(){return new SliderAccessible(this);}
+        sealed class SliderAccessible : ControlAccessibleObject {
+            readonly VolumeSlider owner;
+            internal SliderAccessible(VolumeSlider owner):base(owner){this.owner=owner;}
+            public override string Value {
+                get{return owner.Value+"%";}
+                set{int v;if(int.TryParse((value??"").TrimEnd('%',' '),out v))owner.Value=v;}
+            }
+        }
+        // A speaker: the box and cone, then two sound waves reaching about 1.4 sizes to the right of x.
+        static void Speaker(Graphics g,float x,float cy,float s,Color c){
+            using(var b=new SolidBrush(c))g.FillPolygon(b,new[]{new PointF(x,cy-s*.28f),new PointF(x+s*.32f,cy-s*.28f),new PointF(x+s*.72f,cy-s*.62f),
+                new PointF(x+s*.72f,cy+s*.62f),new PointF(x+s*.32f,cy+s*.28f),new PointF(x,cy+s*.28f)});
+            using(var p=new Pen(c,s*.11f){StartCap=LineCap.Round,EndCap=LineCap.Round}){
+                g.DrawArc(p,x+s*.5f,cy-s*.4f,s*.6f,s*.8f,-55,110);g.DrawArc(p,x+s*.5f,cy-s*.72f,s*.95f,s*1.44f,-50,100);
+            }
+        }
+        protected override void OnPaint(PaintEventArgs e){
+            var g=Begin(e);var t=Track;float a=Enabled?1:.45f;
+            UiSkin.Text(g,"VOLUME",UiSkin.Latin,16,Color.FromArgb((int)(255*a),UiSkin.Lime),1,11,0,true);
+            UiSkin.Text(g,level.ToString(System.Globalization.CultureInfo.InvariantCulture),UiSkin.Latin,20,Color.FromArgb((int)(255*a),Color.White),Wd-2,11,2,true);
+            Speaker(g,2,t.Top+t.Height/2,20,Color.FromArgb((int)(230*a),220,230,236));
+            UiSkin.Slant(g,t,4,Color.FromArgb(220,10,18,24),Color.FromArgb(90,110,120),1.2f);
+            float at=t.Left+t.Width*level/100f;
+            if(level>0)UiSkin.Slant(g,new RectangleF(t.Left,t.Top,at-t.Left,t.Height),4,Color.FromArgb((int)(240*a),UiSkin.Lime),UiSkin.Lime,1,true);
+            UiSkin.Slant(g,new RectangleF(at-7,t.Top-7,14,t.Height+14),4,Color.White,UiSkin.Cyan,1.6f,Focused || dragging);
+            if(Focused && ShowFocusCues)using(var p=new Pen(Color.FromArgb(170,UiSkin.Cyan)){DashStyle=DashStyle.Dot})g.DrawRectangle(p,0,0,Wd-1,Hd-1);
+        }
+    }
+
+    // Whole-number stepper in the LANE-SPEED stepper's style: caption, ◀ and ▶ areas either side of the value. The arrows,
+    // the wheel and the arrow keys step it. Design size about 240 x 80.
+    internal sealed class BarStepper : SkinControl {
+        int level=1,minimum=1,maximum=1;
+        internal event EventHandler ValueChanged;
+        internal BarStepper(string caption){
+            Text=AccessibleName=caption;AccessibleRole=AccessibleRole.SpinButton;Cursor=Cursors.Hand;TabStop=true;
+            SetStyle(ControlStyles.Selectable,true);
+        }
+        internal int Minimum {get{return minimum;}set{minimum=value;if(maximum<minimum)maximum=minimum;Value=level;Invalidate();}}
+        internal int Maximum {get{return maximum;}set{maximum=Math.Max(minimum,value);Value=level;Invalidate();}}
+        internal int Value {
+            get{return level;}
+            set{
+                int v=Math.Max(minimum,Math.Min(maximum,value));if(v==level)return;
+                level=v;Invalidate();AccessibilityNotifyClients(AccessibleEvents.ValueChange,-1);
+                if(ValueChanged!=null)ValueChanged(this,EventArgs.Empty);
+            }
+        }
+        RectangleF Down {get{return new RectangleF(18,34,42,Hd-44);}}
+        RectangleF Up {get{return new RectangleF(Wd-60,34,42,Hd-44);}}
+        protected override void OnMouseDown(MouseEventArgs e){
+            base.OnMouseDown(e);if(e.Button!=MouseButtons.Left || !Enabled)return;
+            Focus();var p=new PointF(e.X/K,e.Y/K);
+            if(Down.Contains(p))Value--;else if(Up.Contains(p))Value++;
+        }
+        protected override void OnMouseWheel(MouseEventArgs e){
+            base.OnMouseWheel(e);if(Enabled)Value+=Math.Sign(e.Delta);
+            var h=e as HandledMouseEventArgs;if(h!=null)h.Handled=true;
+        }
+        protected override bool IsInputKey(Keys key){
+            var k=key&Keys.KeyCode;return k==Keys.Left || k==Keys.Right || k==Keys.Up || k==Keys.Down || base.IsInputKey(key);
+        }
+        protected override void OnKeyDown(KeyEventArgs e){
+            base.OnKeyDown(e);
+            if(e.KeyCode==Keys.Left || e.KeyCode==Keys.Down){Value--;e.Handled=true;}
+            else if(e.KeyCode==Keys.Right || e.KeyCode==Keys.Up){Value++;e.Handled=true;}
+            else if(e.KeyCode==Keys.Home){Value=minimum;e.Handled=true;}
+            else if(e.KeyCode==Keys.End){Value=maximum;e.Handled=true;}
+        }
+        protected override void OnEnabledChanged(EventArgs e){Invalidate();base.OnEnabledChanged(e);}
+        protected override void OnGotFocus(EventArgs e){Invalidate();base.OnGotFocus(e);}
+        protected override void OnLostFocus(EventArgs e){Invalidate();base.OnLostFocus(e);}
+        protected override AccessibleObject CreateAccessibilityInstance(){return new StepperAccessible(this);}
+        sealed class StepperAccessible : ControlAccessibleObject {
+            readonly BarStepper owner;
+            internal StepperAccessible(BarStepper owner):base(owner){this.owner=owner;}
+            public override string Value {
+                get{return owner.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);}
+                set{int v;if(int.TryParse(value,out v))owner.Value=v;}
+            }
+        }
+        protected override void OnPaint(PaintEventArgs e){
+            var g=Begin(e);float a=Enabled?1:.45f;
+            // the panel and edge colours of the replay page's LANE-SPEED stepper
+            UiSkin.Slant(g,new RectangleF(0,0,Wd-1,Hd-1),14,Color.FromArgb(214,10,16,21),Color.FromArgb(58,82,92),1.2f);
+            UiSkin.Text(g,Text,UiSkin.Cjk,14,UiSkin.Muted,26,18,0,false,FontStyle.Regular,Math.Max(10,Wd-52));
+            foreach(var r in new[]{Down,Up}){
+                bool usable=Enabled && (r==Down?level>minimum:level<maximum);
+                UiSkin.Slant(g,r,9,Color.FromArgb(220,20,34,40),Color.FromArgb(usable?150:60,UiSkin.Cyan),1.2f);
+                float cx=r.X+r.Width/2,cy=r.Y+r.Height/2,d=r==Down?-1:1;
+                using(var b=new SolidBrush(Color.FromArgb(usable?255:70,UiSkin.Cyan)))
+                    g.FillPolygon(b,new[]{new PointF(cx-5*d,cy-8),new PointF(cx-5*d,cy+8),new PointF(cx+6*d,cy)});
+            }
+            UiSkin.Text(g,level.ToString(System.Globalization.CultureInfo.InvariantCulture),UiSkin.Latin,32,Color.FromArgb((int)(255*a),Color.White),
+                Wd/2,(Down.Top+Down.Bottom)/2,1,true);
+            if(Focused && ShowFocusCues)using(var p=new Pen(Color.FromArgb(170,UiSkin.Cyan)){DashStyle=DashStyle.Dot})g.DrawRectangle(p,Down.Right+4,Down.Top,Up.Left-Down.Right-8,Down.Height);
+        }
+    }
+
+    // Drop-down list with the search box's slanted cyan frame and a lime arrow. It stays a ComboBox (drop-down list), so
+    // keyboard selection, accessibility and the window tests work as before; the closed box and the items are painted here.
+    internal sealed class GameCombo : ComboBox {
+        bool hover;
+        internal static readonly Color Panel=Color.FromArgb(10,22,30);
+        internal GameCombo(){
+            DropDownStyle=ComboBoxStyle.DropDownList;DrawMode=DrawMode.OwnerDrawFixed;FlatStyle=FlatStyle.Flat;Cursor=Cursors.Hand;
+            SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);
+            BackColor=Panel;ForeColor=Color.White;Chrome.Dark(this,"DarkMode_CFD");
+        }
+        protected override void OnSelectedIndexChanged(EventArgs e){Invalidate();base.OnSelectedIndexChanged(e);}
+        protected override void OnDropDown(EventArgs e){Invalidate();base.OnDropDown(e);}
+        protected override void OnDropDownClosed(EventArgs e){Invalidate();base.OnDropDownClosed(e);}
+        protected override void OnMouseEnter(EventArgs e){hover=true;Invalidate();base.OnMouseEnter(e);}
+        protected override void OnMouseLeave(EventArgs e){hover=false;Invalidate();base.OnMouseLeave(e);}
+        protected override void OnGotFocus(EventArgs e){Invalidate();base.OnGotFocus(e);}
+        protected override void OnLostFocus(EventArgs e){Invalidate();base.OnLostFocus(e);}
+        protected override void OnEnabledChanged(EventArgs e){Invalidate();base.OnEnabledChanged(e);}
+        protected override void OnPaintBackground(PaintEventArgs e){} // OnPaint copies the page behind first
+        protected override void OnPaint(PaintEventArgs e){
+            var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
+            if(Parent!=null){var state=g.Save();g.TranslateTransform(-Left,-Top);InvokePaintBackground(Parent,new PaintEventArgs(g,Bounds));g.Restore(state);}
+            else using(var b=new SolidBrush(Panel))g.FillRectangle(b,ClientRectangle);
+            bool open=DroppedDown,lit=open || hover || Focused;float h=Height;
+            UiSkin.Slant(g,new RectangleF(1,1,Width-3,h-3),h*.32f,Color.FromArgb(235,Panel),Color.FromArgb(lit?255:190,UiSkin.Cyan),open?1.8f:1.3f,open);
+            string text=SelectedIndex>=0?GetItemText(SelectedItem):"";
+            float arrow=Width-h*.72f;
+            UiSkin.Text(g,text,UiSkin.Cjk,h*.46f,Enabled?Color.White:UiSkin.Muted,arrow/2+h*.12f,h/2,1,false,FontStyle.Regular,Math.Max(1,arrow-h*.5f));
+            float s=h*.13f,cy=h/2;
+            using(var b=new SolidBrush(Enabled?UiSkin.Lime:UiSkin.Muted))g.FillPolygon(b,open?
+                new[]{new PointF(arrow-s*1.3f,cy+s*.6f),new PointF(arrow+s*1.3f,cy+s*.6f),new PointF(arrow,cy-s*.8f)}:
+                new[]{new PointF(arrow-s*1.3f,cy-s*.6f),new PointF(arrow+s*1.3f,cy-s*.6f),new PointF(arrow,cy+s*.8f)});
+            if(Focused && ShowFocusCues)using(var p=new Pen(Color.FromArgb(160,UiSkin.Cyan)){DashStyle=DashStyle.Dot})g.DrawRectangle(p,h*.4f,3,Width-h*.8f,h-7);
+        }
+        // Items in the open list: dark rows, the hot one framed in cyan.
+        protected override void OnDrawItem(DrawItemEventArgs e){
+            if(e.Index<0)return;
+            var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
+            bool hot=(e.State&DrawItemState.Selected)!=0;
+            using(var b=new SolidBrush(Color.FromArgb(8,16,22)))g.FillRectangle(b,e.Bounds);
+            var r=new RectangleF(e.Bounds.X+3,e.Bounds.Y+2,e.Bounds.Width-7,e.Bounds.Height-4);
+            if(hot)UiSkin.Slant(g,r,r.Height*.3f,Color.FromArgb(14,48,60),UiSkin.Cyan,1.2f);
+            UiSkin.Text(g,GetItemText(Items[e.Index]),UiSkin.Cjk,e.Bounds.Height*.5f,hot?Color.White:Color.FromArgb(210,222,228),
+                r.X+r.Width/2,r.Y+r.Height/2,1,false,hot?FontStyle.Bold:FontStyle.Regular,Math.Max(1,r.Width-8));
+        }
+    }
 }

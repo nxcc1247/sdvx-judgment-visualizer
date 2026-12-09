@@ -8,15 +8,18 @@ using System.Linq;
 using System.Windows.Forms;
 
 namespace VoltexScope {
-    // Song list of the select page with pixel scrolling. The wheel and touchpads move a target position and the view
-    // glides to it on every display refresh; dragging the scroll bar follows the pointer directly. Rows are painted by
-    // the page once into cached bitmaps, so scrolling only copies them over the page background that shows through.
-    internal sealed class SongList : Control {
-        internal delegate void RowPainter(Graphics g,Song song,Rectangle area,bool selected,bool hover);
+    // Row list with pixel scrolling, used by the song select page and the list dialogs. The wheel and touchpads move a
+    // target position and the view glides to it on every display refresh; dragging the scroll bar follows the pointer
+    // directly. Rows are painted once into cached bitmaps, so scrolling only copies them over the page background that
+    // shows through.
+    internal class RowList<T> : Control where T:class {
+        internal delegate void RowPainter(Graphics g,T item,Rectangle area,bool selected,bool hover);
         sealed class RowImage {public Bitmap Image;public int Width,Height;public bool Selected,Hover;}
-        readonly List<Song> items=new List<Song>();
+        readonly List<T> items=new List<T>();
         readonly Dictionary<int,RowImage> rows=new Dictionary<int,RowImage>();
         readonly RowPainter paintRow;
+        // What a screen reader announces for a row.
+        readonly Func<T,string> describe;
         readonly Action frame;
         readonly Stopwatch clock=new Stopwatch();
         int selected=-1,hover=-1,rowHeight=110;
@@ -25,11 +28,11 @@ namespace VoltexScope {
         Point pointer=new Point(-1,-1);
         internal event EventHandler SelectedIndexChanged,Activated;
 
-        internal SongList(RowPainter paintRow){
-            this.paintRow=paintRow;frame=Step;
+        internal RowList(RowPainter paintRow,Func<T,string> describe,string name){
+            this.paintRow=paintRow;this.describe=describe;frame=Step;
             SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.Selectable|
                 ControlStyles.ResizeRedraw|ControlStyles.SupportsTransparentBackColor,true);
-            BackColor=Color.Transparent;TabStop=true;AccessibleName=Text="曲目列表";AccessibleRole=AccessibleRole.List;
+            BackColor=Color.Transparent;TabStop=true;AccessibleName=Text=name;AccessibleRole=AccessibleRole.List;
         }
         protected override void Dispose(bool disposing){
             if(disposing){DisplayClock.Remove(frame);ClearRows();}
@@ -40,9 +43,9 @@ namespace VoltexScope {
             foreach(var row in rows.Values)row.Image.Dispose();
             rows.Clear();Invalidate();
         }
-        // Repaints the rows of one song, for example when its jacket has finished loading.
-        internal void RefreshSong(Song song){
-            foreach(var index in rows.Keys.Where(i=>i<items.Count && items[i]==song).ToArray()){rows[index].Image.Dispose();rows.Remove(index);}
+        // Repaints the rows of one item, for example when a song's jacket has finished loading.
+        internal void RefreshItem(T item){
+            foreach(var index in rows.Keys.Where(i=>i<items.Count && items[i]==item).ToArray()){rows[index].Image.Dispose();rows.Remove(index);}
             Invalidate();
         }
         Bitmap Row(int index,int width){
@@ -74,13 +77,13 @@ namespace VoltexScope {
                 if(SelectedIndexChanged!=null)SelectedIndexChanged(this,EventArgs.Empty);
             }
         }
-        internal Song SelectedSong {get{return selected>=0 && selected<items.Count?items[selected]:null;}}
+        internal T SelectedItem {get{return selected>=0 && selected<items.Count?items[selected]:null;}}
         internal int RowHeight {get{return rowHeight;}set{value=Math.Max(24,value);if(value==rowHeight)return;
             float first=offset/rowHeight;rowHeight=value;offset=target=Clamp(first*rowHeight);ClearRows();}}
 
         // Replaces the rows without raising SelectedIndexChanged; keep stays selected when it is still listed.
-        internal void SetSongs(IList<Song> songs,Song keep){
-            items.Clear();items.AddRange(songs);
+        internal void SetItems(IList<T> list,T keep){
+            items.Clear();items.AddRange(list);
             selected=items.Count==0?-1:Math.Max(0,items.IndexOf(keep));hover=-1;
             offset=target=0;ScrollIntoView(selected,false);ClearRows();
         }
@@ -196,8 +199,8 @@ namespace VoltexScope {
         // Screen readers see the rows on screen; the full list stays reachable with the arrow keys.
         protected override AccessibleObject CreateAccessibilityInstance(){return new ListAccessible(this);}
         sealed class ListAccessible : ControlAccessibleObject {
-            readonly SongList list;
-            internal ListAccessible(SongList list):base(list){this.list=list;}
+            readonly RowList<T> list;
+            internal ListAccessible(RowList<T> list):base(list){this.list=list;}
             int First {get{return Math.Max(0,(int)(list.offset/list.rowHeight));}}
             int Shown {get{return list.items.Count==0?0:Math.Min(list.items.Count,(int)((list.offset+list.Height)/list.rowHeight)+1)-First;}}
             public override int GetChildCount(){return Shown;}
@@ -205,9 +208,9 @@ namespace VoltexScope {
             public override AccessibleObject GetSelected(){return list.selected<0?null:new RowAccessible(this,list,list.selected);}
         }
         sealed class RowAccessible : AccessibleObject {
-            readonly AccessibleObject owner;readonly SongList list;readonly int index;
-            internal RowAccessible(AccessibleObject owner,SongList list,int index){this.owner=owner;this.list=list;this.index=index;}
-            public override string Name {get{var s=list.items[index];return s.Title+(string.IsNullOrEmpty(s.Artist)?"":"，"+s.Artist);}}
+            readonly AccessibleObject owner;readonly RowList<T> list;readonly int index;
+            internal RowAccessible(AccessibleObject owner,RowList<T> list,int index){this.owner=owner;this.list=list;this.index=index;}
+            public override string Name {get{return list.describe(list.items[index]);}}
             public override AccessibleRole Role {get{return AccessibleRole.ListItem;}}
             public override AccessibleObject Parent {get{return owner;}}
             public override AccessibleStates State {get{return AccessibleStates.Selectable|(index==list.selected?AccessibleStates.Selected|AccessibleStates.Focused:AccessibleStates.None);}}
@@ -216,5 +219,13 @@ namespace VoltexScope {
             public override void DoDefaultAction(){list.SelectedIndex=index;if(list.Activated!=null)list.Activated(list,EventArgs.Empty);}
             public override void Select(AccessibleSelection flags){if((flags&AccessibleSelection.TakeSelection)!=0)list.SelectedIndex=index;}
         }
+    }
+
+    // The select page's song list: rows of songs, announced as title and artist.
+    internal sealed class SongList : RowList<Song> {
+        internal SongList(RowPainter paintRow):base(paintRow,s=>s.Title+(string.IsNullOrEmpty(s.Artist)?"":"，"+s.Artist),"曲目列表"){}
+        internal Song SelectedSong {get{return SelectedItem;}}
+        internal void RefreshSong(Song song){RefreshItem(song);}
+        internal void SetSongs(IList<Song> songs,Song keep){SetItems(songs,keep);}
     }
 }

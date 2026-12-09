@@ -40,6 +40,7 @@ src/Controller.cs
 src/Display.cs
 src/GameChartTrace.cs
 src/GameControls.cs
+src/GameDialog.cs
 src/GameGrades.cs
 src/GamePicture.cs
 src/GameRecorder.cs
@@ -56,6 +57,7 @@ src/Installation.cs
 src/LaneCamera.cs
 src/LaneSpeedHud.cs
 src/LaserJudgment.cs
+src/ListDialogs.cs
 src/Library.cs
 src/LocalTakes.cs
 src/Maintenance.cs

@@ -11,7 +11,8 @@ namespace VoltexScope {
     internal static class UiSkin {
         internal static GameSkin Skin;
         internal static readonly Color Lime=Color.FromArgb(196,244,90),Cyan=Color.FromArgb(80,215,255),Muted=Color.FromArgb(150,168,176),
-            Ink=Color.FromArgb(70,45,0),Field=Color.FromArgb(10,26,34),Row=Color.FromArgb(14,20,26),RowEdge=Color.FromArgb(60,90,100);
+            Ink=Color.FromArgb(70,45,0),Field=Color.FromArgb(10,26,34),Row=Color.FromArgb(14,20,26),RowEdge=Color.FromArgb(60,90,100),
+            Caution=Color.FromArgb(255,150,60),Danger=Color.FromArgb(255,96,84);
         internal const string Cjk="Microsoft YaHei UI",Title="DFPMaruGothic-SB",Subtitle="DFPMaruGothic-Md",Digits="Atilla Wide",Latin="Continuum Medium";
         internal static Bitmap Image(string id){return Skin==null?null:Skin.Image(id);}
         internal static FontFamily Family(string name){
@@ -97,6 +98,15 @@ namespace VoltexScope {
                 var img=Image(id(ch));float w=img.Width*k,h=img.Height*k;
                 Draw(g,id(ch),new RectangleF(x,top+height-h-(ch=='.'?height*.05f:0),w,h),alpha);x+=w-gap;
             }
+        }
+        // Small difficulty plate with the level, as on the song list. The plate's caption sits on rows 21-29 of its 52 px
+        // texture; the level shares that centre line.
+        internal static void KindPlate(Graphics g,string kind,decimal level,RectangleF plate){
+            if(string.IsNullOrEmpty(kind))return;
+            if(!Draw(g,"ver07/psd_level:level_small_"+kind.ToLowerInvariant(),plate))
+                Text(g,kind,Latin,plate.Height*.42f,Color.White,plate.X+plate.Height*.26f,plate.Y+plate.Height/2);
+            if(level>0)Text(g,level.ToString("0.#",System.Globalization.CultureInfo.InvariantCulture),Digits,plate.Height*.342f,Color.White,
+                plate.X+(164f-14)/178*plate.Width,plate.Y+25f/52*plate.Height,2);
         }
         internal static void Jacket(Graphics g,Image image,RectangleF r){
             if(image!=null){g.DrawImage(image,r);return;}
@@ -262,7 +272,7 @@ namespace VoltexScope {
         }
     }
 
-    internal enum GameButtonLook {Lamp,Primary,Secondary}
+    internal enum GameButtonLook {Lamp,Primary,Secondary,Danger}
 
     // A real Button (keyboard, accessibility and tests keep working) painted with the game's button frames.
     internal sealed class GameButton : Button {
@@ -281,9 +291,17 @@ namespace VoltexScope {
             var g=e.Graphics;g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
             if(Parent!=null){var state=g.Save();g.TranslateTransform(-Left,-Top);InvokePaintBackground(Parent,new PaintEventArgs(g,Bounds));g.Restore(state);}
             var r=new RectangleF(0,0,Width,Height);float alpha=Enabled?1:.4f;
+            bool lit=hover && Enabled;
+            // Destructive actions (factory reset, uninstall, deleting replays) get a red frame of their own.
+            if(Look==GameButtonLook.Danger){
+                UiSkin.Slant(g,RectangleF.Inflate(r,-3,-4),Height*.3f,Color.FromArgb((int)((lit?150:110)*alpha),70,14,12),
+                    Color.FromArgb((int)(255*alpha),UiSkin.Danger),1.4f,lit);
+                UiSkin.Text(g,Text,UiSkin.Cjk,Height*.36f,Color.FromArgb((int)(255*alpha),255,214,208),Width/2f,Height/2f,1,false,FontStyle.Regular,Width*.8f);
+                if(Focused && ShowFocusCues)using(var p=new Pen(Color.FromArgb(160,UiSkin.Danger)){DashStyle=DashStyle.Dot})g.DrawRectangle(p,3,3,Width-7,Height-7);
+                return;
+            }
             string id=Look==GameButtonLook.Primary?"ver07/ms_sel:box_start2":Look==GameButtonLook.Secondary?"ver07/ms_sel:box_start1":
                 On?"ver07/ms_sel:lamp_panel_sort":"ver07/ms_sel:lamp_panel_sort_off";
-            bool lit=hover && Enabled;
             if(!UiSkin.Draw(g,id,r,alpha,lit?.35f:0))
                 UiSkin.Slant(g,RectangleF.Inflate(r,-2,-2),Height*.3f,
                     Look==GameButtonLook.Primary?(lit?Color.FromArgb(252,230,170):Color.FromArgb(240,214,140)):(lit?Color.FromArgb(28,58,68):Color.FromArgb(18,40,48)),
