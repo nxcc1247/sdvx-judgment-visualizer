@@ -32,6 +32,9 @@ namespace VoltexScope {
         internal static string[] List(){
             return Directory.Exists(Folder)?Directory.GetFiles(Folder,"*.take").OrderByDescending(Path.GetFileName,StringComparer.Ordinal).ToArray():new string[0];
         }
+        internal static string Sanitize(string text){
+            return string.IsNullOrEmpty(text)?"":new string(text.Where(c=>!Path.GetInvalidFileNameChars().Contains(c)).ToArray()).Trim();
+        }
         internal static string Save(Chart chart,string title){
             string label=new string(title.Where(c=>!Path.GetInvalidFileNameChars().Contains(c)).Take(64).ToArray()).Trim();
             string name=DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss fff")+"  "+label+"  "+Guid.NewGuid().ToString("N").Substring(0,8);

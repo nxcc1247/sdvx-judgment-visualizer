@@ -24,13 +24,19 @@ namespace VoltexScope {
         }
     }
 
-    // 我的回放: the saved takes, newest first, as game-styled rows. A row shows what the take's file name holds: the chart
-    // plate when the title ends in a difficulty, the title, and when and where it was played.
+    // Chart details supplied from the loaded song library for a take in 我的回放.
+    internal struct TakeChart {
+        internal decimal Level;
+        internal string Jacket;
+    }
+
+    // 我的回放: the saved takes, newest first, as game-styled rows. A row shows what the take's file name holds and fills
+    // in the chart level and jacket from the loaded library: the chart plate, the title, and when and where it was played.
     internal sealed class ReplayListDialog : GameDialog {
         // One take. ToString is what list readers announce.
         sealed class Take {
             internal string Path,Title,Kind,Place,Jacket;internal decimal Level;internal DateTime? Played;internal bool Broken;
-            internal Image Thumb;
+            internal Image Thumb;internal bool JacketStarted;
             public override string ToString(){return (Broken?"[无法读取] ":"")+LocalTakes.DisplayName(Path);}
         }
         // "yyyy-MM-dd HH-mm-ss fff  <title>"; the title is "游戏  <song> · <KIND>" for games recorded by the background
@@ -58,23 +64,28 @@ namespace VoltexScope {
         }
 
         readonly RowList<Take> list;
+        readonly List<Take> takes;
+        readonly Func<string,string,TakeChart> chartOf;
         readonly WrapLabel detail=new WrapLabel("");
         readonly GameButton open=new GameButton("观看回放",GameButtonLook.Primary);
+        bool shown;
         const float BoxWidth=640,Side=20;
         const float JacketSize=50;
         // load opens a take and reports whether it could be read; unreadable holds the reasons of takes that could not.
-        // jacketOf finds a song's jacket file by title and chart kind (null when the library has none).
-        internal ReplayListDialog(string[] paths,IDictionary<string,string> unreadable,Func<string,bool> load,Func<string,string,string> jacketOf)
+        // chartOf finds a song's level and jacket file by title and chart kind (empty when the library has none).
+        internal ReplayListDialog(string[] paths,IDictionary<string,string> unreadable,Func<string,bool> load,Func<string,string,TakeChart> chartOf)
             :base("MY REPLAYS","我的回放",BoxWidth,560){
+            this.chartOf=chartOf;
             list=new RowList<Take>(DialogRows.Painter<Take>(K,PaintTake),take=>take.ToString(),"回放列表");
             Controls.Add(list);Place(list,Side,62,BoxWidth-2*Side,FooterTop-62-10);list.RowHeight=(int)Math.Round(64*K);
             Footer=true;
             Controls.Add(detail);Place(detail,Side+4,FooterTop+12,BoxWidth-2*Side-200,48);
             Controls.Add(open);Place(open,BoxWidth-Side-180,FooterTop+12,180,48);
-            var takes=paths.Select(p=>Read(p,unreadable.ContainsKey(p))).ToList();
-            foreach(var take in takes)take.Jacket=jacketOf(take.Title,take.Kind);
+            takes=paths.Select(p=>Read(p,unreadable.ContainsKey(p))).ToList();
+            ApplyCatalog();
             list.SetItems(takes,null);
-            Shown+=delegate{LoadJackets(takes);}; // the window exists from here, so finished pictures can be handed to it
+            Shown+=delegate{shown=true;LoadJackets();}; // the window exists from here, so finished pictures can be handed to it
+            FormClosed+=delegate{foreach(var image in takes.Select(t=>t.Thumb).Where(i=>i!=null).Distinct())image.Dispose();};
             Action select=delegate{
                 if(list.SelectedIndex<0)return;
                 string error;bool failed=unreadable.TryGetValue(paths[list.SelectedIndex],out error);
@@ -92,12 +103,29 @@ namespace VoltexScope {
             AcceptButton=open;list.Activated+=delegate{open.PerformClick();};Shown+=delegate{list.Focus();};
             select();
         }
+        bool ApplyCatalog(){
+            if(chartOf==null)return false;
+            bool changed=false;
+            foreach(var take in takes){
+                if(take.Level>0 && take.Jacket!=null)continue;
+                var info=chartOf(take.Title,take.Kind);
+                if(take.Level<=0 && info.Level>0){take.Level=info.Level;changed=true;}
+                if(take.Jacket==null && info.Jacket!=null){take.Jacket=info.Jacket;changed=true;}
+            }
+            return changed;
+        }
+        internal void RefreshCatalog(){
+            if(IsDisposed)return;
+            if(ApplyCatalog())list.ClearRows();
+            if(shown)LoadJackets();
+        }
         // Jackets are read on a worker thread, shrunk to the row's size, and each row repaints when its picture arrives,
         // so a long list opens at once. Pictures that arrive after the dialog closed are dropped.
-        void LoadJackets(List<Take> takes){
+        void LoadJackets(){
             int side=(int)Math.Ceiling(JacketSize*K);
-            var wanted=takes.Where(t=>t.Jacket!=null).ToList();
+            var wanted=takes.Where(t=>t.Jacket!=null && !t.JacketStarted).ToList();
             if(wanted.Count==0)return;
+            foreach(var take in wanted)take.JacketStarted=true;
             System.Threading.Tasks.Task.Run(delegate{
                 var cache=new Dictionary<string,Image>(StringComparer.OrdinalIgnoreCase);
                 foreach(var take in wanted){
@@ -112,7 +140,6 @@ namespace VoltexScope {
                     }
                 }
             });
-            FormClosed+=delegate{foreach(var image in takes.Select(t=>t.Thumb).Where(i=>i!=null).Distinct())image.Dispose();};
         }
         static Image Shrink(string file,int side){
             using(var source=ReplayArt.LoadPicture(file)){

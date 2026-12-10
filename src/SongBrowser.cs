@@ -171,13 +171,20 @@ namespace VoltexScope {
         }
         public void LeaveLibrary(){active=false;StopSample();Visible=false;}
         internal Song IndexedSong(int id){Song song;return songIndex.TryGetValue(id,out song)?song:null;}
-        // A song's jacket from the loaded library by its title, for the chart kind when that chart has one; null while
-        // the library is not loaded or when it has no such song. Takes name their song only by title.
-        internal string JacketOf(string title,string kind){
-            var song=songs.FirstOrDefault(s=>s.Title==title);
-            if(song==null)return null;
-            var chart=song.Charts.FirstOrDefault(c=>c.Kind==kind && c.Jacket!=null)??song.Charts.FirstOrDefault(c=>c.Jacket!=null);
-            return chart==null?null:chart.Jacket;
+        // A song's level and jacket from the loaded library by its title and chart kind; empty while the library is not
+        // loaded or when it has no such song. Takes name their song only by title (with invalid path characters stripped).
+        internal TakeChart TakeChartOf(string title,string kind){
+            if(string.IsNullOrEmpty(title))return default(TakeChart);
+            IEnumerable<Song> catalog=songs.Count>0?(IEnumerable<Song>)songs:songIndex.Values;
+            Func<Func<Song,bool>,Song> pick=match=>catalog.FirstOrDefault(s=>match(s) && s.Charts.Any(c=>c.Kind==kind))??catalog.FirstOrDefault(match);
+            var song=pick(s=>s.Title==title)??pick(s=>LocalTakes.Sanitize(s.Title)==title);
+            if(song==null)return default(TakeChart);
+            var exact=song.Charts.FirstOrDefault(c=>c.Kind==kind);
+            var art=(exact!=null && exact.Jacket!=null?exact:null)??song.Charts.FirstOrDefault(c=>c.Jacket!=null);
+            return new TakeChart{Level=exact==null?0:exact.Level,Jacket=art==null?null:art.Jacket};
+        }
+        internal void EnsureCatalog(){
+            if(songs.Count==0 && (!loading || requestedSong.HasValue))Scan(root);
         }
         internal bool NeedsSong(int id){return songs.Count==0 && !songIndex.ContainsKey(id);}
         internal void EnsureSong(int id){
