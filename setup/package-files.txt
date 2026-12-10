@@ -1,5 +1,6 @@
 .gitignore
 使用说明.md
+一键配置并启动.cmd
 assets/logo/banner.svg
 assets/logo/logo-16.svg
 assets/logo/logo-24.svg
@@ -35,6 +36,7 @@ setup/Enable-GameGrades.ps1
 setup/GameBindings.ps1
 setup/LoopbackFilter.cs
 setup/package-files.txt
+setup/QuickStart.ps1
 src/AutoTake.cs
 src/Controller.cs
 src/Display.cs

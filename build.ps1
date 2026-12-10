@@ -22,7 +22,7 @@ try{
         if($rel -ne 'VoltexStudio.exe' -and (Test-Path -LiteralPath $path -PathType Leaf)){
             $hash=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
             $hash+' '+$rel
-            if([IO.Path]::GetExtension($rel) -in '.md','.c','.cs','.inl','.ps1','.py','.svg','.txt','.csv','.gitignore' -or $rel -eq '.gitignore'){
+            if([IO.Path]::GetExtension($rel) -in '.md','.c','.cs','.inl','.ps1','.cmd','.py','.svg','.txt','.csv','.gitignore' -or $rel -eq '.gitignore'){
                 # Git ZIP downloads and Windows checkouts can use different line endings.
                 $raw=[Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($path))
                 $lf=$raw.Replace("`r`n","`n")
