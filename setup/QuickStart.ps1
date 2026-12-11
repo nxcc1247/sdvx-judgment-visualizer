@@ -76,15 +76,35 @@ function Test-BackgroundRunning {
     }
 }
 
+function Get-RecorderTaskInfo {
+    try {
+        $svc = New-Object -ComObject 'Schedule.Service'
+        $svc.Connect()
+        $task = $svc.GetFolder('\').GetTask($taskName)
+        if (!$task) { return $null }
+        $acts = $task.Definition.Actions
+        if ($acts.Count -ne 1) { return $null }
+        $act = $acts.Item(1)
+        if ($act.Type -ne 0) { return $null }
+        return @{
+            Execute   = [string]$act.Path
+            Arguments = [string]$act.Arguments
+            Enabled   = [bool]$task.Enabled
+            Running   = ($task.State -eq 4)
+        }
+    } catch {
+        return $null
+    }
+}
+
 function Test-WorkbenchReady {
     try {
-        $task = Get-ScheduledTask -TaskPath '\' -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -eq $taskName } | Select-Object -First 1
-        if (!$task) { return $false }
-        $actions = @($task.Actions)
-        if ($actions.Count -ne 1) { return $false }
-        if ([IO.Path]::GetFullPath($actions[0].Execute) -ne [IO.Path]::GetFullPath($studio)) { return $false }
-        if ($actions[0].Arguments -ne '--background') { return $false }
-        if ($task.State -ne 'Running' -and !(Test-BackgroundRunning)) { return $false }
+        $info = Get-RecorderTaskInfo
+        if (!$info) { return $false }
+        if (!$info.Enabled) { return $false }
+        if ([IO.Path]::GetFullPath($info.Execute) -ne [IO.Path]::GetFullPath($studio)) { return $false }
+        if ($info.Arguments -ne '--background') { return $false }
+        if (!$info.Running -and !(Test-BackgroundRunning)) { return $false }
 
         $knownRoot = if ($GameRoot) { Normalize-GameRoot $GameRoot } else { Get-KnownGameRoot }
         if (!$knownRoot) { return $false }
@@ -266,8 +286,10 @@ try {
     }
     Write-Host "  已找到游戏目录：$detected" -ForegroundColor Green
 
-    if ($pickedManually -or !(Test-Path -LiteralPath (Join-Path $local 'library.txt') -PathType Leaf)) {
-        [IO.File]::WriteAllText((Join-Path $local 'library.txt'), $detected, [Text.UTF8Encoding]::new($false))
+    $libFile = Join-Path $local 'library.txt'
+    $savedLib = if (Test-Path -LiteralPath $libFile -PathType Leaf) { Normalize-GameRoot ([IO.File]::ReadAllText($libFile)) } else { $null }
+    if ($pickedManually -or !$savedLib) {
+        [IO.File]::WriteAllText($libFile, $detected, [Text.UTF8Encoding]::new($false))
     }
 
     # 2. Detect spice2x config
