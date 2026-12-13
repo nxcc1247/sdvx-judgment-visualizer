@@ -56,7 +56,14 @@ try{
 }finally{
     $view.Write(4,0)
     if($hasLock){$pixels.ReleaseMutex()}
-    if($player){[void]$player.WaitForExit(3000);$player.Dispose()}
+    if($player){
+        if(!$player.WaitForExit(3000)){
+            # Only the dedicated renderer this test launched, never a user session.
+            $player.Kill()
+            $player.WaitForExit()
+        }
+        $player.Dispose()
+    }
     $pixels.Dispose();$view.Dispose();$map.Dispose()
     $path=[IO.Path]::GetFullPath($root)
     if([IO.Path]::GetDirectoryName($path) -eq [IO.Path]::GetTempPath().TrimEnd('\') -and [IO.Path]::GetFileName($path) -match '^voltex-native-check-[0-9a-f]{32}$'){

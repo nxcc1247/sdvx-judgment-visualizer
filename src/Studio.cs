@@ -230,7 +230,13 @@ namespace VoltexScope {
             trackHost.AccessibleName=trackHost.Text="谱面轨道";highway.AccessibleName=highway.Text="谱面与实际按键双轨";trackHost.Controls.AddRange(new Control[]{highway,gameInputs});
             trackHost.Resize+=delegate{LayoutTrackViews();};
             LoadSkin(Library.DefaultRoot());
-            FormClosed+=delegate{if(gameSkin!=null)gameSkin.Dispose();};
+            // A combo can still receive WM_PAINT while its parent handle is being torn down. The
+            // font collection must outlive those controls, including on the private desktop.
+            Disposed+=delegate{
+                if(gameSkin==null)return;
+                if(ReferenceEquals(UiSkin.Skin,gameSkin))UiSkin.Skin=null;
+                gameSkin.Dispose();gameSkin=null;
+            };
             libraryButton=Btn("本地选曲",delegate{OpenLibrary();});
             takesButton=Btn("我的回放",delegate{BrowseTakes();});
             StyleButton(softwareButton,"软件设置",delegate{OpenSoftwareSettings();});

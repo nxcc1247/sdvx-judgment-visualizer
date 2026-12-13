@@ -166,7 +166,12 @@ namespace VoltexScope {
                 Watch(studio);
                 // Studio selects the most recent replay or starts opening the library in Shown.
                 studio.Shown+=delegate{shownAt=Stopwatch.GetTimestamp();};
-                studio.FormClosed+=delegate{if(Current(view,generation))view.Write(4,0);};
+                studio.FormClosed+=delegate{
+                    if(Current(view,generation))view.Write(4,0);
+                    // Destroy native combo handles before the private desktop tears down their parent.
+                    // Otherwise WinForms can hang destroying the parking window in WM_DESTROY.
+                    foreach(var c in new List<Control>(watched))if(c is GameCombo && c.IsHandleCreated)c.Dispose();
+                };
                 timer.Tick+=delegate{Tick(false);};
             }
             void Watch(Control control){
