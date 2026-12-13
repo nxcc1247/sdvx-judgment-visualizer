@@ -294,16 +294,22 @@ namespace VoltexScope {
             GL.glBegin(GL.QUADS);GL.glColor4f(.01f,.015f,.04f,0);GL.glVertex2f(a.X,a.Y);GL.glVertex2f(b.X,b.Y);
             GL.glColor4f(.01f,.015f,.04f,.95f);GL.glVertex2f(c2.X,c2.Y);GL.glVertex2f(d.X,d.Y);GL.glEnd();GL.glColor4f(1,1,1,1);
         }
-        // Bar lines as in direct captures: a thin white line across the whole track, knob lanes included, at the start of
-        // each measure. It is about 2 px thick at any distance, travels with the notes from the far end on and goes out at
-        // the judgement line. Below 1 px on screen it widens and dims so it does not flicker.
+        // Bar lines as in direct captures: a soft grey-white line across the whole track, knob lanes included, at the start
+        // of each measure. Across it the captures show a core about 2 px thick that peaks near the brightness of the lane
+        // dividers (135-160 over a black lane), inside a glow fading out over about 5 px on either side; the same light in one
+        // crisp pure-white line stood out far more than in the game. The size does not change with distance. It travels with
+        // the notes from the far end on and goes out at the judgement line. Below 1 px on screen the core widens and dims so
+        // it does not flicker.
+        const float BarCore=.55f,BarGlow=.35f,BarGlowWidth=5;
         void DrawBarLines(double[] measures,Frame f,double now,Func<double,float> vOf){
             int i=Array.BinarySearch(measures,now);i=i<0?~i:i+1;
-            float edge=2+Margin,half=Math.Max(1,.6f/pixelScale),alpha=.9f/half;
+            float edge=2+Margin,half=Math.Max(1,.6f/pixelScale),alpha=BarCore/half;
             for(double end=now+f.AheadFor(Frame.GameLaneUnits);i<measures.Length && measures[i]<=end;i++){
                 float v=vOf(measures[i]);
                 if(v<=0 || v>1)continue;
                 var line=new Frame2(Floor(-edge,v),Floor(edge,v));
+                line.Fade(0,line.Length,-half-BarGlowWidth,-half,0,BarGlow);
+                line.Fade(0,line.Length,half,half+BarGlowWidth,BarGlow,0);
                 line.Quad(null,0,line.Length,-half,half,alpha);
             }
         }
@@ -586,6 +592,12 @@ namespace VoltexScope {
             public void Quad(GlTexture t,float x0,float x1,float y0,float y1,float alpha,float r=1,float g=1,float b=1,float u0=0,float u1=1){
                 Bind(t);GL.glColor4f(r,g,b,alpha);GL.glBegin(GL.QUADS);
                 Corner(x0,y0,u0,0);Corner(x1,y0,u1,0);Corner(x1,y1,u1,1);Corner(x0,y1,u0,1);GL.glEnd();GL.glColor4f(1,1,1,1);
+            }
+            // Untextured white over x0..x1 along the axis whose alpha runs from a0 at y0 to a1 at y1 across it.
+            public void Fade(float x0,float x1,float y0,float y1,float a0,float a1){
+                Bind(null);GL.glBegin(GL.QUADS);
+                GL.glColor4f(1,1,1,a0);Corner(x0,y0,0,0);Corner(x1,y0,0,0);
+                GL.glColor4f(1,1,1,a1);Corner(x1,y1,0,0);Corner(x0,y1,0,0);GL.glEnd();GL.glColor4f(1,1,1,1);
             }
         }
         // The laser cursor as the game assembles it: a silver triangle (the left half mirrored) lit from inside with the
