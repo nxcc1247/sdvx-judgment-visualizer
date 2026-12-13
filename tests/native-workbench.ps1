@@ -2,6 +2,7 @@ param([string]$AppPath=(Join-Path (Split-Path $PSScriptRoot) 'VoltexStudio.exe')
 $ErrorActionPreference='Stop'
 $root=Join-Path ([IO.Path]::GetTempPath()) ('voltex-native-check-'+[guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($root)
+[IO.File]::WriteAllText((Join-Path $root 'software-options.txt'),'volume=0')
 $name="Local\VoltexStudio.NativeDesk.1.$PID"
 $budget=if($LegacyPlugin){1280*720}else{3840*2160}
 $map=[IO.MemoryMappedFiles.MemoryMappedFile]::CreateNew($name,128+$budget*4)

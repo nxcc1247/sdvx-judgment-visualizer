@@ -38,6 +38,7 @@ namespace VoltexScope {
             Check(!GameScene.OverFxChip(new Note{Lane=0,Time=1,End=1.5},notes) && !GameScene.OverFxChip(notes[0],notes),"only BT chips change");
         }
         [STAThread] static void Main(string[] args){
+            SongAudio.MasterVolume=0; // Keep audio silent in this test process only.
             try{Run(args);}catch(Exception e){Console.WriteLine("FAIL "+e.GetType().FullName);try{Console.WriteLine(e.Message);}catch{}
                 Console.WriteLine(new StackTrace(e,false).ToString());Environment.ExitCode=1;}
         }
