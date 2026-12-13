@@ -37,6 +37,66 @@ namespace VoltexScope {
             Check(!over(0,3) && !over(2,4),"an FX hold or hold segment keeps the plain BT chip");
             Check(!GameScene.OverFxChip(new Note{Lane=0,Time=1,End=1.5},notes) && !GameScene.OverFxChip(notes[0],notes),"only BT chips change");
         }
+        static void CheckStages(string dir){
+            string path=Path.Combine(dir,"stage.vox");
+            File.WriteAllText(path,"#FORMAT VERSION\n13\n#END\n#BEAT INFO\n001,01,00 4 4\n#END\n#BPM INFO\n001,01,00 120 4\n002,01,00 60 4\n#END\n"+
+                "#TRACK3\n001,02,00 0 0\n004,01,00 0 0\n#END\n#LOCKED_SPCONTROLER\n"+
+                "002,02,24 SpecialN 0 0 LIVE2D LIVE2D_ON i1 0\n"+
+                "002,02,24 SpecialN 0 0 LIVE2D LIVE2D_V2026_PILICA_IN i1 0\n"+
+                "002,03,00 SpecialN 0 0 LANECOL x80ffffff i0 i0\n"+
+                "003,01,00 SpecialN 0 0 LIVE2D LIVE2D_OFF i1 0\n"+
+                "003,01,00 BAROFF 0 0 ON 0 0 0\n003,02,00 HudY 2 48 0 -800 0 0\n"+
+                "003,02,00 LaneY 2 48 0 1024 0 0\n003,03,00 SpecialN 0 0 NEMSYS i5 0 0\n"+
+                "003,04,00 LaneY 2 0 1024 0 0 0\n003,04,00 SpecialN 0 0 NEMSYS i0 0 0\n"+
+                "001,02,00 SpecialN 0 0 LIVE2D ../../bad i1 0\n"+
+                "bad SpecialN 0 0 LIVE2D LIVE2D_OFF i1 0\n#END\n");
+            var chart=Readers.Load(path);
+            Check(chart.Stage.Length==10 && chart.Stage[0].Time==3.5 && chart.Stage[1].Time==3.5,"stage follows BPM and subdivision");
+            var timeline=new StageTimeline(chart);
+            string part=Path.Combine(dir,"stage-cut.vox");
+            new PracticeChart(path,chart,3,4).Write(part);
+            var cut=new StageTimeline(Readers.Load(part));
+            Check(cut.At(0).Cast[1].Enabled && cut.At(0).Cast[1].Motion=="In","practice cut retains both visibility and motion");
+            Check(timeline.At(7.5).HudOffset(7.5)==-400 && timeline.At(6).HudOffset(6)==0,"HUD animation follows the chart clock");
+            Check(Math.Abs(timeline.At(7.5).LaneVisibility(7.5)-64f/255)<.0001 &&
+                timeline.At(8).LaneVisibility(8)==0 && timeline.At(9).LaneVisibility(9)>0,"lane surface can disappear without moving notes");
+            Check(timeline.At(8).Deck==5 && timeline.At(9).Deck==0 && timeline.At(3).Deck==0,"deck switch and reverse seek");
+            Check(timeline.Background==120 && timeline.Models.Length==1,"infer stage for stand-alone VOX");
+            Check(timeline.At(6).HideBars && !timeline.At(6).Cast[1].Enabled && !timeline.At(3.49).HideBars,"reverse seek resets stage");
+            Check(!timeline.At(3.49).Cast[1].Enabled && timeline.At(3.5).Cast[1].Enabled && timeline.At(3.5).Cast[1].Motion=="In",
+                "equal-time model activation and motion");
+            Check(Math.Abs(timeline.At(4).LaneAlpha-128/255.0)<.0001 && timeline.At(3.9).LaneAlpha==1,"lane opacity timing");
+            chart.Background=120;var take=chart.CopyForInput();take.AutoTiming="matched";take.EndOfTake=chart.Duration;
+            using(var stream=new MemoryStream()){
+                Readers.WriteRecord(take,stream);stream.Position=0;
+                var saved=Readers.ReadCsv(stream,"stage",true);
+                Check(saved.Background==120 && saved.Stage.SequenceEqual(chart.Stage),"stage metadata round trip");
+                saved.Stage=new StageCue[0];
+                Check(saved.RestoreCameraFrom(chart) && saved.Stage.Length==10,"matching chart restores old take");
+                saved.VoxHash=new string('0',64);saved.Stage=new StageCue[0];
+                Check(!saved.RestoreCameraFrom(chart) && saved.Stage.Length==0,"do not borrow a different chart's stage");
+            }
+            var curve=new MotionCurve(new float[]{0,0,0,1,1,2,2,3,3,3,6},true);
+            Check(curve.At(-1)==0 && curve.At(.25f)==.25f && curve.At(1.5f)==1 && curve.At(2.25f)==6 && curve.At(10)==6,"motion step and linear curves");
+            var bezier=new MotionCurve(new float[]{0,0,1,.2f,0,.8f,1,1,1},false);
+            Check(Math.Abs(bezier.At(.5f)-.5f)<.0002 && bezier.At(0)==0 && bezier.At(1)==1,"time-parametric Bezier");
+            string local=Path.Combine(dir,"sdvx-test"),others=Path.Combine(local,"data","others"),music=Path.Combine(local,"data","music","0001_stage");
+            Directory.CreateDirectory(others);Directory.CreateDirectory(music);
+            File.WriteAllText(Path.Combine(others,"music_db.xml"),"<mdb><music id=\"1\"><info><bg_no>93</bg_no></info></music></mdb>");
+            var opened=Readers.Load(path);
+            Library.MatchInstalledVox(local,Path.Combine(dir,"0001_stage_5m.vox"),opened);
+            Check(opened.SongId==0 && opened.Background<0,"external VOX does not borrow a stage by filename");
+            string localVox=Path.Combine(music,"0001_stage_5m.vox");File.Copy(path,localVox);
+            Library.MatchInstalledVox(local,localVox,opened);
+            Check(opened.SongId==1 && opened.Background==93 && opened.Difficulty=="MXM","direct local VOX resolves the library stage");
+            var multiple=new Chart("stage",new List<Note>{new Note{Time=1,End=1,Lane=0}},false){Stage=new[]{
+                new StageCue{Time=1,Kind="LIVE2D",Value="LIVE2D_ON",Channel="i0"},
+                new StageCue{Time=1,Kind="LIVE2D",Value="LIVE2D_BPL5_EFFECT_IN",Channel="i0"},
+                new StageCue{Time=2,Kind="LIVE2D",Value="LIVE2D_OFF",Channel="i0"}}};
+            var layers=new StageTimeline(multiple);
+            Check(layers.Models.Length==2 && layers.At(1).Cast.Take(2).All(p=>p.Enabled) &&
+                layers.At(2).Cast.All(p=>!p.Enabled),"actor and effect share on/off state");
+        }
         [STAThread] static void Main(string[] args){
             SongAudio.MasterVolume=0; // Keep audio silent in this test process only.
             try{Run(args);}catch(Exception e){Console.WriteLine("FAIL "+e.GetType().FullName);try{Console.WriteLine(e.Message);}catch{}
@@ -173,6 +233,7 @@ namespace VoltexScope {
             CheckControllerMapping(dir);
             CheckGameViewport();
             CheckChipsOverFx();
+            CheckStages(dir);
             CheckDeck();
             CheckHoldReleases();
             CheckComparison();
