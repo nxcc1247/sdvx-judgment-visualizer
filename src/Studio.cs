@@ -484,7 +484,7 @@ namespace VoltexScope {
                 var next=Readers.Load(selection.Path);
                 next.CatalogChain=PreviewChain.CatalogChain(next,selection.MaxExScore);
                 Action open=delegate{
-                    next.SongId=song.Id;next.Difficulty=selection.Kind;
+                    next.SongId=song.Id;next.Background=song.Background;next.Difficulty=selection.Kind;
                     SetChart(next,"谱面预览",song);
                     songTitle=song.Title+"  ·  "+selection;
                     string audioIssue="";
@@ -521,6 +521,7 @@ namespace VoltexScope {
                 return false;
             }
             unreadableTakes.Remove(file);
+            if(!privateTake && c.SongId==0)Library.MatchInstalledVox(skinRoot,file,c);
             var song=c.SongId==0?null:browser.IndexedSong(c.SongId);
             CloseLibrary();SetChart(c,c.AutoTiming=="game"?"游戏逐拍判定":c.AutoTiming=="scene"?"游戏回放（场景粗对时）":c.AutoTiming=="matched"?"游戏回放（打击估算对时）":c.Estimated?"估算回放":c.Replay?"判定记录":"谱面预览",song);
             stored=privateTake;lastGameTake=privateTake?file:null;
@@ -557,6 +558,7 @@ namespace VoltexScope {
             }
             if(privateTake && c.Estimated && source!=null)c.CatalogChain=PreviewChain.CatalogChain(c,difficulty.MaxExScore);
             if(difficulty!=null){
+                if(song.Background>=0)c.Background=song.Background;
                 songTitle=song.Title+"  ·  "+difficulty;
                 if(c.PracticeSound=="")OpenReplayAudio(difficulty.Audio);
             }

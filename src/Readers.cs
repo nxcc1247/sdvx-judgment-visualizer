@@ -33,6 +33,7 @@ namespace VoltexScope {
             var knobs = new List<KnobSample>();
             var measures=new List<double>();
             var raw=new List<KeyPoint>();var tempos=new List<TempoPoint>();var scroll=new List<TempoPoint>();double reference=0;string speedOrigin="";
+            var stage=new List<StageCue>();int background=-1;
             var pitch=new List<LaneCamera.Ramp>();var zoom=new List<LaneCamera.Ramp>();
             var tilt=new List<KeyValuePair<double,int>>();float[] tiltUnits=null,pitchUnits=null;
             var rotZ=new List<LaneCamera.Ramp>();var tiltSequences=new List<KeyValuePair<double,float>[]>();var spins=new List<LaneCamera.Spin>();
@@ -58,6 +59,19 @@ namespace VoltexScope {
                     if (cols==null) {
                         if(!privateRecord && (row[0]=="ScopeTake" || row[0]=="Keys" || row.Contains("ScopeEstimate")))
                             throw new FormatException("工作台回放请在原电脑上从「我的回放」打开。");
+                        if(privateRecord && (row[0]=="StageHud" || row[0]=="StageLane") && row.Length==5){
+                            double at=Number(row[1]),until=Number(row[2]),a=Number(row[3]),b=Number(row[4]);
+                            if(at>=0 && until>=at && until<=86400 && Math.Abs(a)<=2048 && Math.Abs(b)<=2048 && stage.Count<8192)
+                                stage.Add(new StageCue{Time=at,Kind=row[0]=="StageHud"?"HudY":"LaneY",Move=new LaneCamera.Ramp(at,until,(float)a,(float)b)});
+                            continue;
+                        }
+                        if(privateRecord && row[0]=="Stage" && row.Length==5){
+                            double at=Number(row[1]);
+                            if(at>=0 && at<=86400 && stage.Count<8192 && row.Skip(2).All(StageCue.Valid))
+                                stage.Add(new StageCue{Time=at,Kind=row[2],Value=row[3],Channel=row[4]});
+                            continue;
+                        }
+                        if(privateRecord && row[0]=="Background" && row.Length==2){background=Int(row[1]);continue;}
                         if(privateRecord && row[0]=="Measure" && row.Length==2){
                             double time=Number(row[1]);
                             if(time<0 || time>86400 || measures.Count>0 && time<=measures[measures.Count-1])throw new FormatException("小节时间无效。");
@@ -168,7 +182,7 @@ namespace VoltexScope {
             }
             if(cols==null) throw new FormatException("找不到 sdvx_accuracy 导出的逐音符表头。");
             var chart=new Chart(title,notes,true){Estimated=local && !gameGrades,VoxHash=voxHash,AutoTiming=autoTiming,PracticeSound=practiceSound,
-                SongId=songId,Difficulty=difficulty,HiSpeed=hi,FixedLane=fixedLane,EndOfTake=endOfTake,SpeedMode=speedMode,SpeedValue=speedValue};
+                Stage=stage.OrderBy(e=>e.Time).ToArray(),Background=background,SongId=songId,Difficulty=difficulty,HiSpeed=hi,FixedLane=fixedLane,EndOfTake=endOfTake,SpeedMode=speedMode,SpeedValue=speedValue};
             if(tempos.Count>0)chart.Tempo=new TempoMap(tempos.ToArray());
             if(scroll.Count>0)chart.Scroll=new TempoMap(true,scroll.ToArray());
             if(tiltUnits!=null || pitchUnits!=null || pitch.Count+zoom.Count+tilt.Count+rotZ.Count+tiltSequences.Count+spins.Count>0)
@@ -193,6 +207,11 @@ namespace VoltexScope {
         internal static void WriteRecord(Chart chart,Stream stream) {
             using(var w=new StreamWriter(stream,new System.Text.UTF8Encoding(false),8192,true)){
                 if(chart.VoxHash!="")w.WriteLine("VoxHash,"+chart.VoxHash);
+                if(chart.Background>=0)w.WriteLine("Background,"+chart.Background.ToString(Inv));
+                foreach(var e in chart.Stage){
+                    if(e.Kind=="HudY" || e.Kind=="LaneY")WriteCamera(w,e.Kind=="HudY"?"StageHud":"StageLane",new[]{e.Move});
+                    else w.WriteLine(string.Join(",","Stage",e.Time.ToString("R",Inv),e.Kind,e.Value,e.Channel));
+                }
                 var camera=chart.StoredCamera;
                 if(camera!=null){
                     WriteCamera(w,"CAM_RotX",camera.PitchChanges);
@@ -242,7 +261,7 @@ namespace VoltexScope {
         }
         static Chart ReadVox(string path,StreamReader reader) {
             var rows=new List<Row>(); string section=""; int maxMeasure=1, format=0, resolution=48;
-            bool constantScroll=false;double referenceBpm=0;var speedChanges=new List<Row>();var cameraRows=new List<Row>();
+            bool constantScroll=false;double referenceBpm=0;var speedChanges=new List<Row>();var cameraRows=new List<Row>();var stageRows=new List<Row>();
             string raw;
             while((raw=reader.ReadLine())!=null) {
                 var line=raw.Split(new[]{"//"},2,StringSplitOptions.None)[0].Trim();
@@ -280,15 +299,16 @@ namespace VoltexScope {
                 var fields=line.Split((char[])null,StringSplitOptions.RemoveEmptyEntries);
                 bool lens=control && fields.Length>=7 && (fields[1]=="CAM_RotX" || fields[1]=="CAM_Radi" || fields[1]=="Tilt" ||
                     fields[1]=="BIL_RotZ" || fields[1]=="Realize" && (fields[2]=="3" || fields[2]=="4"));
-                if(control && !lens && (fields.Length<5 || fields[1]!="ManualSpeed" || fields[2]!="0" || fields[3]!="0"))continue;
+                bool visual=control && fields.Length>=5 && (fields[1]=="BAROFF" || (fields[1]=="HudY" || fields[1]=="LaneY") && fields.Length>=6 || fields[1]=="SpecialN" && fields.Length>=7);
+                if(control && !visual && !lens && (fields.Length<5 || fields[1]!="ManualSpeed" || fields[2]!="0" || fields[3]!="0"))continue;
                 if(tiltMode && fields.Length<2)continue;
                 var ts=fields[0].Split(',');
-                if(lens || tiltMode){
+                if(lens || tiltMode || visual){
                     // camera rows are optional; one with an unusable position is dropped rather than refusing the chart
                     int m,beat,sub;
                     if(ts.Length==3 && int.TryParse(ts[0],NumberStyles.Integer,Inv,out m) && int.TryParse(ts[1],NumberStyles.Integer,Inv,out beat) &&
                         int.TryParse(ts[2],NumberStyles.Integer,Inv,out sub) && m>=1 && m<=10000 && beat>=1 && beat<=192 && sub>=0 && sub<=100000)
-                        cameraRows.Add(new Row{Section=section,Fields=fields,M=m,Beat=beat,Sub=sub});
+                        (visual?stageRows:cameraRows).Add(new Row{Section=section,Fields=fields,M=m,Beat=beat,Sub=sub});
                     continue;
                 }
                 if(ts.Length!=3 || fields.Length<2) throw new FormatException("VOX 行格式错误 " + line);
@@ -369,6 +389,19 @@ namespace VoltexScope {
                 }
                 chart.Scroll=new TempoMap(true,rates.ToArray());
             }
+            chart.Stage=stageRows.Where(r=>r.M<=maxMeasure).Select(r=>{
+                var a=r.Fields;bool bar=a[1]=="BAROFF";
+                if(a[1]=="HudY" || a[1]=="LaneY"){
+                    double duration,from,to;
+                    if(!double.TryParse(a[3],NumberStyles.Float,Inv,out duration) || !(duration>=0 && duration<=1000000) ||
+                        !double.TryParse(a[4],NumberStyles.Float,Inv,out from) || !(Math.Abs(from)<=2048) ||
+                        !double.TryParse(a[5],NumberStyles.Float,Inv,out to) || !(Math.Abs(to)<=2048))return new StageCue();
+                    double start=seconds(tick(r));
+                    return new StageCue{Time=start,Kind=a[1],Move=new LaneCamera.Ramp(start,seconds(tick(r)+duration),(float)from,(float)to)};
+                }
+                return new StageCue{Time=seconds(tick(r)),Kind=bar?"BAROFF":a[4],Value=bar?a[4]:a[5],Channel=bar?"0":a[6]};
+            }).Where(e=>e.Kind=="HudY" || e.Kind=="LaneY" || StageCue.Valid(e.Kind) && StageCue.Valid(e.Value) && StageCue.Valid(e.Channel))
+                .OrderBy(e=>e.Time).Take(8192).ToArray();
             chart.Camera=ReadCamera(cameraRows.Where(r=>r.M<=maxMeasure),tick,seconds,spins);
             return chart;
         }

@@ -71,7 +71,13 @@ namespace VoltexScope {
         static string StateChannel(Row r){
             var v=r.Values;
             if(v.Length>=6 && v[0]=="SpecialN" && v[3]=="EXMC_LABEL")return "label "+v[4];
-            if(v.Length>=4 && v[0]=="SpecialN" && (v[3]=="LIVE2D" || v[3]=="FRAME" || v[3]=="LANECOL" || v[3]=="LANECLEARCOL"))return v[3];
+            // Each Live2D slot keeps its visibility and its last motion independently. Some charts
+            // start the motion while the layer is still hidden and enable it several bars later.
+            if(v.Length>=6 && v[0]=="SpecialN" && v[3]=="LIVE2D"){
+                bool visibility=v[4]=="LIVE2D_ON" || v[4]=="LIVE2D_OFF" || v[4]=="i0" || v[4]=="i1";
+                return "LIVE2D "+v[5].TrimStart('i')+(visibility?" visible":" motion");
+            }
+            if(v.Length>=4 && v[0]=="SpecialN" && (v[3]=="FRAME" || v[3]=="LANECOL" || v[3]=="LANECLEARCOL"))return v[3];
             if(v.Length>=3 && (v[0]=="ManualSpeed" || v[0]=="BAROFF") && v[2]=="0")return v[0];
             return null;
         }
@@ -79,7 +85,8 @@ namespace VoltexScope {
             bool control=section.Key.EndsWith("SPCONTROLER",StringComparison.Ordinal);
             if(control){
                 var before=section.Rows.Where(r=>r!=null && Tick(r)<a).OrderBy(Tick).ToList();
-                var state=before.Where(r=>StateChannel(r)!=null).GroupBy(StateChannel).Select(g=>g.Last());
+                var lastByChannel=new HashSet<Row>(before.Where(r=>StateChannel(r)!=null).GroupBy(StateChannel).Select(g=>g.Last()));
+                var state=before.Where(lastByChannel.Contains);
                 foreach(var r in before.Where(r=>Tick(r)==0 && StateChannel(r)==null &&
                     !(r.Values.Length>3 && r.Values[0]=="SpecialN" && (r.Values[3]=="SE" || r.Values[3]=="SE2"))).Concat(state).OrderBy(Tick))
                     output.Add(Intro+r.Tail);
