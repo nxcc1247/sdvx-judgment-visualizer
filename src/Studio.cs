@@ -75,9 +75,9 @@ namespace VoltexScope {
         void GuardState(){
             if(guard!=null)guard.Update(GuardOptions|(Visible && !showingGame && WindowState!=FormWindowState.Minimized?WorkspaceGuard.VisibleWindow:0));
         }
-        void OpenSoftwareSettings(){using(var dialog=new SoftwareDialog()){Motion.FadeIn(dialog);if(dialog.ShowDialog(this)==DialogResult.Abort)Close();}}
+        void OpenSoftwareSettings(){using(var dialog=new SoftwareDialog()){Motion.FadeIn(dialog);if(dialog.ShowDialog(this)==DialogResult.Abort)Close();else UpdateView();}}
         static void LoadFrameLimit(){
-            try{FrameCadence.Unlimited=SoftwareOptions.Load().UnlimitedFrames;}
+            try{var options=SoftwareOptions.Load();FrameCadence.Unlimited=options.UnlimitedFrames;GameScene.StageMode=options.StageMode;}
             catch(IOException){FrameCadence.Unlimited=false;}catch(UnauthorizedAccessException){FrameCadence.Unlimited=false;}
         }
         void SaveOptions(){
@@ -760,7 +760,8 @@ namespace VoltexScope {
             if(channel!=null)channel.Write(frame);
             if(frame.Stamp-lastUi<Hz*.09 && running)return;lastUi=frame.Stamp;
             speed.SetReadout(bpm.ToString("0.##"),speedSource);
-            clockText.Set(Chart.Clock(now),Chart.Clock(Duration));statusLine.Text=message;
+            clockText.Set(Chart.Clock(now),Chart.Clock(Duration));statusLine.Text=game && gameView.Scene!=null && gameView.Scene.StageError!=null
+                ?"Live2D 加载失败，继续播放舞台和谱面。":message;
             problems.SetTime(now);
             eventsButton.Enabled=chart.Actions.Count>0;
             play.Text=running?"暂停":"播放";

@@ -9,6 +9,8 @@ namespace VoltexScope {
         readonly bool offscreenLayout;
         GameScene scene;
         SceneTarget target;
+        readonly Timer pendingStage=new Timer{Interval=32};
+        internal GameScene Scene {get{return scene;}}
         IntPtr dc,rc;
         Frame current;
         internal Chart Chart;
@@ -17,12 +19,13 @@ namespace VoltexScope {
         internal void UseStraightTrack(){Failed=true;}
         readonly FramePacer pacer;
         internal GameView(GameSkin skin,bool offscreenLayout=false){
+            pendingStage.Tick+=delegate{pendingStage.Stop();if(IsHandleCreated && Visible)Invalidate();};
             this.skin=skin;this.offscreenLayout=offscreenLayout;
             SetStyle(ControlStyles.Opaque|ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint,true);
             DoubleBuffered=false;BackColor=Color.Black;TabStop=false;
             pacer=new FramePacer(this);VisibleChanged+=delegate{Schedule();};
         }
-        protected override void Dispose(bool disposing){if(disposing)pacer.Dispose();base.Dispose(disposing);}
+        protected override void Dispose(bool disposing){if(disposing){pendingStage.Dispose();pacer.Dispose();}base.Dispose(disposing);}
         // A moving frame repaints once per display refresh through the pacer; a still frame repaints when it changes.
         void Schedule(){pacer.Update(!offscreenLayout && IsHandleCreated && Visible && current!=null && current.Moving);}
         protected override CreateParams CreateParams {
@@ -68,7 +71,7 @@ namespace VoltexScope {
             Size output=ClientSize;
             Size render=target.Begin(output);
             int cw=render.Width,ch=render.Height;
-            GL.glViewport(0,0,cw,ch);GL.glClearColor(0,0,0,1);GL.glClear(GL.COLOR_BUFFER_BIT);
+            GL.glViewport(0,0,cw,ch);GL.glClearColor(0,0,0,1);GL.glClear(GL.COLOR_BUFFER_BIT|0x400);
             if(current!=null){
                 var stage=PlaybackLayout.Fit(render,GameScene.ScreenSize);
                 GL.glViewport(stage.X,topDown?stage.Y:ch-stage.Bottom,stage.Width,stage.Height);
@@ -77,6 +80,7 @@ namespace VoltexScope {
                 GL.glHint(GL.PERSPECTIVE_CORRECTION_HINT,GL.NICEST);GL.glEnable(GL.BLEND);
                 GL.glBlendFunc(GL.SRC_ALPHA,GL.ONE_MINUS_SRC_ALPHA);
                 scene.Draw(current,Chart,Info,stage.Height/GameScene.H);
+                if(!topDown && !current.Moving && scene.StagePending)pendingStage.Start();
             }
             target.Resolve(output);
         }

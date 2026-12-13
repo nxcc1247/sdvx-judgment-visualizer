@@ -1,0 +1,255 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+
+namespace VoltexScope {
+    // The VOX labels address independent layers. Each layer has its own clock; another layer's
+    // cue never resets it. Build the per-song sequence once, then select it from any seek position.
+    internal sealed class StagePlayback : IDisposable {
+        struct Cue {internal double Time;internal string Label;}
+        sealed class Layer {
+            internal StageMovie Movie;
+            internal Cue[] Cues;
+            internal bool Foreground;
+            internal string Name;
+            internal float Y=960,Scale=1,Opacity=1;
+            internal int Draw(StageImages images,double now){
+                int a=0,b=Cues.Length;
+                while(a<b){int mid=(a+b)>>1;if(Cues[mid].Time<=now)a=mid+1;else b=mid;}
+                if(a==0)return 0;
+                var cue=Cues[a-1];if(cue.Label==null)return 0;
+                double elapsed=now-cue.Time;
+                int age=(int)(elapsed*Movie.Rate);
+                if(Name=="mixxion" || Name=="cutin"){
+                    int end=Movie.Label(cue.Label+"_end");
+                    if(end>0 && Movie.Label(cue.Label)+age>=end)return 0;
+                }
+                return Movie.Draw(images,Movie.Segment(cue.Label,elapsed),Opacity,age,540,Y,Scale);
+            }
+        }
+        readonly string root,pack;
+        readonly int id;
+        readonly StageCue[] events;
+        readonly List<Layer> layers=new List<Layer>();
+        readonly Task loader;
+        volatile bool closed;
+        bool initialized;
+        internal bool Pending {get{return !initialized;}}
+        internal string Error {get;private set;}
+        internal int Objects {get;private set;}
+        internal StagePlayback(string graphics,string pack,int background,StageCue[] cues){
+            root=graphics;this.pack=pack;id=background;
+            events=cues.Where(e=>e.Kind=="EXMC_LABEL" || e.Kind=="EXBG" || e.Kind=="EXBGTEX").ToArray();
+            loader=Task.Run((Action)Load);
+        }
+        void Load(){
+            try{
+                var archive=IfsArchive.Open(Path.Combine(root,"game_bg","gmbg_"+pack+".ifs"));
+                Compose(archive);
+            }catch(Exception ex){Error=ex.Message;}
+        }
+        void Add(IfsArchive archive,string name,string channel="",string initial="in",bool front=false,int shift=0){
+            if(closed || !archive.HasStageFile(name))return;
+            try{
+                var movie=new StageMovie(archive,pack,name);
+                if(!movie.Textures.Any())return;
+                var points=new List<Cue>();
+                if(initial!=null){
+                    if(!movie.Has(initial))initial=movie.Has("normal_loop")?"normal_loop":movie.Has("loop_normal")?"loop_normal":"";
+                    points.Add(new Cue{Time=0,Label=initial});
+                }
+                foreach(var e in events){
+                    string label=null;
+                    if(channel=="Weather"){
+                        if(e.Kind!="EXMC_LABEL" || !e.Value.StartsWith("x0001",StringComparison.Ordinal))continue;
+                        // These three independent rain clips have separate end cues on channels 1, 2 and 3.
+                        switch(name){
+                            case "on_raindrop":
+                                if(e.Value=="x00010000" && e.Channel=="i1")label="in";
+                                if(e.Value=="x00010001" && e.Channel=="i2")label="in3";break;
+                            case "on_raindrop_hi":
+                                if(e.Value=="x00010000" && e.Channel=="i2")label="in";
+                                if(e.Value=="x00010002" && e.Channel=="i3")label="in4";break;
+                            case "on_raindrop_redhi":
+                                if(e.Value=="x00010000" && e.Channel=="i4")label="in";
+                                if(e.Value=="x00010003" && e.Channel=="i7")label="in8";break;
+                            case "sky_flash_white":
+                                if(e.Value!="x00010000")continue;
+                                if(e.Channel=="i1")label="in";
+                                if(e.Channel=="i2")label="in2";
+                                if(e.Channel=="i4")label="off";break;
+                            case "x_sky_flash_red":
+                                if(e.Value!="x00010000")continue;
+                                if(e.Channel=="i4")label="loop";
+                                if(e.Channel=="i7")label="off";break;
+                        }
+                        if(label==null)continue;
+                    }else if(channel=="Era"){
+                        if(e.Kind!="EXBG" || !e.Value.StartsWith("IN",StringComparison.Ordinal) && e.Value!="OUT")continue;
+                        int phase;
+                        if(e.Value=="OUT" || !int.TryParse(e.Value.Substring(2),out phase) || phase>5 || name!="bg_all_0"+(6-phase))label="off";
+                        else label=movie.Has("normal_loop")?"normal_loop":"normal";
+                    }else if(channel.StartsWith("x",StringComparison.Ordinal)){
+                        if(e.Kind!="EXMC_LABEL" || e.Value!=channel)continue;
+                        int n;
+                        if(!int.TryParse(e.Channel.TrimStart('i'),NumberStyles.None,CultureInfo.InvariantCulture,out n))continue;
+                        // Numbering is local to each movie. BPL5 reserves 8 for the opening, then 0 maps to in1.
+                        n+=shift;
+                        if(id==116 && n==9)n=0;
+                        if(id==108 && n==0)n=1;
+                        label=n<0?"non":n==0?"in":"in"+n;
+                    }else if(channel.Length>0 && e.Kind=="EXBG"){
+                        string cmd=e.Value;
+                        if(channel=="Main"){
+                            if(cmd.Contains("_"))continue;
+                        }else{
+                            if(!cmd.StartsWith(channel+"_",StringComparison.Ordinal))continue;
+                            cmd=cmd.Substring(channel.Length+1);
+                        }
+                        label=cmd.ToLowerInvariant();
+                    }else continue;
+                    if(label=="blue_in" || label=="red_in")label=label.Split('_')[0];
+                    if(label=="bluescreen")label="in_bluescleen";
+                    if(label=="reboot")label="in_reboot";
+                    if(label=="monitor_in")label="in";
+                    if(label=="monitor_grace_in" && name=="bg_monitor")label="off";
+                    if(label=="intro")label="in_chara";
+                    if(label=="attack_out")label="out";
+                    if(channel=="Main" && label=="in" && !movie.Has("in") && movie.Has("in1"))label="in1";
+                    if(id==108 && label=="in4")label="out";
+                    if(label=="off" || label=="non")label=null;
+                    else if(!movie.Has(label))continue;
+                    points.Add(new Cue{Time=e.Time,Label=label});
+                }
+                if(name.EndsWith("_maingate",StringComparison.Ordinal) && (id==113 || id==118)){
+                    // Opening the aperture reveals the cherry trees or volcanic backdrop below.
+                    foreach(var e in events)if(e.Kind=="EXMC_LABEL" && e.Value==(id==113?"x00000002":"x00010002")){
+                        if(e.Channel=="i5")points.Add(new Cue{Time=e.Time+.24,Label=null});
+                        if(e.Channel=="i9")points.Add(new Cue{Time=e.Time,Label="in"});
+                    }
+                }
+                if(points.Count==0)return;
+                var layer=new Layer{Name=name,Movie=movie,Cues=points.OrderBy(c=>c.Time).ToArray(),Foreground=front};
+                if(id==120)layer.Y=888;
+                if(id==106)layer.Y=1010;
+                if(name.EndsWith("_gate",StringComparison.Ordinal) && movie.Width==1920){layer.Y=660;layer.Scale=1.06f;}
+                if(name=="bg_monitor"){layer.Y=444;layer.Scale=.65f;}
+                if(name=="mixxion")layer.Opacity=.76f;
+                if(name=="sky_flash_white" || name=="x_sky_flash_red"){layer.Y=550;layer.Opacity=.79f;}
+                if(name.StartsWith("on_raindrop",StringComparison.Ordinal))layer.Opacity=.79f;
+                if(name=="bg_hanten")layer.Opacity=.65f;
+                if(name=="bg_kn_maingate")layer.Y=952;
+                layers.Add(layer);
+            }catch(Exception ex){Error=name+": "+ex.Message;}
+        }
+        void Compose(IfsArchive a){
+            switch(id){
+                case 119:Add(a,"bg_all");return;
+                case 121:Add(a,"bg_vnmxm","EX2");return;
+                case 111:Add(a,"bg_planet20","Main","in1");return;
+                case 120:
+                    Add(a,"bg_main","x00030000",null,false,-1);
+                    Add(a,"bg_center","x00020000",null,false,-1);
+                    Add(a,"bg_on","x00040000",null,true,-1);
+                    return;
+                case 116:
+                    Add(a,"bg_under","x00030000",null,false,1);
+                    Add(a,"bg_main","x00020000","in",false,1);
+                    Add(a,"sky_flash_white","Weather",null);
+                    Add(a,"x_sky_flash_red","Weather",null);
+                    Add(a,"bg_on","x00010000",null,true,1);
+                    Add(a,"on_raindrop","Weather",null,true);
+                    Add(a,"on_raindrop_hi","Weather",null,true);
+                    Add(a,"on_raindrop_redhi","Weather",null,true);
+                    return;
+                case 106:
+                    Add(a,"bg_back","BASE");
+                    Add(a,"bg_bpls3_on","Main","in",true);
+                    return;
+                case 113:case 36:case 118:case 110:case 114:
+                    string prefix=id==113?"bg_kn":id==36?"bg_elm":id==118?"bg_alive":"bg";
+                    string group=id==118?"x0001000":"x0000000";
+                    Add(a,id==113?"bg_kannagi":id==36?"bg_everlast":id==118?"bg_alive":"bg_all");
+                    if(id==36 || id==113 || id==118)
+                        Add(a,prefix+(id==113?"_sethu":id==118?"_satan":"_rasis"),id==118?"x00020000":group+"3");
+                    Add(a,prefix+"_maingate",id==36?"x00000002":group+"1");
+                    Add(a,prefix+"_gate",group+"2");
+                    Add(a,prefix+"_eff_on",group+"0","in",true);
+                    return;
+                case 105:
+                    Add(a,"bg_all");Add(a,"bg_top","BASE");Add(a,"bg_blind","EX2",null);
+                    Add(a,"bg_hanten","Main",null,true);Add(a,"bg_on","Main",null,true);
+                    Add(a,"bg_blind_ue","EX3",null,true);return;
+                case 99:
+                    Add(a,"bg_all");Add(a,"bg_monitor","BPL2",null);Add(a,"bg_grace_un","Main",null);
+                    Add(a,"bg_grace_on","EX2",null,true);return;
+                case 93:case 83:
+                    Add(a,"bg_all");Add(a,"bg_top","Main");
+                    Add(a,id==93?"bg_mixxion_eff":"bg_kureha_eff","EX2",null,true);
+                    if(id==93){
+                        Add(a,"cutin","EX3",null,true);
+                        Add(a,"mixxion","Main",null,true);
+                    }
+                    return;
+                case 92:
+                    Add(a,"bg_all");Add(a,"bg_top","Main");Add(a,"bg_1and2","EX2",null);
+                    for(int era=1;era<=5;era++)Add(a,"bg_all_0"+era,"Era",null);
+                    return;
+                case 98:
+                    Add(a,"bg_all","Main");Add(a,"bg_ue","Main","in",true);return;
+                case 108:
+                    Add(a,"bg_all","x00000000","in1");return;
+                case 109:
+                    Add(a,"bg_all");Add(a,"chara","SOUL",null);Add(a,"bg_mask","SOUL",null,true);Add(a,"eff_flash","EX2",null,true);return;
+                case 103:
+                    Add(a,"bg_all");Add(a,"bg_top");Add(a,"bg_nana","EX2",null);
+                    Add(a,"bg_on_raindrop","Main",null,true);return;
+                case 117:
+                    Add(a,"bg_all");Add(a,"bg_bpls5");return;
+                case 104:case 107:
+                    Add(a,"bg_all");Add(a,"bg_bpls3");return;
+                case 100:case 101:
+                    Add(a,"bg_all");Add(a,"bg_bpl");return;
+                case 122:
+                    Add(a,"bg_all");Add(a,"bg_center");return;
+                default:
+                    Add(a,"bg_all");
+                    Add(a,"bg_top","Main");
+                    switch(id){
+                        case 41:case 42:case 43:case 44:case 45:case 47:case 48:case 49:case 53:case 54:case 74:case 77:
+                            Add(a,"bg_grace","Main",null);
+                            if(id==77)Add(a,"bg_red_blue","8THKAC",null,true);
+                            break;
+                        case 66:case 67:Add(a,"bg_rasis","Main",null);break;
+                        case 73:Add(a,"bg_kanade","Main",null);break;
+                        case 78:case 80:case 84:Add(a,"bg_rishna","Main",null);break;
+                        case 81:case 87:Add(a,"bg_noisya","Main",null);break;
+                        case 90:case 95:Add(a,"bg_pilica","Main",null);Add(a,"bg_effect","EX2",null,true);break;
+                        case 97:Add(a,"bg_haruka_main","HARUKA",null);Add(a,"bg_haruka_1","HARUKA",null);
+                            Add(a,"bg_effect_on","HARUKA",null,true);break;
+                        case 102:Add(a,"background","Main",null);break;
+                        case 115:Add(a,"bg_rasisdeth","Main",null);Add(a,"bg_effect","EX2",null,true);break;
+                    }
+                    break;
+            }
+        }
+        internal bool Draw(StageImages images,double now,bool front){
+            if(!loader.IsCompleted || front && !initialized)return false;
+            if(!initialized){
+                initialized=true;
+                // Small sets can be warmed without retaining a whole sequence of full-screen images.
+                var ids=layers.SelectMany(layer=>layer.Movie.Textures).Distinct().Take(85).ToArray();
+                if(ids.Length<85)foreach(var key in ids)images.Get(key);
+            }
+            if(!front)Objects=0;
+            int count=0;
+            foreach(var layer in layers)if(layer.Foreground==front)count+=layer.Draw(images,now);
+            Objects+=count;
+            return count>0;
+        }
+        public void Dispose(){closed=true;}
+    }
+}

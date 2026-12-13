@@ -47,6 +47,9 @@ src/GameGrades.cs
 src/GamePicture.cs
 src/GameRecorder.cs
 src/GameScene.cs
+src/StageScene.cs
+src/StageMovie.cs
+src/StagePlayback.cs
 src/StageTimeline.cs
 src/StagePhysics.cs
 src/LiveModel.cs

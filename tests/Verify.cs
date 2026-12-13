@@ -97,6 +97,116 @@ namespace VoltexScope {
             Check(layers.Models.Length==2 && layers.At(1).Cast.Take(2).All(p=>p.Enabled) &&
                 layers.At(2).Cast.All(p=>!p.Enabled),"actor and effect share on/off state");
         }
+        // Optional local integration test. No desktop interaction, game process, screenshots or real replay files.
+        static void CheckBackgroundLibrary(string root){
+            int count=0;var missing=new List<string>();var packs=new HashSet<string>();
+            using(var skin=GameSkin.Open(root))
+            using(var game=new GameView(skin))
+            using(var image=new Bitmap(252,448,System.Drawing.Imaging.PixelFormat.Format32bppRgb)){
+                Check(skin!=null,"installed graphics required");
+                GameScene.StageMode=1;
+                var groups=Library.Read(root).Where(s=>s.Background>=0 && s.Charts.Count!=0).GroupBy(s=>s.Background);
+                foreach(var group in groups.OrderBy(g=>g.Key)){
+                    var song=group.First();var item=song.Charts.Last();var chart=Readers.Load(item.Path);
+                    chart.SongId=song.Id;chart.Difficulty=item.Kind;chart.Background=group.Key;
+                    game.Chart=chart;game.Info=new HudInfo{Title=song.Title,Kind=item.Kind};
+                    var stage=StageCatalog.Pack(group.Key);
+                    string label=group.Key+" "+song.Id+" "+stage;
+                    bool drew=false;
+                    foreach(double time in new[]{Math.Min(12.0,chart.Duration*.25),Math.Min(71.25,chart.Duration*.8)}){
+                        var f=new Frame{Time=time,Tempo=chart.Tempo,Scroll=chart.Scroll,HiSpeed=3,FixedLane=700,
+                            PreviewChart=chart,KnobTargets=true,Notes=chart.Visible(time-3,time+3).ToList()};
+                        f.ReadInputTrack(chart,false);
+                        var data=image.LockBits(new Rectangle(Point.Empty,image.Size),System.Drawing.Imaging.ImageLockMode.ReadWrite,image.PixelFormat);
+                        try{
+                            var clock=Stopwatch.StartNew();
+                            do{
+                                Check(game.ReadScene(image.Size,data.Scan0,f),label+" GL read");
+                                Check(clock.Elapsed.TotalSeconds<35,label+" stage timeout");
+                                if(game.Scene.StagePending)Thread.Sleep(5);
+                            }while(game.Scene.StagePending);
+                        }finally{image.UnlockBits(data);}
+                        Check(game.Scene.MovieError==null,label+" "+game.Scene.MovieError);
+                        Check(game.Scene.ActorsDrawn==0,label+" stage-only mode started a model");
+                        drew|=game.Scene.MovieObjects>0;
+                    }
+                    if(!drew)missing.Add(label);
+                    else{count++;packs.Add(stage);}
+                    if(count%10==0)Console.WriteLine("Rendered "+count+" stage IDs");
+                }
+                GameScene.StageMode=2;
+            }
+            Check(count>0 && missing.Count==0,"No AP2 geometry for "+string.Join(", ",missing));
+            Console.WriteLine("PASS {0} stage IDs from {1} stage packs, two sampled positions per ID",count,packs.Count);
+        }
+        static void CheckStageLibrary(string root){
+            var ids=new[]{1580,1766,1767,1902,1938,2085,2152,2330,2406};
+            int tested=0,events=0;
+            using(var skin=GameSkin.Open(root))
+            using(var game=new GameView(skin))
+            using(var image=new Bitmap(360,640,System.Drawing.Imaging.PixelFormat.Format32bppRgb)){
+                Check(skin!=null && Cubism.Local.Value!=null,"installed graphics and a local Cubism Core are required");
+                var songs=Library.Read(root).Where(s=>ids.Contains(s.Id)).ToArray();
+                foreach(var song in songs)foreach(var item in song.Charts){
+                    var chart=Readers.Load(item.Path);
+                    var live=chart.Stage.Where(e=>e.Kind=="LIVE2D").ToArray();if(live.Length==0)continue;
+                    string label=song.Id+" "+item.Kind;
+                    chart.Background=song.Background;chart.SongId=song.Id;chart.Difficulty=item.Kind;
+                    var original=new StageTimeline(chart);
+                    Check(original.Models.Length>0 && StageCatalog.Pack(song.Background)!=null,label+" mapping");
+                    var take=chart.CopyForInput();take.AutoTiming="matched";take.EndOfTake=chart.Duration;
+                    Chart back;
+                    using(var mem=new MemoryStream()){
+                        Readers.WriteRecord(take,mem);mem.Position=0;back=Readers.ReadCsv(mem,label,true);
+                    }
+                    Check(back.Stage.SequenceEqual(chart.Stage) && back.Background==chart.Background,label+" stage reload");
+                    bool replay=(tested%2)==1;
+                    var source=replay?back:chart;game.Chart=source;
+                    game.Info=new HudInfo{Title=song.Title,Kind=item.Kind,Jacket=item.Jacket};
+                    Func<double,string> draw=now=>{
+                        var f=new Frame{Time=now,Tempo=source.Tempo,Scroll=source.Scroll,HiSpeed=3,FixedLane=700,Review=replay,
+                            PreviewChart=replay?null:source,KnobTargets=!replay,ReplayChart=replay?source:null,
+                            Notes=source.Visible(now-3,now+3).ToList()};
+                        f.ReadInputTrack(source,false);
+                        var data=image.LockBits(new Rectangle(Point.Empty,image.Size),System.Drawing.Imaging.ImageLockMode.ReadWrite,image.PixelFormat);
+                        try{
+                            var clock=Stopwatch.StartNew();
+                            do{
+                                Check(game.ReadScene(image.Size,data.Scan0,f),label+" GL read");
+                                Check(clock.Elapsed.TotalSeconds<45,label+" stage timeout");
+                                if(game.Scene.StagePending)Thread.Sleep(18);
+                            }while(game.Scene.StagePending);
+                            Check(game.Scene.StageError==null,label+" "+game.Scene.StageError);
+                            Check(game.Scene.MovieError==null,label+" "+game.Scene.MovieError);
+                            byte[] pixels=new byte[data.Stride*data.Height];
+                            System.Runtime.InteropServices.Marshal.Copy(data.Scan0,pixels,0,pixels.Length);
+                            using(var hash=System.Security.Cryptography.SHA256.Create())return Convert.ToBase64String(hash.ComputeHash(pixels));
+                        }finally{image.UnlockBits(data);}
+                    };
+                    var at=live.Select(e=>e.Time).Distinct().Where(t=>original.At(t).Cast.Any(p=>p.Enabled && p.Model!=null)).ToArray();
+                    Check(at.Length>0,label+" has an active cast");
+                    // The KISKIL intro starts off-canvas, with the visible effect arriving several seconds later.
+                    // Check both the entrance and the settled pose, including exact seeks to both instants.
+                    double key=at[0]+1.5,settled=at[0]+9.5;string first=draw(key);
+                    Check(game.Scene.ActorsDrawn>0,label+" missing actor");
+                    Check(game.Scene.MovieObjects>0,label+" expected an AP2 layer behind the actor");
+                    string visible=draw(settled);
+                    foreach(double start in at){draw(start+.35);events++;}
+                    draw(0);Check(first==draw(key) && visible==draw(settled),label+" seeking back produces the same pixels");
+                    GameScene.StageMode=1;var empty=draw(key);
+                    Check(game.Scene.ActorsDrawn==0,label+" stage only");
+                    string only=draw(settled);
+                    Check(visible!=only && game.Scene.ActorsDrawn==0,label+" settled model is visible");
+                    if(song.Id==2330)Check(first==empty,label+" off-canvas introduction");
+                    else Check(first!=empty,label+" visible introduction");
+                    GameScene.StageMode=0;Check(draw(key)!=empty,label+" stars only");
+                    GameScene.StageMode=2;
+                    tested++;Console.WriteLine("PASS "+label+(replay?" replay":" preview"));
+                }
+            }
+            Check(tested>0,"no Live2D chart found");
+            Console.WriteLine("PASS {0} charts, {1} entry/transition samples",tested,events);
+        }
         [STAThread] static void Main(string[] args){
             SongAudio.MasterVolume=0; // Keep audio silent in this test process only.
             try{Run(args);}catch(Exception e){Console.WriteLine("FAIL "+e.GetType().FullName);try{Console.WriteLine(e.Message);}catch{}
@@ -104,6 +214,8 @@ namespace VoltexScope {
         }
         static void Run(string[] args){
             if(args.Length==2 && args[0]=="--workspace-guard"){WorkspaceGuard.Run(int.Parse(args[1]));return;}
+            if(args.Length==2 && args[0]=="--background-library"){CheckBackgroundLibrary(args[1]);return;}
+            if(args.Length==2 && args[0]=="--stage-library"){CheckStageLibrary(args[1]);return;}
             if(args.Length==1 && args[0]=="--live-guard"){CheckLiveGuard();return;}
             if(args.Length==3 && args[0]=="--practice-library"){
                 var all=Library.Read(args[1]).SelectMany(s=>s.Charts).ToArray();
@@ -360,7 +472,7 @@ namespace VoltexScope {
             Directory.CreateDirectory(folder);Environment.SetEnvironmentVariable("VOLTEX_REPLAY_DIR",root);
             try{
                 var options=SoftwareOptions.Load();Check(options.RecordReplay && !options.OpenWithGame && options.ReplayLimit==0 && !options.UnlimitedFrames &&
-                    options.Volume==50,"factory software options");
+                    options.Volume==50 && options.StageMode==2,"factory software options");
                 foreach(string legacy in new[]{"recordReplay=1","frameLimit=invalid"}){
                     File.WriteAllText(Path.Combine(root,"software-options.txt"),legacy);
                     Check(!SoftwareOptions.Load().UnlimitedFrames,"old and invalid frame settings default to 120");
@@ -373,9 +485,9 @@ namespace VoltexScope {
                 LocalTakes.TrimToLimit();Check(LocalTakes.List().Length==55,"unlimited by default");
                 options.OpenWithGame=true;options.RecordReplay=false;
                 foreach(int cap in new[]{50,20}){
-                    options.UnlimitedFrames=cap==50;options.ReplayLimit=cap;options.Volume=cap==50?0:85;options.Save();var read=SoftwareOptions.Load();
+                    options.UnlimitedFrames=cap==50;options.ReplayLimit=cap;options.Volume=cap==50?0:85;options.StageMode=cap==50?1:0;options.Save();var read=SoftwareOptions.Load();
                     Check(read.OpenWithGame && !read.RecordReplay && read.ReplayLimit==cap && read.UnlimitedFrames==options.UnlimitedFrames &&
-                        read.Volume==options.Volume,"software settings round trip");
+                        read.Volume==options.Volume && read.StageMode==options.StageMode,"software settings round trip");
                     LocalTakes.TrimToLimit();
                     Check(LocalTakes.List().Length==cap && Path.GetFileName(LocalTakes.List().Last())==(55-cap).ToString("D3")+".take","keep most recent saves");
                 }
