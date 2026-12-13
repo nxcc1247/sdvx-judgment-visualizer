@@ -75,9 +75,9 @@ namespace VoltexScope {
         void GuardState(){
             if(guard!=null)guard.Update(GuardOptions|(Visible && !showingGame && WindowState!=FormWindowState.Minimized?WorkspaceGuard.VisibleWindow:0));
         }
-        void OpenSoftwareSettings(){using(var dialog=new SoftwareDialog()){Motion.FadeIn(dialog);if(dialog.ShowDialog(this)==DialogResult.Abort)Close();}}
+        void OpenSoftwareSettings(){using(var dialog=new SoftwareDialog()){Motion.FadeIn(dialog);if(dialog.ShowDialog(this)==DialogResult.Abort)Close();else UpdateView();}}
         static void LoadFrameLimit(){
-            try{FrameCadence.Unlimited=SoftwareOptions.Load().UnlimitedFrames;}
+            try{var options=SoftwareOptions.Load();FrameCadence.Unlimited=options.UnlimitedFrames;GameScene.StageMode=options.StageMode;}
             catch(IOException){FrameCadence.Unlimited=false;}catch(UnauthorizedAccessException){FrameCadence.Unlimited=false;}
         }
         void SaveOptions(){
@@ -230,7 +230,13 @@ namespace VoltexScope {
             trackHost.AccessibleName=trackHost.Text="谱面轨道";highway.AccessibleName=highway.Text="谱面与实际按键双轨";trackHost.Controls.AddRange(new Control[]{highway,gameInputs});
             trackHost.Resize+=delegate{LayoutTrackViews();};
             LoadSkin(Library.DefaultRoot());
-            FormClosed+=delegate{if(gameSkin!=null)gameSkin.Dispose();};
+            // A combo can still receive WM_PAINT while its parent handle is being torn down. The
+            // font collection must outlive those controls, including on the private desktop.
+            Disposed+=delegate{
+                if(gameSkin==null)return;
+                if(ReferenceEquals(UiSkin.Skin,gameSkin))UiSkin.Skin=null;
+                gameSkin.Dispose();gameSkin=null;
+            };
             libraryButton=Btn("本地选曲",delegate{OpenLibrary();});
             takesButton=Btn("我的回放",delegate{BrowseTakes();});
             StyleButton(softwareButton,"软件设置",delegate{OpenSoftwareSettings();});
@@ -478,7 +484,7 @@ namespace VoltexScope {
                 var next=Readers.Load(selection.Path);
                 next.CatalogChain=PreviewChain.CatalogChain(next,selection.MaxExScore);
                 Action open=delegate{
-                    next.SongId=song.Id;next.Difficulty=selection.Kind;
+                    next.SongId=song.Id;next.Background=song.Background;next.Difficulty=selection.Kind;
                     SetChart(next,"谱面预览",song);
                     songTitle=song.Title+"  ·  "+selection;
                     string audioIssue="";
@@ -515,6 +521,7 @@ namespace VoltexScope {
                 return false;
             }
             unreadableTakes.Remove(file);
+            if(!privateTake && c.SongId==0)Library.MatchInstalledVox(skinRoot,file,c);
             var song=c.SongId==0?null:browser.IndexedSong(c.SongId);
             CloseLibrary();SetChart(c,c.AutoTiming=="game"?"游戏逐拍判定":c.AutoTiming=="scene"?"游戏回放（场景粗对时）":c.AutoTiming=="matched"?"游戏回放（打击估算对时）":c.Estimated?"估算回放":c.Replay?"判定记录":"谱面预览",song);
             stored=privateTake;lastGameTake=privateTake?file:null;
@@ -551,6 +558,7 @@ namespace VoltexScope {
             }
             if(privateTake && c.Estimated && source!=null)c.CatalogChain=PreviewChain.CatalogChain(c,difficulty.MaxExScore);
             if(difficulty!=null){
+                if(song.Background>=0)c.Background=song.Background;
                 songTitle=song.Title+"  ·  "+difficulty;
                 if(c.PracticeSound=="")OpenReplayAudio(difficulty.Audio);
             }
@@ -752,7 +760,8 @@ namespace VoltexScope {
             if(channel!=null)channel.Write(frame);
             if(frame.Stamp-lastUi<Hz*.09 && running)return;lastUi=frame.Stamp;
             speed.SetReadout(bpm.ToString("0.##"),speedSource);
-            clockText.Set(Chart.Clock(now),Chart.Clock(Duration));statusLine.Text=message;
+            clockText.Set(Chart.Clock(now),Chart.Clock(Duration));statusLine.Text=game && gameView.Scene!=null && gameView.Scene.StageError!=null
+                ?"Live2D 加载失败，继续播放舞台和谱面。":message;
             problems.SetTime(now);
             eventsButton.Enabled=chart.Actions.Count>0;
             play.Text=running?"暂停":"播放";

@@ -17,6 +17,7 @@ namespace VoltexScope {
     }
     internal sealed class Song {
         public int Id;
+        internal int Background=-1;
         public string Title,Artist,Bpm,SearchKey;
         public readonly List<SongChart> Charts=new List<SongChart>();
         public override string ToString(){return Title;}
@@ -85,6 +86,16 @@ namespace VoltexScope {
         static string Music(Dictionary<string,string> files,params string[] stems){
             return Asset(files,stems.SelectMany(s=>new[]{s+".s3v",s+".2dx",s+".wav",s+".mp3"}).ToArray());
         }
+        // Dragging a VOX out of the installed library should use the same stage as picking it
+        // from the song list. Do not attach a local song to an arbitrary external file by name.
+        internal static void MatchInstalledVox(string root,string path,Chart chart){
+            if(string.IsNullOrEmpty(root) || !string.Equals(Path.GetExtension(path),".vox",StringComparison.OrdinalIgnoreCase))return;
+            string music=Path.GetFullPath(Path.Combine(root,"data","music"))+Path.DirectorySeparatorChar;
+            string full=Path.GetFullPath(path);
+            if(!full.StartsWith(music,StringComparison.OrdinalIgnoreCase) || Path.GetFileNameWithoutExtension(full).Length<4)return;
+            try{Identify(root,full,chart);}
+            catch(IOException){}catch(UnauthorizedAccessException){}catch(XmlException){}
+        }
         internal static string Identify(string root,string path,Chart chart){
             string stem=Path.GetFileNameWithoutExtension(path);
             int id,slot=Array.IndexOf(Codes,stem.Substring(stem.Length-2).ToLowerInvariant());
@@ -99,6 +110,7 @@ namespace VoltexScope {
                         if(Number(xml.GetAttribute("id"))!=id)continue;
                         var node=new XmlDocument{XmlResolver=null}.ReadNode(xml);
                         string t=Value(node,"info/title_name");if(t.Length>0)title=t;
+                        int bg;if(int.TryParse(Value(node,"info/bg_no"),out bg) && bg>=0)chart.Background=bg;
                         int ver=Number(Value(node,"info/inf_ver"));if(slot==3 && ver>=0 && ver<Specials.Length)chart.Difficulty=Specials[ver];
                         break;
                     }
@@ -144,6 +156,8 @@ namespace VoltexScope {
                 XmlNode meta;metadata.TryGetValue(group.Key,out meta);
                 string stem=Path.GetFileName(group.Value.Last()),idText=stem.Split('_')[0];
                 var song=new Song{Id=group.Key,Title=Value(meta,"info/title_name"),Artist=Value(meta,"info/artist_name")};
+                int bg;
+                if(int.TryParse(Value(meta,"info/bg_no"),out bg) && bg>=0)song.Background=bg;
                 if(song.Title.Length==0)song.Title=stem;
                 int min=Number(Value(meta,"info/bpm_min")),max=Number(Value(meta,"info/bpm_max"));
                 if(max>0)song.Bpm=(min>0 && min!=max?(min/100m).ToString("0.##")+"–":"")+(max/100m).ToString("0.##");

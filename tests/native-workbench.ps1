@@ -2,6 +2,7 @@ param([string]$AppPath=(Join-Path (Split-Path $PSScriptRoot) 'VoltexStudio.exe')
 $ErrorActionPreference='Stop'
 $root=Join-Path ([IO.Path]::GetTempPath()) ('voltex-native-check-'+[guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($root)
+[IO.File]::WriteAllText((Join-Path $root 'software-options.txt'),'volume=0')
 $name="Local\VoltexStudio.NativeDesk.1.$PID"
 $budget=if($LegacyPlugin){1280*720}else{3840*2160}
 $map=[IO.MemoryMappedFiles.MemoryMappedFile]::CreateNew($name,128+$budget*4)
@@ -55,7 +56,14 @@ try{
 }finally{
     $view.Write(4,0)
     if($hasLock){$pixels.ReleaseMutex()}
-    if($player){[void]$player.WaitForExit(3000);$player.Dispose()}
+    if($player){
+        if(!$player.WaitForExit(3000)){
+            # Only the dedicated renderer this test launched, never a user session.
+            $player.Kill()
+            $player.WaitForExit()
+        }
+        $player.Dispose()
+    }
     $pixels.Dispose();$view.Dispose();$map.Dispose()
     $path=[IO.Path]::GetFullPath($root)
     if([IO.Path]::GetDirectoryName($path) -eq [IO.Path]::GetTempPath().TrimEnd('\') -and [IO.Path]::GetFileName($path) -match '^voltex-native-check-[0-9a-f]{32}$'){

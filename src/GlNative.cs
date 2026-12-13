@@ -18,6 +18,9 @@ namespace VoltexScope {
         [DllImport(L)] public static extern void glViewport(int x,int y,int w,int h);
         [DllImport(L)] public static extern void glMatrixMode(int m);
         [DllImport(L)] public static extern void glLoadIdentity();
+        [DllImport(L)] public static extern void glTranslatef(float x,float y,float z);
+        [DllImport(L)] public static extern void glPushMatrix();
+        [DllImport(L)] public static extern void glPopMatrix();
         [DllImport(L)] public static extern void glOrtho(double l,double r,double b,double t,double n,double f);
         [DllImport(L)] public static extern void glEnable(int c);
         [DllImport(L)] public static extern void glDisable(int c);
@@ -55,7 +58,7 @@ namespace VoltexScope {
         internal static IntPtr CreateContext(IntPtr dc){
             const uint DrawToWindow=4,SupportOpenGL=0x20,DoubleBuffer=1;
             var pfd=new PixelFormatDescriptor{nSize=(ushort)Marshal.SizeOf(typeof(PixelFormatDescriptor)),nVersion=1,
-                dwFlags=DrawToWindow|SupportOpenGL|DoubleBuffer,cColorBits=32,cAlphaBits=8};
+                dwFlags=DrawToWindow|SupportOpenGL|DoubleBuffer,cColorBits=32,cAlphaBits=8,cStencilBits=8};
             int format=ChoosePixelFormat(dc,ref pfd);
             if(format==0 || !SetPixelFormat(dc,format,ref pfd))return IntPtr.Zero;
             var rc=wglCreateContext(dc);
@@ -113,7 +116,7 @@ namespace VoltexScope {
         readonly Attach attach=Proc<Attach>("glFramebufferRenderbuffer");
         readonly Status status=Proc<Status>("glCheckFramebufferStatus");
         readonly Blit blit=Proc<Blit>("glBlitFramebuffer");
-        int frame,buffer;Size size;
+        int frame,buffer,stencil;Size size;
         bool available,active;
         internal SceneTarget(){
             available=genFrame!=null && genBuffer!=null && deleteFrame!=null && deleteBuffer!=null &&
@@ -126,10 +129,13 @@ namespace VoltexScope {
             if(scale<=1){if(frame!=0)Dispose();return output;}
             var wanted=new Size((int)Math.Round(output.Width*scale),(int)Math.Round(output.Height*scale));
             if(wanted!=size){
-                if(frame==0){genFrame(1,out frame);genBuffer(1,out buffer);}
+                if(frame==0){genFrame(1,out frame);genBuffer(1,out buffer);genBuffer(1,out stencil);}
                 bindFrame(Framebuffer,frame);bindBuffer(Renderbuffer,buffer);
                 storage(Renderbuffer,Rgba8,wanted.Width,wanted.Height);
-                attach(Framebuffer,ColorAttachment,Renderbuffer,buffer);bindBuffer(Renderbuffer,0);
+                attach(Framebuffer,ColorAttachment,Renderbuffer,buffer);
+                bindBuffer(Renderbuffer,stencil);
+                storage(Renderbuffer,0x8D48,wanted.Width,wanted.Height); // GL_STENCIL_INDEX8 for Cubism masks
+                attach(Framebuffer,0x8D20,Renderbuffer,stencil);bindBuffer(Renderbuffer,0);
                 if(frame==0 || buffer==0 || status(Framebuffer)!=Complete){
                     bindFrame(Framebuffer,0);Dispose();available=false;return output;
                 }
@@ -145,6 +151,7 @@ namespace VoltexScope {
         }
         public void Dispose(){
             if(frame!=0){deleteFrame(1,ref frame);frame=0;}
+            if(stencil!=0){deleteBuffer(1,ref stencil);stencil=0;}
             if(buffer!=0){deleteBuffer(1,ref buffer);buffer=0;}
             size=Size.Empty;active=false;
         }

@@ -11,7 +11,7 @@ using System.Windows.Forms;
 namespace VoltexScope {
     internal sealed class SoftwareOptions {
         internal bool OpenWithGame, RecordReplay=true, UnlimitedFrames;
-        internal int ReplayLimit;
+        internal int ReplayLimit,StageMode=2;
         // The studio's volume in percent (SongAudio.MasterVolume); half by default, so nothing starts at full volume.
         internal int Volume=50;
         const string VolumeKey="volume=";
@@ -23,6 +23,8 @@ namespace VoltexScope {
                 if(line=="recordReplay=0")result.RecordReplay=false;
                 if(line=="replayLimit=20")result.ReplayLimit=20;
                 if(line=="replayLimit=50")result.ReplayLimit=50;
+                if(line=="stageMode=0")result.StageMode=0;
+                if(line=="stageMode=1")result.StageMode=1;
                 if(line=="frameLimit=0")result.UnlimitedFrames=true;
                 int volume;
                 if(line.StartsWith(VolumeKey,StringComparison.Ordinal) && int.TryParse(line.Substring(VolumeKey.Length),System.Globalization.NumberStyles.None,
@@ -32,7 +34,7 @@ namespace VoltexScope {
         }
         internal void Save(){
             WriteSettings(FileName,new[]{"openWithGame="+(OpenWithGame?"1":"0"),"recordReplay="+(RecordReplay?"1":"0"),"replayLimit="+ReplayLimit,
-                    "frameLimit="+(UnlimitedFrames?"0":"120"),VolumeKey+Math.Max(0,Math.Min(100,Volume))});
+                    "stageMode="+StageMode,"frameLimit="+(UnlimitedFrames?"0":"120"),VolumeKey+Math.Max(0,Math.Min(100,Volume))});
         }
         internal static void WriteSettings(string dest,string[] lines){
             Directory.CreateDirectory(Path.GetDirectoryName(dest));
@@ -110,6 +112,7 @@ namespace VoltexScope {
             repair=new GameButton("安装 / 修复后台"),remove=new GameButton("完整卸载…",GameButtonLook.Danger),
             defaults=new GameButton("恢复出厂设置…",GameButtonLook.Danger);
         readonly ChoiceStrip retention=new ChoiceStrip("回放保留数量",new[]{"全部保留","最近 50 局","最近 20 局"});
+        readonly ChoiceStrip stage=new ChoiceStrip("游戏背景",new[]{"简洁星空","动态舞台","舞台 + Live2D"});
         readonly ChoiceStrip frames=new ChoiceStrip("工作台帧数限制",new[]{"120 帧","无上限"});
         int taskState; bool busy;
         const float Side=24,Inner=640-2*Side;
@@ -117,10 +120,11 @@ namespace VoltexScope {
             Section("BACKGROUND","后台",64);
             Add(status,Side+2,100,Inner-2,40);
             Add(login,Side,144,Inner,30);Add(open,Side,184,Inner,30);Add(record,Side,224,Inner,30);
-            Section("REPLAY","回放",272);
-            Add(new FieldLabel("保留数量"){Color=Color.White,TextSize=16},Side,312,110,40);Add(retention,Side+116,312,Inner-116,40);
-            Section("DISPLAY","显示",368);
-            Add(new FieldLabel("帧数限制"){Color=Color.White,TextSize=16},Side,408,110,40);Add(frames,Side+116,408,(Inner-116)*2/3f,40);
+            Section("REPLAY","回放",258);
+            Add(new FieldLabel("保留数量"){Color=Color.White,TextSize=16},Side,292,110,38);Add(retention,Side+116,292,Inner-116,38);
+            Section("DISPLAY","显示",338);
+            Add(new FieldLabel("帧数限制"){Color=Color.White,TextSize=16},Side,372,110,38);Add(frames,Side+116,372,(Inner-116)*2/3f,38);
+            Add(new FieldLabel("游戏背景"){Color=Color.White,TextSize=16},Side,418,110,38);Add(stage,Side+116,418,Inner-116,38);
             Section("MAINTENANCE","维护",464);
             float bw=(Inner-24)/3;
             Add(repair,Side,500,bw,44);Add(defaults,Side+bw+12,500,bw,44);Add(remove,Side+2*(bw+12),500,bw,44);
@@ -128,6 +132,7 @@ namespace VoltexScope {
             Add(close,640-Side-170-12-120,FooterTop+14,120,44);Add(apply,640-Side-170,FooterTop+12,170,48);
             AcceptButton=apply;CancelButton=close;
             var options=SoftwareOptions.Load();open.Checked=options.OpenWithGame;record.Checked=options.RecordReplay;retention.SelectedIndex=options.ReplayLimit==20?2:options.ReplayLimit==50?1:0;
+            stage.SelectedIndex=options.StageMode;
             frames.SelectedIndex=options.UnlimitedFrames?1:0;
             RefreshStatus();
             defaults.Click+=async delegate{await Maintain(false);};
@@ -170,16 +175,16 @@ namespace VoltexScope {
         }
         async Task Change(string action){
             if(busy)return;busy=true;
-            var controls=new Control[]{apply,defaults,repair,remove,open,record,login,retention,frames};
+            var controls=new Control[]{apply,defaults,repair,remove,open,record,login,retention,frames,stage};
             foreach(var c in controls)c.Enabled=false;
             string message="";
             try{
                 int limit=retention.SelectedIndex==2?20:retention.SelectedIndex==1?50:0;
                 bool unlimited=frames.SelectedIndex==1;
                 var previous=SoftwareOptions.Load();
-                bool frameOnly=action=="save" && previous.UnlimitedFrames!=unlimited && previous.ReplayLimit==limit &&
+                bool displayOnly=action=="save" && (previous.UnlimitedFrames!=unlimited || previous.StageMode!=stage.SelectedIndex) && previous.ReplayLimit==limit &&
                     previous.RecordReplay==record.Checked && previous.OpenWithGame==open.Checked && login.Checked==(taskState==1);
-                if(!frameOnly){
+                if(!displayOnly){
                     int extra=limit==0?0:Math.Max(0,LocalTakes.List().Length-limit);
                     if(extra>0 && GameMessage.Ask(this,"回放保留数量","保存后会永久删除最早的 "+extra+" 局回放，继续吗？",DialogTone.Caution,"继续保存","取消",true,null)!=DialogResult.OK)return;
                     bool needBackground=login.Checked || open.Checked || record.Checked;
@@ -189,9 +194,10 @@ namespace VoltexScope {
                 }
                 // settings this dialog does not show (the volume) are kept as they are
                 previous.OpenWithGame=open.Checked;previous.RecordReplay=record.Checked;previous.ReplayLimit=limit;previous.UnlimitedFrames=unlimited;
-                previous.Save();
+                previous.StageMode=stage.SelectedIndex;previous.Save();
+                GameScene.StageMode=previous.StageMode;
                 FrameCadence.Unlimited=unlimited;
-                if(!frameOnly)LocalTakes.TrimToLimit();
+                if(!displayOnly)LocalTakes.TrimToLimit();
                 message=action=="repair"?"后台已修复。":"设置已保存。";
             }catch(Win32Exception e){message=e.NativeErrorCode==1223?"已取消管理员授权。":e.Message;}
             catch(Exception e){message=e.Message;}

@@ -13,7 +13,7 @@ namespace VoltexScope {
     // Draws the play screen in the game's 1080x1920 portrait coordinates from the locally installed game's textures.
     // Track geometry was measured from a direct capture at CAM_RotX 0 and CAM_Radi -0.25: lane width grows linearly
     // with y, L(y)=0.2365*(y-598.4). The chart's camera moves that lane; see LaneCamera and SetLens.
-    internal sealed class GameScene : IDisposable {
+    internal sealed partial class GameScene : IDisposable {
         internal const float W=1080,H=1920;
         internal static readonly Size ScreenSize=new Size((int)W,(int)H);
         internal const float CritY=1355,FarY=662; // the far end at the reference camera, also used to place the side track
@@ -209,9 +209,13 @@ namespace VoltexScope {
                 double cameraTime=Math.Max(0,now);float lean,spin=camera.SpinAt(cameraTime,out lean);
                 SetLens(camera.PitchAngleAt(cameraTime),camera.RadiusAt(cameraTime),camera.RollAt(cameraTime),spin,lean);
             }
-            DrawStage(now);
-            DrawTrack();
-            if(source!=null)DrawBarLines(source.Measures,f,now,vOf);
+            DrawStage(source,now);
+            // The stage can take the lane surface out of view while notes, lasers and inputs keep playing.
+            float surface=state.LaneVisibility(now);
+            if(surface>0){
+                DrawTrack(surface);
+                if(source!=null && !state.HideBars)DrawBarLines(source.Measures,f,now,vOf,surface);
+            }
             var pressed=f.ButtonMaskAt(now);
             if(f.Review && source!=null)pressed&=source.PreviewMaskAt(now);
             Add();
@@ -231,7 +235,7 @@ namespace VoltexScope {
             DrawHud(f,info,now,f.ChainAt(now));
             if(f.Review)DrawTiming(f,now);
         }
-        void DrawStage(double now){
+        void DrawStars(double now){
             Fill(0,0,W,H,.01f,.015f,.04f,1);
             var stars=Tex(Stage+"bg_star_02",true);
             if(stars!=null){Add();Bind(stars);GL.glColor4f(.8f,.85f,1,1);
@@ -279,20 +283,25 @@ namespace VoltexScope {
             textures["lane line ramp"]=ramp;
             return ramp;
         }
-        void DrawTrack(){
+        void DrawTrack(float surface){
             float edge=2+Margin;
-            GL.glColor4f(0,0,0,.82f);FloorQuad(null,-edge,edge,near,1);
-            GL.glColor4f(.02f,.09f,.16f,.55f);FloorQuad(null,-edge,-2,near,1);
-            GL.glColor4f(.16f,.02f,.10f,.55f);FloorQuad(null,2,edge,near,1);
-            for(int i=-1;i<=1;i++){float c=i==0?.42f:.36f;LaneLine(i,.011f,c,c,c,.9f);}
-            LaneLine(-2,.012f,.15f,.55f,.85f,1);
-            LaneLine(2,.012f,.85f,.25f,.6f,1);
-            Add();LaneLine(-edge+.0025f,.0325f,.2f,.75f,1,1);
-            LaneLine(edge-.0025f,.0325f,1,.3f,.8f,1);Alpha();
+            uint color=state.ClearColor;
+            GL.glColor4f(0,0,0,.82f*surface);FloorQuad(null,-edge,edge,near,1);
+            if(color!=0){
+                GL.glColor4f((color>>16&255)/255f,(color>>8&255)/255f,(color&255)/255f,(color>>24)/255f*surface);
+                FloorQuad(null,-edge,edge,near,1);
+            }
+            GL.glColor4f(.02f,.09f,.16f,.55f*surface);FloorQuad(null,-edge,-2,near,1);
+            GL.glColor4f(.16f,.02f,.10f,.55f*surface);FloorQuad(null,2,edge,near,1);
+            for(int i=-1;i<=1;i++){float c=i==0?.42f:.36f;LaneLine(i,.011f,c,c,c,.9f*surface);}
+            LaneLine(-2,.012f,.15f,.55f,.85f,surface);
+            LaneLine(2,.012f,.85f,.25f,.6f,surface);
+            Add();LaneLine(-edge+.0025f,.0325f,.2f,.75f,1,surface);
+            LaneLine(edge-.0025f,.0325f,1,.3f,.8f,surface);Alpha();
             GL.glDisable(GL.TEXTURE_2D);
             var a=Floor(-edge-.1f,.55f);var b=Floor(edge+.1f,.55f);var c2=Floor(edge+.1f,1.01f);var d=Floor(-edge-.1f,1.01f);
             GL.glBegin(GL.QUADS);GL.glColor4f(.01f,.015f,.04f,0);GL.glVertex2f(a.X,a.Y);GL.glVertex2f(b.X,b.Y);
-            GL.glColor4f(.01f,.015f,.04f,.95f);GL.glVertex2f(c2.X,c2.Y);GL.glVertex2f(d.X,d.Y);GL.glEnd();GL.glColor4f(1,1,1,1);
+            GL.glColor4f(.01f,.015f,.04f,.95f*surface);GL.glVertex2f(c2.X,c2.Y);GL.glVertex2f(d.X,d.Y);GL.glEnd();GL.glColor4f(1,1,1,1);
         }
         // Bar lines as in direct captures: a soft grey-white line across the whole track, knob lanes included, at the start
         // of each measure. Across it the captures show a core about 2 px thick that peaks near the brightness of the lane
@@ -301,15 +310,15 @@ namespace VoltexScope {
         // the notes from the far end on and goes out at the judgement line. Below 1 px on screen the core widens and dims so
         // it does not flicker.
         const float BarCore=.55f,BarGlow=.35f,BarGlowWidth=5;
-        void DrawBarLines(double[] measures,Frame f,double now,Func<double,float> vOf){
+        void DrawBarLines(double[] measures,Frame f,double now,Func<double,float> vOf,float surface){
             int i=Array.BinarySearch(measures,now);i=i<0?~i:i+1;
-            float edge=2+Margin,half=Math.Max(1,.6f/pixelScale),alpha=BarCore/half;
+            float edge=2+Margin,half=Math.Max(1,.6f/pixelScale),alpha=BarCore/half*surface;
             for(double end=now+f.AheadFor(Frame.GameLaneUnits);i<measures.Length && measures[i]<=end;i++){
                 float v=vOf(measures[i]);
                 if(v<=0 || v>1)continue;
                 var line=new Frame2(Floor(-edge,v),Floor(edge,v));
-                line.Fade(0,line.Length,-half-BarGlowWidth,-half,0,BarGlow);
-                line.Fade(0,line.Length,half,half+BarGlowWidth,BarGlow,0);
+                line.Fade(0,line.Length,-half-BarGlowWidth,-half,0,BarGlow*surface);
+                line.Fade(0,line.Length,half,half+BarGlowWidth,BarGlow*surface,0);
                 line.Quad(null,0,line.Length,-half,half,alpha);
             }
         }
@@ -560,7 +569,7 @@ namespace VoltexScope {
         static readonly float[] ButtonX={408,584,764,940,439,910};
         const float PadDrop=3,ButtonY=225,FxY=317.5f,TowerLeft=254,TowerRight=1093,TowerY=100,RippleFrames=14,RippleRate=60;
         void DrawDeck(Frame f,double now){
-            var pad=Tex(Controller);
+            var pad=state.Deck==0?Tex(Controller):Tex("game_nemsys/nemsys_"+state.Deck.ToString("0000"))??Tex(Controller);
             if(pad==null)return;
             float x0=W/2-pad.W/2f,y0=CritY+PadDrop;
             Alpha();DeckQuad(pad,x0,y0,false,1);
@@ -728,6 +737,13 @@ namespace VoltexScope {
                 Sprite(Tex(Hud+"font_chain"),W/2,1098,102,22);
                 Counter(tally.Value.Chain,64,Color.FromArgb(240,190,60),W/2,1150,true,true,Color.FromArgb(255,250,200));
             }
+            float shift=state.HudOffset(now);
+            if(shift<=-560)return;
+            GL.glPushMatrix();GL.glTranslatef(0,shift,0);
+            try{DrawHudPanels(f,info,now,tally,showChain,white,soft);}
+            finally{GL.glPopMatrix();}
+        }
+        void DrawHudPanels(Frame f,HudInfo info,double now,ChainTally? tally,bool showChain,Color white,Color soft){
             Rect(Tex(Hud+"gamehud_top"),-1,-60,1082,322);
             Rect(Tex(Hud+"gamehud_top_logo"),-1,8,1082,202);
             Rect(Tex(Hud+"waku_trackname"),178,254,746,46);
@@ -778,6 +794,7 @@ namespace VoltexScope {
             }
         }
         public void Dispose(){
+            ReleaseStage();
             foreach(var t in textures.Values.Concat(labels.Values))if(t!=null){int id=t.Id;GL.glDeleteTextures(1,ref id);}
             textures.Clear();labels.Clear();
         }

@@ -118,7 +118,21 @@ namespace VoltexScope {
         }
     }
 
+    // The game timestamps these in the same tick domain as the chart, independent of visual scroll speed.
+    internal struct StageCue {
+        public double Time {get;set;}
+        public string Kind {get;set;}
+        public string Value {get;set;}
+        public string Channel {get;set;}
+        internal LaneCamera.Ramp Move {get;set;}
+        internal static bool Valid(string s){
+            return !string.IsNullOrEmpty(s) && s.Length<=64 && s.All(c=>c=='_' || c=='-' || c>='0' && c<='9' ||
+                c>='A' && c<='Z' || c>='a' && c<='z');
+        }
+    }
     internal sealed class Chart {
+        internal StageCue[] Stage=new StageCue[0];
+        internal int Background=-1;
         public const double MatchWindow = 0.150;
         public static readonly string[] Lanes = { "BT-A","BT-B","BT-C","BT-D","FX-L","FX-R","VOL-L","VOL-R" };
         public readonly List<Note> Notes;
@@ -384,12 +398,12 @@ namespace VoltexScope {
                 }
                 for(int i=0;i<recorded.Length;i++)recorded[i].Wide=installed[i].Wide;
             }
-            Camera=source.Camera;
+            Camera=source.Camera;Stage=source.Stage;
             return true;
         }
         public Chart CopyForInput() {
             return new Chart(Title,Notes.Select(n=>new Note{Lane=n.Lane,Time=n.Time,End=n.End,X=n.X,EndX=n.EndX,
-                Segment=n.Segment,Tick=n.Tick,Wide=n.Wide,TickBeats=n.TickBeats}).ToList(),false){Estimated=true,camera=camera,VoxHash=VoxHash,Measures=Measures,CatalogChain=CatalogChain,Tempo=Tempo,Scroll=Scroll,ReferenceBpm=ReferenceBpm,SongId=SongId,Difficulty=Difficulty,HiSpeed=HiSpeed,FixedLane=FixedLane,SpeedMode=SpeedMode,SpeedValue=SpeedValue};
+                Segment=n.Segment,Tick=n.Tick,Wide=n.Wide,TickBeats=n.TickBeats}).ToList(),false){Estimated=true,camera=camera,Stage=Stage,Background=Background,VoxHash=VoxHash,Measures=Measures,CatalogChain=CatalogChain,Tempo=Tempo,Scroll=Scroll,ReferenceBpm=ReferenceBpm,SongId=SongId,Difficulty=Difficulty,HiSpeed=HiSpeed,FixedLane=FixedLane,SpeedMode=SpeedMode,SpeedValue=SpeedValue};
         }
         int missCursor;
         public void MarkMisses(double now){

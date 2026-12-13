@@ -14,6 +14,8 @@ namespace VoltexScope {
     // Nothing is copied into the repository; without a game install the caller falls back to its own drawing.
     internal sealed class GameSkin : IDisposable {
         readonly string graphics;
+        internal GameSkin StageSkin(){return new GameSkin(graphics);}
+        internal string GraphicsRoot {get{return graphics;}}
         readonly Dictionary<string,IfsArchive> archives=new Dictionary<string,IfsArchive>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string,Bitmap> images=new Dictionary<string,Bitmap>(StringComparer.OrdinalIgnoreCase);
         readonly PrivateFontCollection fonts=new PrivateFontCollection();
@@ -37,7 +39,7 @@ namespace VoltexScope {
         }
         internal bool HasFamily(string name){return fonts.Families.Any(f=>f.Name==name);}
         // "ver06/game_notes:notes_BT_chip" names a texture inside an archive; "game_tex/tex_moon2_no" a loose PNG.
-        internal Bitmap Image(string id){
+        internal Bitmap Image(string id,bool cache=true){
             Bitmap image;
             if(images.TryGetValue(id,out image))return image;
             try{
@@ -50,10 +52,10 @@ namespace VoltexScope {
                     if(archive!=null)image=archive.Texture(id.Substring(colon+1));
                 }
             }catch(IOException){image=null;}catch(InvalidDataException){image=null;}catch(ArgumentException){image=null;}
-            images[id]=image;
+            if(cache)images[id]=image;
             return image;
         }
-        IfsArchive Archive(string name){
+        internal IfsArchive Archive(string name){
             IfsArchive archive;
             if(archives.TryGetValue(name,out archive))return archive;
             string file=Path.Combine(graphics,name.Replace('/','\\')+".ifs");
@@ -104,6 +106,13 @@ namespace VoltexScope {
                 }else if(k.Kids.Count>0)Walk(k,name+"/"); // folders carry an s32 timestamp
             }
         }
+        internal byte[] StageFile(string type,string key,int limit){
+            if(type!="geo" && type!="afp")return null;
+            var path=type+"/"+Md5(key);
+            KeyValuePair<long,int> entry;
+            return files.TryGetValue(path,out entry) && entry.Value<=limit?Read(path):null;
+        }
+        internal bool HasStageFile(string name){return files.ContainsKey("afp/"+Md5(name));}
         byte[] Read(string name){
             KeyValuePair<long,int> entry;
             if(!files.TryGetValue(name,out entry))return null;

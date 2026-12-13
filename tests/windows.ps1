@@ -83,6 +83,7 @@ if($StudioId){$studio=Get-Process -Id $StudioId}else{
     $testProfile=Join-Path ([IO.Path]::GetTempPath()) ('voltex-window-'+[guid]::NewGuid().ToString('N'))
     $oldProfile=$env:VOLTEX_REPLAY_DIR
     $null=New-Item -ItemType Directory -Path $testProfile
+    [IO.File]::WriteAllText((Join-Path $testProfile 'software-options.txt'),'volume=0')
     $savedReplayView=if($TestGameView){1}else{0}
     $savedPreviewView=if($TestGameView){1}else{0} # Legacy workbench perspective or straight.
     [IO.File]::WriteAllText((Join-Path $testProfile 'workspace-options.txt'),"0`n$savedReplayView`n$savedPreviewView")

@@ -61,6 +61,7 @@ static class FrameProbe {
     $profileDir=Join-Path $temp 'profile'
     $null=New-Item -ItemType Directory -Path (Join-Path $profileDir 'Replays') -Force
     $env:VOLTEX_REPLAY_DIR=$profileDir
+    [IO.File]::WriteAllText((Join-Path $profileDir 'software-options.txt'),'volume=0')
     $view=if(!$Perspective){'0'}elseif($code.Contains('bool InputOnly')){'2'}else{'1'}
     [IO.File]::WriteAllLines((Join-Path $profileDir 'workspace-options.txt'),@('0',$view))
     if($Replay){

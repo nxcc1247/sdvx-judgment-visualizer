@@ -79,6 +79,7 @@ namespace VoltexScope {
             int previousClickTime;
             Point previousClick;
             Frame lastScene; Chart lastChart; HudInfo lastInfo;
+            bool stagePending;int lastStageMode=-1;
             Point lastPoint;
             long lastPaint;
             FrameCadence cadence;
@@ -166,7 +167,12 @@ namespace VoltexScope {
                 Watch(studio);
                 // Studio selects the most recent replay or starts opening the library in Shown.
                 studio.Shown+=delegate{shownAt=Stopwatch.GetTimestamp();};
-                studio.FormClosed+=delegate{if(Current(view,generation))view.Write(4,0);};
+                studio.FormClosed+=delegate{
+                    if(Current(view,generation))view.Write(4,0);
+                    // Destroy native combo handles before the private desktop tears down their parent.
+                    // Otherwise WinForms can hang destroying the parking window in WM_DESTROY.
+                    foreach(var c in new List<Control>(watched))if(c is GameCombo && c.IsHandleCreated)c.Dispose();
+                };
                 timer.Tick+=delegate{Tick(false);};
             }
             void Watch(Control control){
@@ -242,7 +248,8 @@ namespace VoltexScope {
                     // not start a second animated capture from the input timer between game frames.
                     if(animate && displayEvent!=null && !displayFrame && !wholePage)return;
                     if(!dirty && !wholePage && !displayFrame && now-lastPaint<Stopwatch.Frequency/(animate?12:16))return;
-                    if(!animate && !dirty && !wholePage && damaged.Count==0 && layers.Count==1 && !wasPopup)return;
+                    if(!animate && !dirty && !wholePage && damaged.Count==0 && layers.Count==1 && !wasPopup &&
+                        !stagePending && (studio.gameView==null || !studio.gameView.Visible || lastStageMode==GameScene.StageMode))return;
                     if(!cadence.Due(now))return;
                     Capture();
                     if(studio.gameView!=null && studio.gameView.Visible && studio.gameView.Failed){
@@ -325,19 +332,22 @@ namespace VoltexScope {
             }
             void DrawGame(){
                 var game=studio.gameView;
-                if(game==null || !game.Visible || game.Current==null || game.Width<2 || game.Height<2)return;
+                if(game==null || !game.Visible || game.Current==null || game.Width<2 || game.Height<2){stagePending=false;return;}
                 if(scene==null || scene.Size!=game.Size){
                     if(scene!=null)scene.Dispose();lastScene=null;scene=new DeskSurface(game.Size);
                 }
                 // WGL needs a device context on the physical display. The visible layout and
                 // the frame both come from the original GameView on the private desktop.
                 var frame=game.Current;var skin=studio.gameSkin;var chart=game.Chart;var info=game.Info;
-                if(lastScene==null || frame.Moving || frame.Time!=lastScene.Time || frame.Strict!=lastScene.Strict || frame.HiSpeed!=lastScene.HiSpeed || frame.FixedLane!=lastScene.FixedLane || chart!=lastChart || info!=lastInfo){
+                if(lastScene==null || stagePending || lastStageMode!=GameScene.StageMode || frame.Moving || frame.Time!=lastScene.Time || frame.Strict!=lastScene.Strict || frame.HiSpeed!=lastScene.HiSpeed || frame.FixedLane!=lastScene.FixedLane || chart!=lastChart || info!=lastInfo){
                     bool read=(bool)renderThread.Invoke((Func<bool>)delegate{
                         if(reader==null || skin!=readerSkin){
                             if(reader!=null)reader.Dispose();readerSkin=skin;reader=new GameView(skin);
                         }
-                        reader.Chart=chart;reader.Info=info;return reader.ReadScene(scene.Size,scene.Bits,frame);
+                        reader.Chart=chart;reader.Info=info;
+                        bool ok=reader.ReadScene(scene.Size,scene.Bits,frame);
+                        stagePending=ok && reader.Scene.StagePending;lastStageMode=GameScene.StageMode;
+                        return ok;
                     });
                     if(!read){game.UseStraightTrack();return;}
                     lastScene=frame;lastChart=chart;lastInfo=info;
