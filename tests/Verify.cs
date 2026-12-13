@@ -25,6 +25,18 @@ namespace VoltexScope {
                 Check(sub.Bounds==previous && !sub.Visible && sub.Handle==subHandle,"full screen leaves the native sub screen alone");
             }
         }
+        // Game view chords: a BT chip together with an FX chip on its side takes the narrow notes_BT_onFX texture.
+        static void CheckChipsOverFx(){
+            var notes=new List<Note>{
+                new Note{Lane=4,Time=1,End=1},new Note{Lane=5,Time=2,End=2},new Note{Lane=4,Time=3,End=3.5},
+                new Note{Lane=5,Time=4,End=4,Segment=true}};
+            Func<int,double,bool> over=(lane,time)=>GameScene.OverFxChip(new Note{Lane=lane,Time=time,End=time},notes);
+            Check(over(0,1) && over(1,1) && !over(2,1) && !over(3,1),"FX-L chip lies under BT A and B only");
+            Check(over(2,2) && over(3,2) && !over(0,2) && !over(1,2),"FX-R chip lies under BT C and D only");
+            Check(over(1,1.0004) && !over(1,1.01),"chord partners share the note time");
+            Check(!over(0,3) && !over(2,4),"an FX hold or hold segment keeps the plain BT chip");
+            Check(!GameScene.OverFxChip(new Note{Lane=0,Time=1,End=1.5},notes) && !GameScene.OverFxChip(notes[0],notes),"only BT chips change");
+        }
         [STAThread] static void Main(string[] args){
             try{Run(args);}catch(Exception e){Console.WriteLine("FAIL "+e.GetType().FullName);try{Console.WriteLine(e.Message);}catch{}
                 Console.WriteLine(new StackTrace(e,false).ToString());Environment.ExitCode=1;}
@@ -159,6 +171,7 @@ namespace VoltexScope {
             string dir=args[0],p=Path.Combine(dir,"tempo.vox");
             CheckControllerMapping(dir);
             CheckGameViewport();
+            CheckChipsOverFx();
             CheckDeck();
             CheckHoldReleases();
             CheckComparison();

@@ -317,7 +317,16 @@ namespace VoltexScope {
         // ChipDepth + ChipGrowth * depth along the lane, centred on the note's time, so a chip is about 0.014 of the
         // lane long at the judgement line and 0.027 at depth 0.45; the bar line of the same time runs through its middle.
         const float ChipDepth=.0136f,ChipGrowth=.029f;
+        // A BT chip due together with an FX chip on its side (A and B under FX-L, C and D under FX-R) is drawn with
+        // notes_BT_onFX, which is narrower, so the orange FX chip still shows around it, as in direct captures (サイハテ EXH
+        // 97.3-98.0 s). Over an FX hold the plain chip stays.
+        internal static bool OverFxChip(Note chip,IEnumerable<Note> notes){
+            if(chip.Lane>3 || chip.End>chip.Time)return false;
+            int under=chip.Lane<2?4:5;
+            return notes.Any(n=>n.Lane==under && !n.Segment && !n.Tick && n.End<=n.Time && Math.Abs(n.Time-chip.Time)<.001);
+        }
         void DrawNotes(Frame f,double now,Func<double,float> vOf,int pressed){
+            var fxChips=f.Notes.Where(n=>(n.Lane==4 || n.Lane==5) && n.Time>=now).ToList();
             foreach(var fx in new[]{true,false}){
                 foreach(var n in f.Notes.Where(n=>!n.Segment && !n.Tick && n.Lane<6 && (n.Lane>=4)==fx).OrderByDescending(n=>n.Time)){
                     float u=LaneU(n.Lane),half=fx?1f:.5f,v0=Math.Max(near,vOf(n.Time)),v1=Math.Min(1f,vOf(n.End));
@@ -333,7 +342,8 @@ namespace VoltexScope {
                         float cv=vOf(n.Time);
                         if(cv<near || cv>1)continue;
                         float reach=(ChipDepth+ChipGrowth*cv)/2;
-                        FloorQuad(Tex(Notes+(fx?"notes_FX_chip":"notes_BT_chip")),u-half*.97f,u+half*.97f,Math.Max(0,cv-reach),cv+reach);
+                        string chip=fx?"notes_FX_chip":OverFxChip(n,fxChips)?"notes_BT_onFX":"notes_BT_chip";
+                        FloorQuad(Tex(Notes+chip),u-half*.97f,u+half*.97f,Math.Max(0,cv-reach),cv+reach);
                     }
                 }
             }
