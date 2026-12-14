@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
 using System.Threading.Tasks;
 
 namespace VoltexScope {
@@ -106,7 +107,8 @@ namespace VoltexScope {
         internal StageImages(GameSkin skin,string pack){
             source=skin.StageSkin();
             // Some animation-only archives refer to an atlas shared by stages from the same release.
-            if(pack.StartsWith("diver_",StringComparison.Ordinal) || pack=="kac9th_kureha")
+            if(pack=="kac9th_kureha")shared=new[]{"diver_tex"};
+            else if(pack.StartsWith("diver_",StringComparison.Ordinal))
                 shared=new[]{"diver_tex_blue","diver_tex_white","diver_tex_purple","diver_tex","0501_stage"};
             else if(pack=="vn2026_ehon" || pack=="vn2026_medley")shared=new[]{"vn26_final","vn2026"};
             else if(pack=="planet_yusha")shared=new[]{"planet"};
@@ -135,11 +137,12 @@ namespace VoltexScope {
                 }
                 Bitmap image=null;
                 try{
-                    image=source.Image(id,false);
+                    string path=id[0]=='~'?id.Substring(1):id;
+                    image=source.Image(path,false);
                     if(image==null){
-                        int split=id.IndexOf(':');
+                        int split=path.IndexOf(':');
                         if(split>0)foreach(string sibling in shared){
-                            image=source.Image("game_bg/gmbg_"+sibling+id.Substring(split),false);
+                            image=source.Image("game_bg/gmbg_"+sibling+path.Substring(split),false);
                             if(image!=null)break;
                         }
                     }
@@ -154,7 +157,7 @@ namespace VoltexScope {
                 KeyValuePair<string,Bitmap> pair;
                 lock(requests){if(ready.Count==0)break;pair=ready.Dequeue();}
                 using(var bmp=pair.Value){
-                    textures[pair.Key]=new GlTexture{Id=GL.Upload(bmp,false),W=bmp.Width,H=bmp.Height};
+                    textures[pair.Key]=new GlTexture{Id=GL.Upload(bmp,false,1,pair.Key[0]=='~'),W=bmp.Width,H=bmp.Height};
                     if(bmp.Width*bmp.Height>512*512)break;
                 }
             }
@@ -176,11 +179,13 @@ namespace VoltexScope {
         internal string StageError {get{return cast==null?null:cast.Failure;}}
         StagePlayback movies;
         internal int MovieObjects {get{return movies==null?0:movies.Objects;}}
+        internal StageChannel[] MovieChannels {get{return movies==null?null:movies.Channels;}}
+        internal int CutObjects {get{return movies==null?0:movies.CutObjects;}}
         internal string MovieError {get{return movies==null?null:movies.Error;}}
         StageTimeline timeline;
         StageState state=new StageState();
         StageCue[] cues;
-        int selectedMode=-1,selectedBackground=-1;
+        int selectedMode=-1,selectedBackground=-1,selectedSong=-1;
         LiveCast cast;
         StageImages backgrounds;
         string pack;
@@ -196,12 +201,16 @@ namespace VoltexScope {
                 if(timeline!=null)ReleaseStage();
                 DrawStars(now);return;
             }
-            if(cues!=chart.Stage || selectedBackground!=chart.Background || StageMode!=selectedMode){
-                ReleaseStage();cues=chart.Stage;selectedMode=StageMode;selectedBackground=chart.Background;
-                timeline=new StageTimeline(chart);pack=StageCatalog.Pack(timeline.Background);
+            if(cues!=chart.Stage || selectedSong!=chart.SongId || selectedBackground!=chart.Background || StageMode!=selectedMode){
+                ReleaseStage();cues=chart.Stage;selectedSong=chart.SongId;selectedMode=StageMode;selectedBackground=chart.Background;
+                timeline=new StageTimeline(chart,skin.Bindings);pack=StageCatalog.Pack(timeline.Background);
+                if(cues.Any(c=>c.Kind=="EXMC_LABEL") && (pack==null || !pack.StartsWith("exgate",StringComparison.Ordinal))){
+                    string gate=skin.Bindings.Value.GatePack(cues);
+                    if(gate!=null && System.IO.File.Exists(System.IO.Path.Combine(skin.GraphicsRoot,"game_bg","gmbg_"+gate+".ifs")))pack=gate;
+                }
                 if(pack!=null && System.IO.File.Exists(System.IO.Path.Combine(skin.GraphicsRoot,"game_bg","gmbg_"+pack+".ifs"))){
                     backgrounds=new StageImages(skin,pack);
-                    movies=new StagePlayback(skin.GraphicsRoot,pack,timeline.Background,cues);
+                    movies=new StagePlayback(skin,pack,timeline.Background,cues);
                 }
                 if(backgrounds!=null && (timeline.Background==66 || timeline.Background==67 || timeline.Background==73)){
                     bool kanade=timeline.Background==73;
@@ -218,19 +227,31 @@ namespace VoltexScope {
             state=timeline.At(now);
             double beat=chart.Tempo==null?now*2:chart.Tempo.BeatAt(now);
             float pulse=(float)Math.Exp(-5*Frac(beat));
-            DrawStars(now);
+            if(movies!=null)movies.Prepare(backgrounds);
+            // An authored blackout or a temporarily transparent layer is still part of this song.
+            // Never switch to a guessed backdrop on an individual frame or while textures are loading.
+            bool fallback=movies!=null && !movies.Pending && !movies.HasTimeline && timeline.Background!=83;
+            if(movies==null || fallback)DrawStars(now);
+            else Fill(0,0,W,H,.006f,.01f,.025f,1);
             if(backgrounds!=null){
                 backgrounds.Upload();
-                if(!movies.Draw(backgrounds,now,false))DrawBackdrop(now,beat,pulse);
+                if(fallback)DrawBackdrop(now,beat,pulse);
+                else movies.Draw(backgrounds,now,false);
             }
             if(cast!=null){cast.Prepare();ActorsDrawn=cast.Draw(state.Cast,now);}
             if(backgrounds!=null){
                 movies.Draw(backgrounds,now,true);
-                if(movies.Objects==0)Highlights(now,beat,pulse);
+                if(fallback)Highlights(now,beat,pulse);
                 DrawWings(beat);
                 // Measured behind the rails in direct captures. Dim only the stage, never the playable notes.
                 float dim=timeline.Background==120?.56f:timeline.Background==106?.45f:timeline.Background==116?.43f:
                     timeline.Background==108?.47f:timeline.Background==103?.39f:timeline.Background==93?.07f:.27f;
+                if(timeline.Background==83){
+                    // In 666 the gold stage clears before the first slash. The bar-off cue
+                    // and model entrance bound this pause even on a cropped practice chart.
+                    float black=state.HideBars?LiveModel.Fade(now-state.BarSwitch,.22):1-LiveModel.Fade(now-state.BarSwitch,.12);
+                    dim=.14f+.86f*(state.Cast[0].Model==null?black:0);
+                }
                 Fill(0,0,W,H,.006f,.01f,.036f,dim);
             }
             Alpha();
@@ -530,9 +551,6 @@ namespace VoltexScope {
             if(bg==93 && state.Phase!=0){
                 Add();Full(Art("hibi_g_i_feb_00"),.26f);
                 Plate(Art("5_ne_eff_03a_i_feb"),540,647,850,850,.28f,(float)(-beat*.09));Alpha();
-            }
-            if(bg==83 && state.Cast[0].Enabled){
-                Add();Full(Art("cut_ef_Uorenge"),.22f+.28f*pulse);Alpha();
             }
             bool petals=bg==61 || bg==113,magic=bg==120 || bg==119 || bg==121;
             float focus=rollSin*95;

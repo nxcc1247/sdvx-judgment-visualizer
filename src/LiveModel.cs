@@ -65,7 +65,7 @@ namespace VoltexScope {
             public Dictionary<string,MotionFile[]> Motions {get;set;}
         }
         sealed class Manifest {public References FileReferences {get;set;}}
-        sealed class Metadata {public float Duration {get;set;}public bool AreBeziersRestricted {get;set;}}
+        sealed class Metadata {public float Duration {get;set;}public float FadeInTime {get;set;}public bool AreBeziersRestricted {get;set;}}
         sealed class Curve {
             public string Target {get;set;}public string Id {get;set;}public float[] Segments {get;set;}
             internal int Index;
@@ -77,7 +77,7 @@ namespace VoltexScope {
         Bitmap[] images;
         int[] textures;
         int uploaded;
-        float[] defaultParts;
+        float[] defaultParts,priorValues,priorParts,tailValues,tailParts;
         internal bool Ready {get{return uploaded==textures.Length;}}
         static string Asset(string dir,string file,string suffix,int limit){
             if(string.IsNullOrEmpty(file) || file.Contains(":") || file.Contains("..") || Path.IsPathRooted(file) ||
@@ -133,6 +133,8 @@ namespace VoltexScope {
                 var files=reader.Deserialize<Manifest>(File.ReadAllText(path)).FileReferences;
                 mesh=new CubismMesh(runtime,File.ReadAllBytes(Asset(dir,files.Moc,".moc3",32<<20)));
                 defaultParts=(float[])mesh.PartAlpha.Clone();
+                priorParts=new float[defaultParts.Length];priorValues=new float[mesh.Values.Length];
+                tailParts=new float[defaultParts.Length];tailValues=new float[mesh.Values.Length];
                 if(files.Textures.Length==0 || files.Textures.Length>8)throw new InvalidDataException();
                 images=new Bitmap[files.Textures.Length];textures=new int[images.Length];
                 for(int i=0;i<images.Length;i++){
@@ -160,7 +162,8 @@ namespace VoltexScope {
                             var drivers=clip.Curves.Where(c=>c.Index>=0 && c.Target=="Parameter" && physics.IsInput(c.Index)).ToArray();
                             clip.Physics=physics.Bake(clip.Meta.Duration,(values,time)=>{
                                 foreach(var driver in drivers)values[driver.Index]=driver.Track.At(time);
-                            },token);
+                            },token,group.Key.IndexOf("idle",StringComparison.OrdinalIgnoreCase)>=0 ||
+                                group.Key=="EG1" || group.Key=="EG2" || group.Key=="EG3");
                         }
                         clips[group.Key]=clip;
                     }catch(IOException){}catch(InvalidDataException){}catch(ArgumentException){}catch(InvalidOperationException){}
@@ -173,21 +176,54 @@ namespace VoltexScope {
             textures[uploaded]=GL.Upload(images[uploaded],false);
             images[uploaded].Dispose();images[uploaded]=null;uploaded++;
         }
+        internal static float Fade(double elapsed,double seconds){
+            if(seconds<=0 || elapsed>=seconds)return 1;
+            if(elapsed<=0)return 0;
+            return (float)(.5-.5*Math.Cos(Math.PI*elapsed/seconds));
+        }
+        static void Blend(float[] previous,float[] current,float weight){
+            for(int i=0;i<current.Length;i++)current[i]=previous[i]+(current[i]-previous[i])*weight;
+        }
+        static float Sample(Clip clip,float time,float[] values,float[] parts){
+            float opacity=1;
+            foreach(var c in clip.Curves){
+                if(c.Target=="Model" && c.Id=="Opacity")opacity=c.Track.At(time);
+                else if(c.Index>=0)(c.Target=="PartOpacity"?parts:values)[c.Index]=c.Track.At(time);
+            }
+            if(clip.Physics!=null)clip.Physics.Apply(values,time);
+            return opacity;
+        }
+        float Sequence(Clip entry,string idle,double elapsed,float[] values,float[] parts){
+            Array.Copy(mesh.Defaults,values,values.Length);Array.Copy(defaultParts,parts,parts.Length);
+            float end=entry.Meta.Duration;
+            float alpha=Sample(entry,(float)Math.Min(end,elapsed),values,parts);
+            Clip loop;
+            if(elapsed<end || idle==null || !clips.TryGetValue(idle,out loop))return alpha;
+            // Preserve parameters omitted from the idle motion. Match the pose at the join in
+            // model space; textures and the layer itself never dissolve or change playback speed.
+            double age=elapsed-end,phase=age%loop.Meta.Duration;
+            float weight=Fade(phase,Math.Min(.10,loop.Meta.Duration*.1));
+            if(weight<1){
+                Array.Copy(values,tailValues,values.Length);Array.Copy(parts,tailParts,parts.Length);
+                if(age>=loop.Meta.Duration)alpha=Sample(loop,loop.Meta.Duration,tailValues,tailParts);
+            }
+            float next=Sample(loop,(float)phase,values,parts);
+            if(weight>=1)return next;
+            Blend(tailValues,values,weight);Blend(tailParts,parts,weight);
+            return alpha+(next-alpha)*weight;
+        }
         internal bool Draw(ActorPose pose,double now,ref int stencilTag){
             Clip clip;if(!Ready || !clips.TryGetValue(pose.Motion,out clip))return false;
             double t=Math.Max(0,now-pose.Start);
-            if(t>=clip.Meta.Duration && pose.Loop!=null){
-                Clip loop;
-                if(clips.TryGetValue(pose.Loop,out loop)){t=(t-clip.Meta.Duration)%loop.Meta.Duration;clip=loop;}
-            }
-            Array.Copy(mesh.Defaults,mesh.Values,mesh.Values.Length);Array.Copy(defaultParts,mesh.PartAlpha,defaultParts.Length);
-            float opacity=1;
-            foreach(var c in clip.Curves){
-                if(c.Target=="Model" && c.Id=="Opacity")opacity=c.Track.At((float)t);
-                else if(c.Index>=0)(c.Target=="PartOpacity"?mesh.PartAlpha:mesh.Values)[c.Index]=c.Track.At((float)t);
+            float opacity=Sequence(clip,pose.Loop,t,mesh.Values,mesh.PartAlpha);
+            Clip previous;
+            float weight=Fade(t,clip.Meta.FadeInTime);
+            if(weight<1 && pose.PreviousMotion!=null && clips.TryGetValue(pose.PreviousMotion,out previous)){
+                float from=Sequence(previous,pose.PreviousLoop,now-pose.PreviousStart,priorValues,priorParts);
+                Blend(priorValues,mesh.Values,weight);Blend(priorParts,mesh.PartAlpha,weight);
+                opacity=from+(opacity-from)*weight;
             }
             if(opacity<=.001f)return false;
-            if(clip.Physics!=null)clip.Physics.Apply(mesh.Values,(float)t);
             mesh.Update();
             mesh.Render(textures,pose.X,pose.Y,pose.Width*mesh.Pixels/mesh.Width,opacity*pose.Alpha,ref stencilTag);
             return true;
