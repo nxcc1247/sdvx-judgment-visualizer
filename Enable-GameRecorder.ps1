@@ -47,7 +47,7 @@ if($SpiceConfig){
     $pairs=@()
     $api=$options.SelectSingleNode("option[@name='api']")
     if($detected -and (!$api -or !([int]$api.GetAttribute('value')))){
-        $spice=@(foreach($name in 'spice64.exe','spice.exe'){ $p=Join-Path $detected $name; if(Test-Path -LiteralPath $p){$p} })
+        $spice=@(foreach($exeName in 'spice64.exe','spice.exe'){ $p=Join-Path $detected $exeName; if(Test-Path -LiteralPath $p){$p} })
         if($spice.Count){
             $occupied=@([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | ForEach-Object Port)
             do{$port=Get-Random -Minimum 38000 -Maximum 48000}while(@($port,($port+1),($port+2)) | Where-Object {$_ -in $occupied})
@@ -107,10 +107,12 @@ if($migrate){
         throw "后台迁移未完成，任务已恢复到 $oldPath 。$failure"
     }
 }elseif(!$old){
+    $bogus=Get-ScheduledTask -TaskPath '\' -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -eq 'spice.exe' -and @($_.Actions).Count -eq 1 -and [IO.Path]::GetFileName($_.Actions[0].Execute) -eq 'VoltexStudio.exe' -and $_.Actions[0].Arguments -eq '--background' }
+    if($bogus){Unregister-ScheduledTask -TaskPath '\' -TaskName 'spice.exe' -Confirm:$false -ErrorAction SilentlyContinue}
     $trigger=New-ScheduledTaskTrigger -AtLogOn -User $user.Name
     $principal=New-ScheduledTaskPrincipal -UserId $user.Name -LogonType Interactive -RunLevel Highest
     $settings=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 10 -RestartInterval (New-TimeSpan -Minutes 1)
-    $null=Register-ScheduledTask -TaskPath '\' -TaskName $name -Action $action -Trigger $trigger -Principal $principal -Settings $settings
+    $null=Register-ScheduledTask -TaskPath '\' -TaskName $name -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force
 }
 if(!$migrate){Start-ScheduledTask -TaskPath '\' -TaskName $name}
 Write-Output '后台录制已启用。游戏内呼出或收起工作台的快捷键显示在工作台的「游戏」栏。'
