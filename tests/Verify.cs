@@ -1565,6 +1565,12 @@ namespace VoltexScope {
                 new SceneLog(skewLog,false).Read((s,t)=>{if(s)started++;else ended++;});
                 Check(started==1 && ended==0,"SceneLog accepts 3s leading start and rejects 120s stale result");
                 Check(File.Exists(CaptureDiagnostics.FilePath) && File.ReadAllText(CaptureDiagnostics.FilePath).Contains("陈旧"),"rejected scene line is recorded to capture-diagnostics.txt");
+                StudioLog.Write("Test","diag-line-1");
+                StudioLog.Write("Test","diag-line-2");
+                var tailLines=StudioLog.ReadTail(StudioLog.FilePath,1);
+                Check(tailLines.Length==1 && tailLines[0].Contains("diag-line-2"),"StudioLog writes and tails latest entry");
+                string report=StudioLog.BuildReport(10,5);
+                Check(report.Contains("VOLTEX STUDIO 诊断报告") && report.Contains("diag-line-2") && !report.Contains("apipass"),"diagnostic report includes logs without secrets");
             }finally{Environment.SetEnvironmentVariable("VOLTEX_REPLAY_DIR",old);}
         }
         static void Peer(string password,bool unavailableHid=false){

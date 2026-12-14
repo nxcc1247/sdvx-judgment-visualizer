@@ -17,6 +17,7 @@ namespace VoltexScope {
         internal void Status(string text){
             if(lastStatus==text)return;
             try{Directory.CreateDirectory(LocalTakes.Root);File.WriteAllText(StatusFile,text);lastStatus=text;}catch(IOException){}
+            StudioLog.Write("Recorder",text);
         }
         public GameRecorder(bool startWorker=true){
             thread=new Thread(Run){IsBackground=true,Priority=ThreadPriority.BelowNormal,Name="SDVX automatic capture"};
@@ -109,6 +110,7 @@ namespace VoltexScope {
             string devicePrefix=device.ToString()+"\\";
             var opened=new Queue<Opened>();
             string gameLog=GameLog(game,root,"log.txt",fixtureRoot!=null);
+            if(fixtureRoot==null)StudioLog.Write("Recorder","发现游戏 PID="+game.Id+" | 曲库="+root+" | 日志="+gameLog+" | 手台配置="+(activeBinding??"(未找到)"));
             bool skipLog=(DateTime.Now-game.StartTime).TotalSeconds>8 || File.GetLastWriteTime(gameLog)<game.StartTime.AddSeconds(-2);
             var tail=new SceneLog(gameLog,skipLog);
             var providerLog=new SceneLog(GameLog(game,root,"sdvx_accuracy.log",fixtureRoot!=null),true);
@@ -149,6 +151,7 @@ namespace VoltexScope {
                         label="练习 "+File.ReadAllText(Path.Combine(root,"data_mods",PracticeSlot.Layer,"section.txt"));
                     }
                     LocalTakes.Save(chart,"游戏  "+label);Status("本局已保存 · "+label);
+                    StudioLog.Write("Recorder","回放已写入 · "+label+" (Notes="+chart.Notes.Count+", Keys="+chart.Keys.Count+", Knobs="+chart.KnobTrace.Count+")");
                 }catch(Exception e){Status("本局未保存 · "+e.Message);}
                 finally{if(practiceGate!=null){practiceGate.ReleaseMutex();practiceGate.Dispose();practiceGate=null;}}
                 if(latest.Stamp<=end)latest=new Opened();

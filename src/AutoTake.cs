@@ -56,6 +56,7 @@ namespace VoltexScope {
                         DateTime.Now,kind,reason,logPath??"",Environment.NewLine);
                     File.AppendAllText(file,line,System.Text.Encoding.UTF8);
                 }
+                StudioLog.Write("SceneLog","拒绝"+kind+"事件: "+reason+" ("+(logPath??"")+")");
             }catch(IOException){}catch(UnauthorizedAccessException){}
         }
     }

@@ -93,6 +93,7 @@ namespace VoltexScope {
             dynamic exe=def.Actions.Create(0);exe.Path=Application.ExecutablePath;exe.Arguments="--background";exe.WorkingDirectory=Application.StartupPath;
             dynamic registered=folder.RegisterTaskDefinition(Name,def,6,user,null,3);
             if(!GameWorkspace.BackgroundRunning())registered.Run(null);
+            StudioLog.Write("Maintenance","后台计划任务已配置 ("+action+")");
         }
         internal static Task Manage(string action){
             return Task.Run(delegate{
@@ -110,7 +111,8 @@ namespace VoltexScope {
         readonly WrapLabel status=new WrapLabel(""){Color=Color.FromArgb(220,228,232)};
         readonly GameButton apply=new GameButton("保存设置",GameButtonLook.Primary),close=new GameButton("关闭"){DialogResult=DialogResult.Cancel},
             repair=new GameButton("安装 / 修复后台"),remove=new GameButton("完整卸载…",GameButtonLook.Danger),
-            defaults=new GameButton("恢复出厂设置…",GameButtonLook.Danger);
+            defaults=new GameButton("恢复出厂设置…",GameButtonLook.Danger),
+            diagnostics=new GameButton("诊断日志…");
         readonly ChoiceStrip retention=new ChoiceStrip("回放保留数量",new[]{"全部保留","最近 50 局","最近 20 局"});
         readonly ChoiceStrip stage=new ChoiceStrip("游戏背景",new[]{"简洁星空","动态舞台","舞台 + Live2D"});
         readonly ChoiceStrip frames=new ChoiceStrip("工作台帧数限制",new[]{"120 帧","无上限"});
@@ -129,12 +131,14 @@ namespace VoltexScope {
             float bw=(Inner-24)/3;
             Add(repair,Side,500,bw,44);Add(defaults,Side+bw+12,500,bw,44);Add(remove,Side+2*(bw+12),500,bw,44);
             Footer=true;
+            Add(diagnostics,Side,FooterTop+14,132,44);
             Add(close,640-Side-170-12-120,FooterTop+14,120,44);Add(apply,640-Side-170,FooterTop+12,170,48);
             AcceptButton=apply;CancelButton=close;
             var options=SoftwareOptions.Load();open.Checked=options.OpenWithGame;record.Checked=options.RecordReplay;retention.SelectedIndex=options.ReplayLimit==20?2:options.ReplayLimit==50?1:0;
             stage.SelectedIndex=options.StageMode;
             frames.SelectedIndex=options.UnlimitedFrames?1:0;
             RefreshStatus();
+            diagnostics.Click+=delegate{using(var d=new DiagnosticsDialog())d.ShowDialog(this);};
             defaults.Click+=async delegate{await Maintain(false);};
             apply.Click+=async delegate{await Change("save");};
             repair.Click+=async delegate{await Change("repair");};

@@ -92,6 +92,7 @@ namespace VoltexScope {
                 if(label!="没有可用组合键")break;
             }
             File.WriteAllText(KeyFile,label);
+            StudioLog.Write("Workspace","后台服务已启动 · 快捷键="+label+(config==null?"":" · 配置="+config));
         }
         static IntPtr FindStudio(IntPtr preferred){
             foreach(var p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(AppPath))){

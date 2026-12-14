@@ -91,6 +91,7 @@ src/SongBrowser.cs
 src/SongList.cs
 src/Spice.cs
 src/Studio.cs
+src/StudioLog.cs
 src/StudioPage.cs
 src/WorkspaceGuard.cs
 tests/fixtures/IX-EXH.rar
