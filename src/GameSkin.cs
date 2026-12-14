@@ -14,12 +14,16 @@ namespace VoltexScope {
     // Nothing is copied into the repository; without a game install the caller falls back to its own drawing.
     internal sealed class GameSkin : IDisposable {
         readonly string graphics;
+        internal readonly Lazy<StageBindings> Bindings;
         internal GameSkin StageSkin(){return new GameSkin(graphics);}
         internal string GraphicsRoot {get{return graphics;}}
         readonly Dictionary<string,IfsArchive> archives=new Dictionary<string,IfsArchive>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string,Bitmap> images=new Dictionary<string,Bitmap>(StringComparer.OrdinalIgnoreCase);
         readonly PrivateFontCollection fonts=new PrivateFontCollection();
-        GameSkin(string graphics){this.graphics=graphics;}
+        GameSkin(string graphics){
+            this.graphics=graphics;
+            Bindings=new Lazy<StageBindings>(()=>StageBindings.Read(graphics));
+        }
         internal static GameSkin Open(string contentsRoot){
             if(string.IsNullOrEmpty(contentsRoot))return null;
             string dir=Path.Combine(contentsRoot,"data","graphics");

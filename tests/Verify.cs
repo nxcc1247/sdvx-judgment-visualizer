@@ -38,6 +38,11 @@ namespace VoltexScope {
             Check(!GameScene.OverFxChip(new Note{Lane=0,Time=1,End=1.5},notes) && !GameScene.OverFxChip(notes[0],notes),"only BT chips change");
         }
         static void CheckStageContinuity(){
+            var invalid=new byte[1024];invalid[0]=(byte)'M';invalid[1]=(byte)'Z';
+            Array.Copy(BitConverter.GetBytes(int.MaxValue),0,invalid,60,4);
+            var empty=StageBindings.Parse(invalid);
+            Check(empty.CommandCount==0 && empty.Movies.Count==0 && empty.Resolve("i9")=="i9",
+                "invalid or missing application metadata must leave fallback cues unchanged");
             var commands=new[]{"i0","i4","i6","i7","bogus"}.Select((value,i)=>new StageCue{
                 Kind="EXMC_LABEL",Channel=value,Value="x00000004",Time=new[]{0,3,7,7,9}[i]
             }).ToArray();
@@ -138,6 +143,11 @@ namespace VoltexScope {
             Check(Math.Abs(bezier.At(.5f)-.5f)<.0002 && bezier.At(0)==0 && bezier.At(1)==1,"time-parametric Bezier");
             string local=Path.Combine(dir,"sdvx-test"),others=Path.Combine(local,"data","others"),music=Path.Combine(local,"data","music","0001_stage");
             Directory.CreateDirectory(others);Directory.CreateDirectory(music);
+            string graphics=Path.Combine(local,"data","graphics"),modules=Path.Combine(local,"modules");
+            Directory.CreateDirectory(graphics);Directory.CreateDirectory(modules);
+            Check(StageBindings.Read(graphics).Movies.Count==0,"assets-only installation");
+            File.WriteAllBytes(Path.Combine(modules,"soundvoltex.dll"),new byte[512]);
+            Check(StageBindings.Read(graphics).Resolve("i9")=="i9","unrecognized module uses the original numeric fallback");
             File.WriteAllText(Path.Combine(others,"music_db.xml"),"<mdb><music id=\"1\"><info><bg_no>93</bg_no></info></music></mdb>");
             var opened=Readers.Load(path);
             Library.MatchInstalledVox(local,Path.Combine(dir,"0001_stage_5m.vox"),opened);
@@ -154,20 +164,38 @@ namespace VoltexScope {
                 layers.At(2).Cast.All(p=>!p.Enabled),"actor and effect share on/off state");
         }
         // Optional local integration test. No desktop interaction, game process, screenshots or real replay files.
-        static void CheckBackgroundLibrary(string root){
-            int count=0;var missing=new List<string>();var packs=new HashSet<string>();
+        static void CheckBackgroundLibrary(string root,bool registered=false){
+            int count=0,steps=0;var missing=new List<string>();var packs=new HashSet<string>();
             using(var skin=GameSkin.Open(root))
             using(var game=new GameView(skin))
             using(var image=new Bitmap(252,448,System.Drawing.Imaging.PixelFormat.Format32bppRgb)){
                 Check(skin!=null,"installed graphics required");
                 GameScene.StageMode=1;
-                var groups=Library.Read(root).Where(s=>s.Background>=0 && s.Charts.Count!=0).GroupBy(s=>s.Background);
-                foreach(var group in groups.OrderBy(g=>g.Key)){
-                    var song=group.First();var item=song.Charts.Last();var chart=Readers.Load(item.Path);
-                    chart.SongId=song.Id;chart.Difficulty=item.Kind;chart.Background=group.Key;
+                var songs=Library.Read(root).Where(s=>s.Background>=0 && s.Charts.Count!=0);
+                if(registered){
+                    var table=skin.Bindings.Value;
+                    Check(table.CommandCount>0 && table.Movies.Count>0,"installed stage registration data required");
+                    Check(table.Resolve("i9")=="KUREHA_IN" && table.Resolve("i10")=="KUREHA_KEN" &&
+                        table.Resolve("i40")=="AKASHA_IN" && table.Resolve("i99999")=="i99999","numeric Live2D commands");
+                    Check(table.Follow("Gun2")=="Idle3" && table.Follow("In")==null && table.Follow("Change1")==null,
+                        "accept a single continuation, reject conflicting and one-shot uses");
+                    var numeric=new Chart("command lookup",new List<Note>{new Note{Lane=0,Time=3,End=3}},false){Stage=new[]{
+                        new StageCue{Time=0,Kind="LIVE2D",Value="i1",Channel="i0"},
+                        new StageCue{Time=1,Kind="LIVE2D",Value="i15",Channel="i0"}
+                    }};
+                    var pose=new StageTimeline(numeric,skin.Bindings).At(2).Cast[0];
+                    Check(pose.Enabled && pose.Motion=="Gun2" && pose.Loop=="Idle3","numeric actor transition at chart time");
+                    Console.WriteLine("Found {0} Live2D commands and {1} movie registrations",table.CommandCount,table.Movies.Count);
+                }else songs=songs.GroupBy(s=>s.Background).Select(g=>g.First());
+                foreach(var song in songs.OrderBy(s=>s.Background))foreach(var item in registered?song.Charts.ToArray():new[]{song.Charts.Last()}){
+                    if(registered && !File.ReadLines(item.Path).Any(line=>line.Contains("EXMC_LABEL")))continue;
+                    var chart=Readers.Load(item.Path);
+                    int expectedSteps=chart.Stage.Count(e=>e.Kind=="EXMC_LABEL");
+                    if(registered && expectedSteps==0)continue;
+                    chart.SongId=song.Id;chart.Difficulty=item.Kind;chart.Background=song.Background;
                     game.Chart=chart;game.Info=new HudInfo{Title=song.Title,Kind=item.Kind};
-                    var stage=StageCatalog.Pack(group.Key);
-                    string label=group.Key+" "+song.Id+" "+stage;
+                    var stage=StageCatalog.Pack(song.Background);
+                    string label=song.Background+" "+song.Id+" "+item.Kind+" "+stage;
                     bool drew=false;
                     Action<double> draw=time=>{
                         var f=new Frame{Time=time,Tempo=chart.Tempo,Scroll=chart.Scroll,HiSpeed=3,FixedLane=700,
@@ -188,6 +216,20 @@ namespace VoltexScope {
                     };
                     draw(Math.Min(12.0,chart.Duration*.25));
                     draw(Math.Min(71.25,chart.Duration*.8));
+                    if(registered){
+                        var bound=game.Scene.MovieChannels;
+                        Check(bound!=null && bound.All(c=>c.Path!=null && c.Target!=null) &&
+                            bound.Sum(c=>c.Points.Length)==expectedSteps,label+" did not resolve every EXMC command from the installed tables");
+                        steps+=expectedSteps;
+                        foreach(var channel in bound){
+                            Check(channel.Points.All(p=>!string.IsNullOrWhiteSpace(p.Channel)),label+" invalid slot");
+                        }
+                        if(song.Id==2037)Check(bound.Length==14 && bound.Select(c=>c.Path).Distinct().Count()==14,label+" independent emitters");
+                        if(song.Id==2152)Check(bound.Single().Pair=="monitor_screen_L_usr",label+" paired monitors");
+                        if(song.Id==2161)Check(bound.Any(c=>c.Target=="blade_usr" && c.Labels.SetEquals(new[]{"stop","loop"})),label+" blade timing");
+                        if(song.Id==271)Check(bound.All(c=>c.Export=="bg_vallisneria"),label+" chart-specific gate");
+                        draw(chart.Stage.Last(e=>e.Kind=="EXMC_LABEL").Time+.1);
+                    }
                     if(stage!=null && stage.StartsWith("exgate",StringComparison.Ordinal)){
                         var routes=game.Scene.MovieChannels;
                         Check(routes!=null && routes.All(c=>c.Target!=null),label+" unmatched subclip");
@@ -212,12 +254,13 @@ namespace VoltexScope {
                     }
                     if(!drew)missing.Add(label);
                     else{count++;packs.Add(stage);}
-                    if(count%10==0)Console.WriteLine("Rendered "+count+" stage IDs");
+                    if(count%10==0)Console.WriteLine("Rendered "+count+(registered?" charts":" stage IDs"));
                 }
                 GameScene.StageMode=2;
             }
             Check(count>0 && missing.Count==0,"No AP2 geometry for "+string.Join(", ",missing));
-            Console.WriteLine("PASS {0} stage IDs from {1} stage packs, two sampled positions per ID",count,packs.Count);
+            if(registered)Console.WriteLine("PASS {0} charts with {1} EXMC commands",count,steps);
+            else Console.WriteLine("PASS {0} stage IDs from {1} stage packs, two sampled positions per ID",count,packs.Count);
         }
         static void CheckStageLibrary(string root){
             var ids=new[]{1580,1766,1767,1902,1938,2085,2152,2330,2406};
@@ -232,7 +275,7 @@ namespace VoltexScope {
                     var live=chart.Stage.Where(e=>e.Kind=="LIVE2D").ToArray();if(live.Length==0)continue;
                     string label=song.Id+" "+item.Kind;
                     chart.Background=song.Background;chart.SongId=song.Id;chart.Difficulty=item.Kind;
-                    var original=new StageTimeline(chart);
+                    var original=new StageTimeline(chart,skin.Bindings);
                     Check(original.Models.Length>0 && StageCatalog.Pack(song.Background)!=null,label+" mapping");
                     var take=chart.CopyForInput();take.AutoTiming="matched";take.EndOfTake=chart.Duration;
                     Chart back;
@@ -313,6 +356,7 @@ namespace VoltexScope {
         static void Run(string[] args){
             if(args.Length==2 && args[0]=="--workspace-guard"){WorkspaceGuard.Run(int.Parse(args[1]));return;}
             if(args.Length==2 && args[0]=="--background-library"){CheckBackgroundLibrary(args[1]);return;}
+            if(args.Length==2 && args[0]=="--binding-library"){CheckBackgroundLibrary(args[1],true);return;}
             if(args.Length==2 && args[0]=="--stage-library"){CheckStageLibrary(args[1]);return;}
             if(args.Length==1 && args[0]=="--live-guard"){CheckLiveGuard();return;}
             if(args.Length==3 && args[0]=="--practice-library"){

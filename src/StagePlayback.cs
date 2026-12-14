@@ -12,8 +12,9 @@ namespace VoltexScope {
         internal readonly string Address;
         internal readonly StageCue[] Points;
         internal readonly HashSet<string> Labels;
-        internal string Target;
-        StageChannel(string address,IEnumerable<StageCue> cues){
+        internal string Target,Path,Pair,Export;
+        internal bool Root {get{return Path=="";}}
+        internal StageChannel(string address,IEnumerable<StageCue> cues){
             Address=address;
             Points=cues.OrderBy(c=>c.Time).ToArray();
             Labels=new HashSet<string>(Points.Select(c=>c.Channel),StringComparer.OrdinalIgnoreCase);
@@ -88,6 +89,7 @@ namespace VoltexScope {
             }
         }
         readonly string root,pack;
+        readonly Lazy<StageBindings> bindings;
         readonly int id;
         readonly StageCue[] events;
         readonly List<Layer> layers=new List<Layer>();
@@ -100,8 +102,8 @@ namespace VoltexScope {
         internal int Objects {get;private set;}
         internal int CutObjects {get;private set;}
         internal StageChannel[] Channels {get;private set;}
-        internal StagePlayback(string graphics,string pack,int background,StageCue[] cues){
-            root=graphics;this.pack=pack;id=background;
+        internal StagePlayback(GameSkin skin,string pack,int background,StageCue[] cues){
+            root=skin.GraphicsRoot;bindings=skin.Bindings;this.pack=pack;id=background;
             events=cues.Where(e=>e.Kind=="EXMC_LABEL" || e.Kind=="EXBG" || e.Kind=="EXBGTEX").ToArray();
             loader=Task.Run((Action)Load);
         }
@@ -111,10 +113,10 @@ namespace VoltexScope {
                 Compose(archive);
             }catch(Exception ex){Error=ex.Message;}
         }
-        void Add(IfsArchive archive,string name,string channel="",string initial="in",bool front=false,int shift=0){
+        void Add(IfsArchive archive,string name,string channel="",string initial="in",bool front=false,int shift=0,Layer registered=null){
             if(closed || !archive.HasStageFile(name))return;
             try{
-                var movie=new StageMovie(archive,pack,name);
+                var movie=registered==null?new StageMovie(archive,pack,name):registered.Movie;
                 if(!movie.Textures.Any())return;
                 var points=new List<Cue>();
                 if(initial!=null){
@@ -184,6 +186,7 @@ namespace VoltexScope {
                     else if(!movie.Has(label))continue;
                     points.Add(new Cue{Time=e.Time,Label=label});
                 }
+                if(registered!=null && Channels.Any(c=>c.Export==name && c.Root))points.AddRange(registered.Cues);
                 if(points.Count==0)return;
                 var ordered=points.OrderBy(c=>c.Time).ToArray();
                 for(int j=0;j<ordered.Length;j++){
@@ -201,7 +204,107 @@ namespace VoltexScope {
                 layers.Add(layer);
             }catch(Exception ex){Error=name+": "+ex.Message;}
         }
+        // Upper 16 bits index consecutive movies. The lower word addresses an
+        // instance in that movie. Prove the entire mapping before binding anything.
+        bool ComposeRegistered(IfsArchive archive){
+            var tracks=events.Where(e=>e.Kind=="EXMC_LABEL").GroupBy(e=>e.Value,StringComparer.OrdinalIgnoreCase).ToArray();
+            if(tracks.Length==0 || tracks.Length>128)return false;
+            var groups=new SortedDictionary<int,List<IGrouping<string,StageCue>>>();
+            foreach(var track in tracks){
+                uint address;
+                if(string.IsNullOrEmpty(track.Key) || track.Key.Length!=9 || track.Key[0]!='x' ||
+                    !uint.TryParse(track.Key.Substring(1),NumberStyles.AllowHexSpecifier,CultureInfo.InvariantCulture,out address))return false;
+                int group=(int)(address>>16);
+                if(!groups.ContainsKey(group))groups.Add(group,new List<IGrouping<string,StageCue>>());
+                groups[group].Add(track);
+            }
+            var exports=bindings.Value.Movies;
+            var movies=new Dictionary<string,StageMovie>();
+            var used=new List<StageChannel>();
+            var matched=new List<Layer>();
+            int first=groups.Keys.First(),last=groups.Keys.Last();
+            if(last-first+1!=groups.Count)return false;
+            string selected=null;
+            for(int start=0;start+groups.Count<=exports.Count;start++){
+                if(closed)return false;
+                var sequence=exports.GetRange(start,groups.Count);
+                if(sequence.Any(e=>!archive.HasStageFile(e.Movie)))continue;
+                // One build can register the same movie set for several game modes.
+                string signature=string.Join("|",sequence.Select(e=>e.Movie+":"+string.Join(";",e.Rows.Select(r=>
+                    r.Path+"+"+r.Pair+"="+string.Join(",",r.Labels)))));
+                if(signature==selected)continue;
+                var candidates=new List<Layer>();
+                var routes=new List<StageChannel>();
+                foreach(var group in groups){
+                    var export=sequence[group.Key-first];
+                    StageMovie movie;
+                    if(!movies.TryGetValue(export.Movie,out movie)){
+                        movie=new StageMovie(archive,pack,export.Movie);
+                        movies.Add(export.Movie,movie);
+                    }
+                    if(!movie.Match(export))break;
+                    var inputs=RegisteredInputs(export,group.Value);
+                    if(inputs==null)break;
+                    var main=inputs.FirstOrDefault(c=>c.Root);
+                    var steps=main==null?new[]{new Cue{Label=movie.Has("non")?"non":movie.Has("in")?"in":""}}:
+                        main.Points.Select(p=>new Cue{Time=p.Time,Label=p.Channel,Origin=main.Points[0].Time}).ToArray();
+                    bool front=export.Movie=="bg_on" || export.Movie=="bg_clea_all";
+                    candidates.Add(new Layer{Name=export.Movie,Movie=movie,Cues=steps,Foreground=front,Y=id==120?888:960});
+                    routes.AddRange(inputs);
+                }
+                if(candidates.Count!=groups.Count)continue;
+                if(selected!=null)return false;
+                selected=signature;matched=candidates;used=routes;
+            }
+            if(selected==null)return false;
+            foreach(var channel in used)movies[channel.Export].BindPath(channel);
+            Channels=used.ToArray();
+            // EXBG still drives the outer scene on mixed charts. Route the extra
+            // commands inside that layer, keeping a single copy of each movie.
+            if(matched.Count==1 && events.Any(e=>e.Kind=="EXBG")){
+                var item=matched[0];
+                switch(item.Name){
+                    case "ar_main":
+                        Add(archive,"bg_all");Add(archive,"background","Main",null);
+                        Add(archive,item.Name,"EX2",null,false,0,item);return true;
+                    case "bg_nana_out":
+                        Add(archive,"bg_all");Add(archive,item.Name,"EX2",null,false,0,item);
+                        Add(archive,"bg_top");Add(archive,"bg_on_raindrop","Main",null,true);return true;
+                    case "bg_back_omm":
+                        Add(archive,item.Name,"BASE","in",false,0,item);
+                        Add(archive,"bg_bpls3_on_omm","Main","in",true);return true;
+                    case "bg_rasisdeth":
+                        Add(archive,"bg_all");Add(archive,item.Name,"Main",null,false,0,item);
+                        Add(archive,"bg_top");return true;
+                    case "bg_vallisneria":
+                        layers.Add(item);Add(archive,"bg_vn_vallis","Main",null);return true;
+                }
+            }
+            // Backdrops sit behind the first registered layer. Foreground effects
+            // are composited separately after Live2D.
+            layers.AddRange(matched.Where(l=>!l.Foreground).Reverse());
+            layers.AddRange(matched.Where(l=>l.Foreground));
+            return true;
+        }
+        static List<StageChannel> RegisteredInputs(StageBindings.Export export,IEnumerable<IGrouping<string,StageCue>> tracks){
+            var channels=new List<StageChannel>();
+            foreach(var track in tracks){
+                int index=int.Parse(track.Key.Substring(5),NumberStyles.HexNumber,CultureInfo.InvariantCulture);
+                if(index>=export.Rows.Count)return null;
+                var row=export.Rows[index];
+                var points=new List<StageCue>();
+                foreach(var cue in track){
+                    int slot;
+                    if(!StageBindings.Slot(cue.Channel,out slot) ||
+                        slot>=row.Labels.Length || row.Labels[slot]==null)return null;
+                    var point=cue;point.Channel=row.Labels[slot];points.Add(point);
+                }
+                channels.Add(new StageChannel(track.Key,points){Export=export.Movie,Path=row.Path,Pair=row.Pair});
+            }
+            return channels;
+        }
         void Compose(IfsArchive a){
+            if(ComposeRegistered(a))return;
             if(pack=="exgate" || pack.StartsWith("exgate_",StringComparison.Ordinal)){
                 // These masters already place the door, window, effects and any embedded
                 // characters with their authored transforms. Only detached actors need a layer.

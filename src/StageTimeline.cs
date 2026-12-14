@@ -38,13 +38,13 @@ namespace VoltexScope {
         readonly double[] times;
         internal readonly string[] Models;
         internal readonly int Background;
-        internal StageTimeline(Chart chart){
+        internal StageTimeline(Chart chart,Lazy<StageBindings> bindings=null){
             Background=chart.Background;
             var entries=new List<StageState>{new StageState()};var stamps=new List<double>{double.NegativeInfinity};
             foreach(var cue in chart.Stage){
                 if(stamps.Last()!=cue.Time){entries.Add(entries.Last().Copy());stamps.Add(cue.Time);}
                 var state=entries.Last();
-                if(cue.Kind=="LIVE2D")Apply(state, cue);
+                if(cue.Kind=="LIVE2D")Apply(state,cue,bindings);
                 else if(cue.Kind=="BAROFF"){state.HideBars=cue.Value=="ON";state.BarSwitch=cue.Time;}
                 else if(cue.Kind=="LANECOL" || cue.Kind=="LANECLEARCOL"){
                     uint argb;
@@ -95,10 +95,11 @@ namespace VoltexScope {
             Mion="mion_10thkac/mion_10thkac_0101",Rasis="rasis_10thkac/rasis_10thkac_0101",
             Kureha="kureha_9thkac/kureha_9thkac_0101",Hex="rasis_hexathlon_bpl/rasis_hexathlon_game",
             Twins="left_right_hexathlon_bpl/left_right_hexathlon_game",HexFx="effect_hexathlon_bpl/effect_hexathlon_game";
-        static void Apply(StageState s,StageCue cue){
+        static void Apply(StageState s,StageCue cue,Lazy<StageBindings> bindings){
             int i=Index(cue.Channel);
             if(i<0 || i>=s.Cast.Length)return;
             string key=cue.Value.StartsWith("LIVE2D_",StringComparison.Ordinal)?cue.Value.Substring(7):cue.Value;
+            if(bindings!=null && key.StartsWith("i",StringComparison.Ordinal))key=bindings.Value.Resolve(key);
             if(key=="OFF" || key=="i0"){
                 if(s.Cast[i].Model==KonohaFx)s.Cast[1]=new ActorPose();
                 s.Cast[i]=new ActorPose();return;
@@ -109,6 +110,10 @@ namespace VoltexScope {
             }
             Action<string,string,string> play=(model,motion,loop)=>{
                 var previous=s.Cast[i];
+                // Only fill a missing continuation on an explicitly named action.
+                // LiveModel.Sequence also requires the idle clip in this exact model.
+                if(loop==null && bindings!=null && key.EndsWith("_"+motion,StringComparison.OrdinalIgnoreCase))
+                    loop=bindings.Value.Follow(motion);
                 s.Cast[i]=new ActorPose{Enabled=previous.Enabled,Model=model,Motion=motion,Loop=loop,Start=cue.Time,
                     X=540,Y=814,Width=1080,Alpha=1};
                 if(previous.Model==model && previous.Enabled && previous.Start<cue.Time){

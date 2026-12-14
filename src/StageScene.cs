@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
 using System.Threading.Tasks;
 
 namespace VoltexScope {
@@ -202,10 +203,14 @@ namespace VoltexScope {
             }
             if(cues!=chart.Stage || selectedSong!=chart.SongId || selectedBackground!=chart.Background || StageMode!=selectedMode){
                 ReleaseStage();cues=chart.Stage;selectedSong=chart.SongId;selectedMode=StageMode;selectedBackground=chart.Background;
-                timeline=new StageTimeline(chart);pack=StageCatalog.Pack(timeline.Background);
+                timeline=new StageTimeline(chart,skin.Bindings);pack=StageCatalog.Pack(timeline.Background);
+                if(cues.Any(c=>c.Kind=="EXMC_LABEL") && (pack==null || !pack.StartsWith("exgate",StringComparison.Ordinal))){
+                    string gate=skin.Bindings.Value.GatePack(cues);
+                    if(gate!=null && System.IO.File.Exists(System.IO.Path.Combine(skin.GraphicsRoot,"game_bg","gmbg_"+gate+".ifs")))pack=gate;
+                }
                 if(pack!=null && System.IO.File.Exists(System.IO.Path.Combine(skin.GraphicsRoot,"game_bg","gmbg_"+pack+".ifs"))){
                     backgrounds=new StageImages(skin,pack);
-                    movies=new StagePlayback(skin.GraphicsRoot,pack,timeline.Background,cues);
+                    movies=new StagePlayback(skin,pack,timeline.Background,cues);
                 }
                 if(backgrounds!=null && (timeline.Background==66 || timeline.Background==67 || timeline.Background==73)){
                     bool kanade=timeline.Background==73;

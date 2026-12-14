@@ -325,6 +325,55 @@ namespace VoltexScope {
         }
         internal string Name {get{return name;}}
         internal HashSet<string> EntryLabels {get{return Entries(root);}}
+        // Resolve each segment in its own parent. A name can occur in multiple
+        // unrelated branches, and unnamed wrappers are not part of an AFP path.
+        bool Locate(string path,out Clip clip,out Instance instance){
+            clip=root;instance=null;
+            if(path.Length==0)return true;
+            foreach(string segment in path.Split('/')){
+                var seen=new HashSet<Clip>{clip};
+                var pending=new Stack<Clip>();pending.Push(clip);
+                instance=null;
+                while(pending.Count>0){
+                    foreach(var layer in pending.Pop().Layers)foreach(var key in layer.Keys){
+                        Clip child;
+                        if(!clips.TryGetValue(key.Source,out child))continue;
+                        if(key.Instance==null){
+                            if(seen.Add(child))pending.Push(child);
+                        }else if(key.Instance.Name==segment){
+                            if(instance!=null && (instance!=key.Instance || clip!=child))return false;
+                            instance=key.Instance;clip=child;
+                        }
+                    }
+                }
+                if(instance==null)return false;
+            }
+            return true;
+        }
+        internal bool Match(StageBindings.Export export){
+            foreach(var row in export.Rows){
+                Clip clip;Instance target;
+                if(!Locate(row.Path,out clip,out target))return false;
+                if(!Supports(clip,row.Labels))return false;
+                if(row.Pair!=null && (!Locate(row.Pair,out clip,out target) || !Supports(clip,row.Labels)))return false;
+            }
+            return true;
+        }
+        static bool Supports(Clip clip,string[] labels){
+            foreach(var label in labels){
+                if(label==null || clip.Labels.ContainsKey(label))continue;
+                int frame;
+                if(label!="in" || !clip.Labels.TryGetValue("in1",out frame) || frame!=0)return false;
+            }
+            return true;
+        }
+        internal void BindPath(StageChannel channel){
+            Clip clip;Instance target;
+            if(!Locate(channel.Path,out clip,out target))throw new InvalidDataException("Missing stage instance");
+            channel.Target=target==null?name:target.Name;
+            if(target!=null)target.Channel=channel;
+            if(channel.Pair!=null && Locate(channel.Pair,out clip,out target) && target!=null)target.Channel=channel;
+        }
         internal void BindInstances(StageChannel[] channels){
             if(channels.Length==0)return;
             // Follow placements from the master. The export also contains unused copies
