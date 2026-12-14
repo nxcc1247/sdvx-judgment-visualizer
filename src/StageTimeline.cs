@@ -6,13 +6,16 @@ using System.Linq;
 namespace VoltexScope {
     internal struct ActorPose {
         internal string Model,Motion,Loop;
-        internal double Start;
+        // The previous cue on this very slot is part of the seekable pose, never taken from the last rendered frame.
+        internal string PreviousMotion,PreviousLoop;
+        internal double Start,PreviousStart;
         internal bool Enabled;
         internal float X,Y,Width,Alpha;
     }
     internal sealed class StageState {
         internal ActorPose[] Cast=new ActorPose[6];
         internal bool HideBars;
+        internal double BarSwitch=-100;
         internal float LaneAlpha=1;
         internal uint ClearColor;
         internal int Phase;
@@ -42,7 +45,7 @@ namespace VoltexScope {
                 if(stamps.Last()!=cue.Time){entries.Add(entries.Last().Copy());stamps.Add(cue.Time);}
                 var state=entries.Last();
                 if(cue.Kind=="LIVE2D")Apply(state, cue);
-                else if(cue.Kind=="BAROFF")state.HideBars=cue.Value=="ON";
+                else if(cue.Kind=="BAROFF"){state.HideBars=cue.Value=="ON";state.BarSwitch=cue.Time;}
                 else if(cue.Kind=="LANECOL" || cue.Kind=="LANECLEARCOL"){
                     uint argb;
                     if(uint.TryParse(cue.Value.TrimStart('x'),NumberStyles.HexNumber,CultureInfo.InvariantCulture,out argb)){
@@ -63,6 +66,9 @@ namespace VoltexScope {
             }
             states=entries.ToArray();times=stamps.ToArray();
             Models=states.SelectMany(s=>s.Cast).Where(a=>a.Model!=null).Select(a=>a.Model).Distinct().ToArray();
+            // A matching performance cue is stronger evidence than a generic backdrop on a
+            // legacy take. The song titled 666 has ID 1580, not library entry 666.
+            if(chart.SongId==1580 && Models.Contains(Kureha))Background=83;
             if(Background<0)foreach(string key in Models){
                 if(key.StartsWith("pilica_"))Background=120;
                 else if(key.StartsWith("konoha_"))Background=116;
@@ -102,13 +108,18 @@ namespace VoltexScope {
                 s.Cast[i]=new ActorPose();return;
             }
             Action<string,string,string> play=(model,motion,loop)=>{
-                s.Cast[i]=new ActorPose{Enabled=s.Cast[i].Enabled,Model=model,Motion=motion,Loop=loop,Start=cue.Time,
+                var previous=s.Cast[i];
+                s.Cast[i]=new ActorPose{Enabled=previous.Enabled,Model=model,Motion=motion,Loop=loop,Start=cue.Time,
                     X=540,Y=814,Width=1080,Alpha=1};
+                if(previous.Model==model && previous.Enabled && previous.Start<cue.Time){
+                    s.Cast[i].PreviousMotion=previous.Motion;s.Cast[i].PreviousLoop=previous.Loop;
+                    s.Cast[i].PreviousStart=previous.Start;
+                }
                 // Match overlapping canvases as a unit. Keep the face above the far end of the lane.
-                if(model==Pilica || model==Usagi){s.Cast[i].Y=485;s.Cast[i].Width=1188;}
-                if(model==Grace){s.Cast[i].Y=748;s.Cast[i].Width=1050;}
+                if(model==Pilica || model==Usagi){s.Cast[i].Y=450;s.Cast[i].Width=970;}
+                if(model==Grace){s.Cast[i].Y=648;s.Cast[i].Width=816;}
                 if(model==KonohaFx || model==Konoha){s.Cast[i].Y=708;s.Cast[i].Width=1330;}
-                if(model==Kureha){s.Cast[i].Y=823;s.Cast[i].Width=980;}
+                if(model==Kureha){s.Cast[i].Y=800;s.Cast[i].Width=736;}
                 if(model==Sudden){s.Cast[i].Y=850;s.Cast[i].Width=918;}
                 if(model==Mion || model==Rasis){s.Cast[i].Y=702;s.Cast[i].Width=1080;}
                 if(model==Hex || model==Twins || model==HexFx){
@@ -156,8 +167,9 @@ namespace VoltexScope {
                 case "i42":case "AKASHA_LAST":play(Akasha,"Last",null);break;
                 case "BPL5_EFFECT_IN":case "BPL5_EFFECT_IN2":case "BPL5_EFFECT_IN3":
                     string suffix=key.Substring("BPL5_EFFECT_IN".Length);
-                    play(KonohaFx,"In"+suffix,null);s.Cast[1]=s.Cast[i];
-                    s.Cast[1].Model=Konoha;s.Cast[1].Loop=suffix=="3"?null:"Idle"+suffix;break;
+                    play(KonohaFx,"In"+suffix,null);
+                    s.Cast[1].Enabled=s.Cast[i].Enabled;i=1;
+                    play(Konoha,"In"+suffix,suffix=="3"?null:"Idle"+suffix);break;
                 default:
                     if(key.StartsWith("MION_CHANGE")){
                         string n=key.Substring(11);play(Mion,"Change"+n,"Idle"+n);
