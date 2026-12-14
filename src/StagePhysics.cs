@@ -95,17 +95,20 @@ namespace VoltexScope {
                 for(int i=0;i<Indices.Length;i++)values[Indices[i]]=Samples[a+i]+(Samples[b+i]-Samples[a+i])*(cursor-frame);
             }
         }
-        internal Sample Bake(float duration,Action<float[],float> sample,CancellationToken token){
+        internal Sample Bake(float duration,Action<float[],float> sample,CancellationToken token,bool repeating){
             if(!(duration>0 && duration<=60) || outputs.Length==0 || outputs.Length>512)return null;
             var baked=new Sample{Indices=outputs,Fps=fps,Frames=1+(int)Math.Ceiling(duration*fps)};
             baked.Samples=new float[baked.Frames*outputs.Length];
             var values=new float[mesh.Defaults.Length];
-            for(int i=0;i<baked.Frames;i++){
+            // A looping idle starts with the velocity left by its tail. Warm up off the render
+            // thread, then cache one full cycle for deterministic seeks and slow playback.
+            int warm=repeating?Math.Min(baked.Frames-1,fps*2):0;
+            for(int i=-warm;i<baked.Frames;i++){
                 if(i%32==0)token.ThrowIfCancellationRequested();
                 Array.Copy(mesh.Defaults,values,values.Length);
-                sample(values,(float)i/fps);
-                foreach(var group in groups)Solve(group,values,i==0);
-                for(int j=0;j<outputs.Length;j++)baked.Samples[i*outputs.Length+j]=values[outputs[j]];
+                sample(values,i<0?Math.Max(0,duration+(float)i/fps):Math.Min(duration,(float)i/fps));
+                foreach(var group in groups)Solve(group,values,i==-warm);
+                if(i>=0)for(int j=0;j<outputs.Length;j++)baked.Samples[i*outputs.Length+j]=values[outputs[j]];
             }
             return baked;
         }

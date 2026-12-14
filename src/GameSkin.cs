@@ -14,12 +14,16 @@ namespace VoltexScope {
     // Nothing is copied into the repository; without a game install the caller falls back to its own drawing.
     internal sealed class GameSkin : IDisposable {
         readonly string graphics;
+        internal readonly Lazy<StageBindings> Bindings;
         internal GameSkin StageSkin(){return new GameSkin(graphics);}
         internal string GraphicsRoot {get{return graphics;}}
         readonly Dictionary<string,IfsArchive> archives=new Dictionary<string,IfsArchive>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string,Bitmap> images=new Dictionary<string,Bitmap>(StringComparer.OrdinalIgnoreCase);
         readonly PrivateFontCollection fonts=new PrivateFontCollection();
-        GameSkin(string graphics){this.graphics=graphics;}
+        GameSkin(string graphics){
+            this.graphics=graphics;
+            Bindings=new Lazy<StageBindings>(()=>StageBindings.Read(graphics));
+        }
         internal static GameSkin Open(string contentsRoot){
             if(string.IsNullOrEmpty(contentsRoot))return null;
             string dir=Path.Combine(contentsRoot,"data","graphics");
@@ -113,6 +117,15 @@ namespace VoltexScope {
             return files.TryGetValue(path,out entry) && entry.Value<=limit?Read(path):null;
         }
         internal bool HasStageFile(string name){return files.ContainsKey("afp/"+Md5(name));}
+        internal IEnumerable<string> StageNames(){
+            const string path="afp/afplist.xml";
+            KeyValuePair<long,int> entry;
+            if(!files.TryGetValue(path,out entry) || entry.Value>1<<20)yield break;
+            foreach(var item in KBin.Parse(Read(path)).Kids){
+                string name;
+                if(item.Attr.TryGetValue("name",out name) && name.Length<=128 && HasStageFile(name))yield return name;
+            }
+        }
         byte[] Read(string name){
             KeyValuePair<long,int> entry;
             if(!files.TryGetValue(name,out entry))return null;
