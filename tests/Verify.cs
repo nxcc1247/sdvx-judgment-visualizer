@@ -37,7 +37,46 @@ namespace VoltexScope {
             Check(!over(0,3) && !over(2,4),"an FX hold or hold segment keeps the plain BT chip");
             Check(!GameScene.OverFxChip(new Note{Lane=0,Time=1,End=1.5},notes) && !GameScene.OverFxChip(notes[0],notes),"only BT chips change");
         }
+        static void CheckStageContinuity(){
+            var clock=new StageClock();
+            clock.Add(10,0);clock.Add(1080,960);clock.Add(4200,4080);
+            Check(clock.Position(20,1059,12000).Frame==1079 && clock.Position(20,1060,12000).Frame==960,
+                "AP2 uses the authored loop point, not the next label");
+            Check(clock.Position(20,1060+120*64+37,12000).Frame==997,"long loop seek");
+            var frame=clock.Position(1680,4200-1680+9,12000);
+            Check(frame.Frame==4089 && frame.ChildAge(3500)==709 && frame.ChildAge(4085)==4,
+                "a continuing child keeps its age while a new one starts in the current pass");
+            var cut=new StageClock();cut.Add(130,130);cut.Add(239,239);
+            Check(cut.Position(163,2,300).ChildAge(60)==105,"hidden cut seeks into its child");
+            Check(cut.Position(60,200,300).Frame==130,"one-shot effect parks at its stop");
+            var orb=new StageClock();orb.Add(901,0);
+            var wrapped=orb.Position(0,912,1200);
+            Check(wrapped.SharedFrame(912,true)==11 && wrapped.SharedFrame(912,false)==912,"bound image strip and independent effect clocks");
+            Check(orb.Position(0,901,1200).RestartOpacity(0,1,5)<.1 &&
+                orb.Position(0,0,1200).RestartOpacity(0,1,5)==1,"only a repeated transparent layer can ramp");
+            Check(new StageClock().Position(0,750,700).Frame==699,"do not restart an unlabelled one-shot");
+            Check(LiveModel.Fade(0,1.2)==0 && Math.Abs(LiveModel.Fade(.6,1.2)-.5)<.0001 &&
+                LiveModel.Fade(1.2,1.2)==1 && LiveModel.Fade(0,0)==1,"model fade at the authored time");
+
+            var chart=new Chart("666",new List<Note>{new Note{Time=99,End=99,Lane=0}},false){
+                SongId=1580,Background=93,Difficulty="MXM",
+                Stage=new[]{"i1","i9","i10","i11","i5"}.Select((cmd,i)=>new StageCue{
+                    Time=new[]{74.685,74.685,80,109.91,117.117}[i],Kind="LIVE2D",Value=cmd,Channel="i0"
+                }).ToArray()
+            };
+            var show=new StageTimeline(chart);
+            Check(show.Background==83 && StageCatalog.Pack(show.Background)=="kac9th_kureha" &&
+                show.Models.Length==1 && show.Models[0].Contains("kureha_9thkac"),"666 stage must agree with the MXM actor");
+            Check(!show.At(74).Cast[0].Enabled && show.At(79).Cast[0].Motion=="In" &&
+                show.At(80).Cast[0].PreviousMotion=="In" && show.At(80).Cast[0].PreviousStart==74.685 &&
+                show.At(110).Cast[0].PreviousMotion=="Ken" && show.At(110).Cast[0].PreviousLoop=="Idle2" &&
+                show.At(118).Cast[0].PreviousMotion=="Last","666 phase and same-slot predecessor survive a seek");
+            chart.SongId=666;chart.Background=30;chart.Stage=new StageCue[0];
+            var unrelated=new StageTimeline(chart);
+            Check(unrelated.Background==30 && unrelated.Models.Length==0,"song ID 666 is not the title 666");
+        }
         static void CheckStages(string dir){
+            CheckStageContinuity();
             string path=Path.Combine(dir,"stage.vox");
             File.WriteAllText(path,"#FORMAT VERSION\n13\n#END\n#BEAT INFO\n001,01,00 4 4\n#END\n#BPM INFO\n001,01,00 120 4\n002,01,00 60 4\n#END\n"+
                 "#TRACK3\n001,02,00 0 0\n004,01,00 0 0\n#END\n#LOCKED_SPCONTROLER\n"+
@@ -192,6 +231,24 @@ namespace VoltexScope {
                     Check(game.Scene.MovieObjects>0,label+" expected an AP2 layer behind the actor");
                     string visible=draw(settled);
                     foreach(double start in at){draw(start+.35);events++;}
+                    if(song.Id==1580 && item.Kind=="MXM"){
+                        var cuts=source.Stage.Where(e=>e.Kind=="EXBG" && (e.Value=="EX3_IN" || e.Value=="EX3_IN1")).ToArray();
+                        Check(cuts.Length==2 && original.Background==83 && original.Models.Single().Contains("kureha_9thkac"),label+" dedicated cast and cut cues");
+                        var stageFile=IfsArchive.Open(Path.Combine(root,"data","graphics","game_bg","gmbg_kac9th_kureha.ifs"));
+                        var effect=new StageMovie(stageFile,"kac9th_kureha","bg_kureha_eff");
+                        // The loop precedes the next scene. The installed asset supplies both the
+                        // rewind and its destination, independently of the UI frame rate.
+                        var position=effect.Segment("in2",2);
+                        Check(position.LoopFrom==effect.Label("loop2") && position.LoopEnd<effect.Label("in3"),label+" authored effect loop");
+                        Check(effect.Segment("in2",2+(position.LoopEnd-position.LoopFrom)/effect.Rate).Frame==position.Frame,
+                            label+" exact seek one cycle later");
+                        foreach(var cue in cuts){
+                            string crossing=draw(cue.Time+.25);
+                            Check(game.Scene.CutObjects>0,label+" cut crosses track");
+                            draw(cue.Time+1.6);Check(game.Scene.CutObjects==0,label+" cut ends");
+                            Check(crossing==draw(cue.Time+.25),label+" cut restored on rewind");
+                        }
+                    }
                     draw(0);Check(first==draw(key) && visible==draw(settled),label+" seeking back produces the same pixels");
                     GameScene.StageMode=1;var empty=draw(key);
                     Check(game.Scene.ActorsDrawn==0,label+" stage only");
