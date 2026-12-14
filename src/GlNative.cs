@@ -78,8 +78,8 @@ namespace VoltexScope {
                 !extensions.Contains(" GL_ARB_texture_filter_anisotropic "))return 1;
             float limit;glGetFloatv(0x84ff,out limit);return Math.Min(4,limit);
         }
-        internal static int Upload(Bitmap bmp,bool repeat,float anisotropy=1){
-            var d=bmp.LockBits(new Rectangle(0,0,bmp.Width,bmp.Height),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+        internal static int Upload(Bitmap bmp,bool repeat,float anisotropy=1,bool premultiply=false){
+            var d=bmp.LockBits(new Rectangle(0,0,bmp.Width,bmp.Height),ImageLockMode.ReadOnly,premultiply?PixelFormat.Format32bppPArgb:PixelFormat.Format32bppArgb);
             try{
                 int id;glGenTextures(1,out id);glBindTexture(TEXTURE_2D,id);
                 glTexParameteri(TEXTURE_2D,GENERATE_MIPMAP,1);

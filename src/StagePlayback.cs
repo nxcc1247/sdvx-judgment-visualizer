@@ -9,7 +9,7 @@ namespace VoltexScope {
     // The VOX labels address independent layers. Each layer has its own clock; another layer's
     // cue never resets it. Build the per-song sequence once, then select it from any seek position.
     internal sealed class StagePlayback : IDisposable {
-        struct Cue {internal double Time;internal string Label;}
+        struct Cue {internal double Time,Origin;internal string Label;}
         sealed class Layer {
             internal StageMovie Movie;
             internal Cue[] Cues;
@@ -23,11 +23,12 @@ namespace VoltexScope {
                 var cue=Cues[a-1];if(cue.Label==null)return 0;
                 double elapsed=now-cue.Time;
                 int age=(int)(elapsed*Movie.Rate);
-                if(Name=="mixxion" || Name=="cutin"){
+                if(Name=="mixxion" || Name=="cutin" || Name=="cutline"){
                     int end=Movie.Label(cue.Label+"_end");
                     if(end>0 && Movie.Label(cue.Label)+age>=end)return 0;
                 }
-                return Movie.Draw(images,Movie.Segment(cue.Label,elapsed),Opacity,age,540,Y,Scale);
+                int lifetime=(int)Math.Floor((now-cue.Origin)*Movie.Rate+1e-7);
+                return Movie.Draw(images,Movie.Segment(cue.Label,elapsed),Opacity,lifetime,540,Y,Scale);
             }
         }
         readonly string root,pack;
@@ -38,8 +39,10 @@ namespace VoltexScope {
         volatile bool closed;
         bool initialized;
         internal bool Pending {get{return !initialized;}}
+        internal bool HasTimeline {get{return initialized && layers.Count>0;}}
         internal string Error {get;private set;}
         internal int Objects {get;private set;}
+        internal int CutObjects {get;private set;}
         internal StagePlayback(string graphics,string pack,int background,StageCue[] cues){
             root=graphics;this.pack=pack;id=background;
             events=cues.Where(e=>e.Kind=="EXMC_LABEL" || e.Kind=="EXBG" || e.Kind=="EXBGTEX").ToArray();
@@ -132,7 +135,12 @@ namespace VoltexScope {
                     }
                 }
                 if(points.Count==0)return;
-                var layer=new Layer{Name=name,Movie=movie,Cues=points.OrderBy(c=>c.Time).ToArray(),Foreground=front};
+                var ordered=points.OrderBy(c=>c.Time).ToArray();
+                for(int j=0;j<ordered.Length;j++){
+                    // A label changes the current scene. The emitter at depth zero can span multiple scenes.
+                    ordered[j].Origin=j>0 && ordered[j-1].Label!=null?ordered[j-1].Origin:ordered[j].Time;
+                }
+                var layer=new Layer{Name=name,Movie=movie,Cues=ordered,Foreground=front};
                 if(id==120)layer.Y=888;
                 if(id==106)layer.Y=1010;
                 if(name.EndsWith("_gate",StringComparison.Ordinal) && movie.Width==1920){layer.Y=660;layer.Scale=1.06f;}
@@ -186,13 +194,17 @@ namespace VoltexScope {
                 case 99:
                     Add(a,"bg_all");Add(a,"bg_monitor","BPL2",null);Add(a,"bg_grace_un","Main",null);
                     Add(a,"bg_grace_on","EX2",null,true);return;
-                case 93:case 83:
+                case 83:
+                    // 666 has a dedicated two-part slash, independent of the caution tint and actor.
                     Add(a,"bg_all");Add(a,"bg_top","Main");
-                    Add(a,id==93?"bg_mixxion_eff":"bg_kureha_eff","EX2",null,true);
-                    if(id==93){
-                        Add(a,"cutin","EX3",null,true);
-                        Add(a,"mixxion","Main",null,true);
-                    }
+                    Add(a,"bg_kureha_eff","EX2",null,true);
+                    Add(a,"cutline","EX3",null,true);
+                    return;
+                case 93:
+                    Add(a,"bg_all");Add(a,"bg_top","Main");
+                    Add(a,"bg_mixxion_eff","EX2",null,true);
+                    Add(a,"cutin","EX3",null,true);
+                    Add(a,"mixxion","Main",null,true);
                     return;
                 case 92:
                     Add(a,"bg_all");Add(a,"bg_top","Main");Add(a,"bg_1and2","EX2",null);
@@ -236,19 +248,22 @@ namespace VoltexScope {
                     break;
             }
         }
-        internal bool Draw(StageImages images,double now,bool front){
-            if(!loader.IsCompleted || front && !initialized)return false;
-            if(!initialized){
-                initialized=true;
-                // Small sets can be warmed without retaining a whole sequence of full-screen images.
-                var ids=layers.SelectMany(layer=>layer.Movie.Textures).Distinct().Take(85).ToArray();
-                if(ids.Length<85)foreach(var key in ids)images.Get(key);
-            }
-            if(!front)Objects=0;
-            int count=0;
-            foreach(var layer in layers)if(layer.Foreground==front)count+=layer.Draw(images,now);
-            Objects+=count;
-            return count>0;
+        internal void Prepare(StageImages images){
+            if(initialized || !loader.IsCompleted)return;
+            initialized=true;
+            // Small sets can be warmed without retaining a whole sequence of full-screen images.
+            var ids=layers.SelectMany(layer=>layer.Movie.Textures).Distinct().Take(85).ToArray();
+            if(ids.Length<85)foreach(var key in ids)images.Get(key);
+        }
+        internal void Draw(StageImages images,double now,bool front){
+            if(!initialized)return;
+            if(!front){Objects=0;CutObjects=0;}
+            foreach(var layer in layers)if(layer.Foreground==front && layer.Name!="cutline")Objects+=layer.Draw(images,now);
+        }
+        internal void DrawCut(StageImages images,double now){
+            if(!initialized || id!=83)return;
+            foreach(var layer in layers)if(layer.Name=="cutline")CutObjects+=layer.Draw(images,now);
+            Objects+=CutObjects;
         }
         public void Dispose(){closed=true;}
     }

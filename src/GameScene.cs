@@ -227,6 +227,8 @@ namespace VoltexScope {
             GL.glColor4f(1,1,1,1);Alpha();
             DrawNotes(f,now,vOf,pressed);
             DrawLasers(f,now,f.TimeAt(origin-Frame.GameLaneUnits*LaserLead/LaserReach,Frame.GameLaneUnits),laserV);
+            // EX3 cuts cross the lane in 666, behind the review labels and controller.
+            if(movies!=null)movies.DrawCut(backgrounds,now);
             if(f.Review && !f.HideReplayLabels)DrawReview(f,vOf);
             DrawLine(now);
             DrawDeck(f,now);
