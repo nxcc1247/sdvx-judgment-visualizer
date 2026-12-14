@@ -1547,6 +1547,24 @@ namespace VoltexScope {
                 File.SetLastWriteTimeUtc(parentLog,DateTime.UtcNow);
                 Check(GameRecorder.ResolveLogPath(parentHome,contentsRoot)==parentLog,"prefers newer log.txt in spice parent directory over stale contents log");
                 Check(GameRecorder.ResolveLogPath(contentsRoot,contentsRoot)==parentLog,"finds newer log.txt in parent directory even when spice64.exe is inside contents");
+                long stamp,nowStamp=1000*Stopwatch.Frequency;string reason;
+                var now=new DateTime(2026,12,15,2,0,0,DateTimeKind.Local);
+                Check(LogEventTime.FromWall(now.AddSeconds(3),now,nowStamp,out stamp,out reason) && stamp==nowStamp && reason==null,"3s leading log timestamp is accepted and clamped to receive time");
+                Check(LogEventTime.FromWall(now.AddSeconds(15),now,nowStamp,out stamp,out reason) && stamp==nowStamp,"15s leading boundary is accepted");
+                Check(!LogEventTime.FromWall(now.AddSeconds(16),now,nowStamp,out stamp,out reason) && reason.Contains("超前"),"lead past 15s is rejected with diagnostic reason");
+                Check(LogEventTime.FromWall(now.AddSeconds(-5),now,nowStamp,out stamp,out reason) && stamp==nowStamp-5*Stopwatch.Frequency,"normal 5s lag keeps backdated stamp");
+                Check(!LogEventTime.FromWall(now.AddSeconds(-90),now,nowStamp,out stamp,out reason) && reason.Contains("陈旧"),"90s stale event is rejected");
+                var afterMidnight=new DateTime(2026,12,15,0,0,4,DateTimeKind.Local);
+                Check(LogEventTime.FromTimeOfDay(new TimeSpan(23,59,59),afterMidnight,nowStamp,out stamp,out reason) && stamp==nowStamp-5*Stopwatch.Frequency,"grade log wraps across midnight (lag)");
+                var beforeMidnight=new DateTime(2026,12,14,23,59,59,DateTimeKind.Local);
+                Check(LogEventTime.FromTimeOfDay(new TimeSpan(0,0,2),beforeMidnight,nowStamp,out stamp,out reason) && stamp==nowStamp,"grade log wraps across midnight (lead)");
+                string skewLog=Path.Combine(dir,"skew-scene.log");
+                File.WriteAllText(skewLog,"["+DateTime.Now.AddSeconds(3).ToString("yyyy/MM/dd HH:mm:ss")+"] I:Attach: in ALTERNATIVE_GAME_SCENE\n"+
+                    "["+DateTime.Now.AddSeconds(-120).ToString("yyyy/MM/dd HH:mm:ss")+"] I:Attach: in RESULT_SCENE\n");
+                int started=0,ended=0;
+                new SceneLog(skewLog,false).Read((s,t)=>{if(s)started++;else ended++;});
+                Check(started==1 && ended==0,"SceneLog accepts 3s leading start and rejects 120s stale result");
+                Check(File.Exists(CaptureDiagnostics.FilePath) && File.ReadAllText(CaptureDiagnostics.FilePath).Contains("陈旧"),"rejected scene line is recorded to capture-diagnostics.txt");
             }finally{Environment.SetEnvironmentVariable("VOLTEX_REPLAY_DIR",old);}
         }
         static void Peer(string password,bool unavailableHid=false){

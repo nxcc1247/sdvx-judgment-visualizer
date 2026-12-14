@@ -6,6 +6,60 @@ using System.Linq;
 using System.Globalization;
 
 namespace VoltexScope {
+    internal static class LogEventTime {
+        internal const double MaxLeadSeconds=15,MaxAgeSeconds=90;
+        internal static bool FromAge(double age,long nowStamp,out long stamp,out string reason){
+            if(age < -MaxLeadSeconds){
+                stamp=0;
+                reason=string.Format(CultureInfo.InvariantCulture,"日志时间超前 {0:0.0} 秒（上限 {1:0} 秒）",-age,MaxLeadSeconds);
+                return false;
+            }
+            if(age>=MaxAgeSeconds){
+                stamp=0;
+                reason=string.Format(CultureInfo.InvariantCulture,"事件已陈旧 {0:0.0} 秒（上限 {1:0} 秒）",age,MaxAgeSeconds);
+                return false;
+            }
+            double clamped=age<0?0:age;
+            stamp=nowStamp-(long)(clamped*Stopwatch.Frequency);
+            reason=null;
+            return true;
+        }
+        internal static bool FromWall(DateTime wall,DateTime now,long nowStamp,out long stamp,out string reason){
+            return FromAge((now-wall).TotalSeconds,nowStamp,out stamp,out reason);
+        }
+        internal static bool FromTimeOfDay(TimeSpan clock,DateTime now,long nowStamp,out long stamp,out string reason){
+            double age=(now.TimeOfDay-clock).TotalSeconds;
+            if(age < -43200)age+=86400;
+            else if(age>43200)age-=86400;
+            return FromAge(age,nowStamp,out stamp,out reason);
+        }
+    }
+
+    internal static class CaptureDiagnostics {
+        const long MaxBytes=128*1024;
+        static readonly object gate=new object();
+        internal static string FilePath {get{return System.IO.Path.Combine(LocalTakes.Root,"capture-diagnostics.txt");}}
+        internal static void RecordRejection(string kind,string reason,string logPath){
+            try{
+                lock(gate){
+                    string file=FilePath;
+                    Directory.CreateDirectory(LocalTakes.Root);
+                    if(File.Exists(file) && new FileInfo(file).Length>MaxBytes){
+                        byte[] all=File.ReadAllBytes(file);
+                        int start=all.Length/2;
+                        int nl=Array.IndexOf(all,(byte)'\n',start);
+                        if(nl>=0 && nl+1<all.Length)start=nl+1;
+                        using(var s=new FileStream(file,FileMode.Create,FileAccess.Write,FileShare.Read))
+                            s.Write(all,start,all.Length-start);
+                    }
+                    string line=string.Format(CultureInfo.InvariantCulture,"[{0:yyyy-MM-dd HH:mm:ss.fff}] 拒绝{1}事件: {2} ({3}){4}",
+                        DateTime.Now,kind,reason,logPath??"",Environment.NewLine);
+                    File.AppendAllText(file,line,System.Text.Encoding.UTF8);
+                }
+            }catch(IOException){}catch(UnauthorizedAccessException){}
+        }
+    }
+
     internal sealed class AutoTake {
         public readonly long Start;
         public string Path;
@@ -100,7 +154,7 @@ namespace VoltexScope {
             this.path=path;if(skipExisting && File.Exists(path))offset=new FileInfo(path).Length;
         }
         public void Read(Action<bool,long> change,Action<bool,long> demo=null){
-            ReadLines((data,start,size)=>Parse(data,start,size,change,demo));
+            ReadLines((data,start,size)=>Parse(data,start,size,change,demo,path));
         }
         public void ReadGradeEvents(Action<string,long> change){
             ReadLines(delegate(byte[] data,int start,int size){
@@ -116,10 +170,10 @@ namespace VoltexScope {
                 }else if(line.IndexOf(result,StringComparison.Ordinal)!=13)return;
                 TimeSpan clock;
                 if(!TimeSpan.TryParseExact(line.Substring(1,12),@"hh\:mm\:ss\.fff",CultureInfo.InvariantCulture,out clock))return;
-                var now=DateTime.Now;
-                double age=(now.TimeOfDay-clock).TotalSeconds;
-                if(age < -43200)age+=86400;
-                if(age>=-1 && age<90)change(chart,Stopwatch.GetTimestamp()-(long)(age*Stopwatch.Frequency));
+                long stamp;string reason;
+                if(LogEventTime.FromTimeOfDay(clock,DateTime.Now,Stopwatch.GetTimestamp(),out stamp,out reason))
+                    change(chart,stamp);
+                else CaptureDiagnostics.RecordRejection("成绩",reason,path);
             });
         }
         void ReadLines(Action<byte[],int,int> consume){
@@ -152,7 +206,7 @@ namespace VoltexScope {
                 }
             }
         }
-        static void Parse(byte[] bytes,int pos,int size,Action<bool,long> change,Action<bool,long> demo){
+        static void Parse(byte[] bytes,int pos,int size,Action<bool,long> change,Action<bool,long> demo,string logPath){
             // Avoid decoding or allocating strings for high-frequency device warnings.
             if(size>0 && bytes[pos+size-1]=='\r')size--;
             if(size<38 || size>256 || bytes[pos]!='[' || bytes[pos+size-1]!='E')return;
@@ -168,11 +222,10 @@ namespace VoltexScope {
             DateTime wall;
             if(!DateTime.TryParseExact(line.Substring(1,19),"yyyy/MM/dd HH:mm:ss",CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeLocal,out wall))return;
-            double age=(DateTime.Now-wall).TotalSeconds;
-            if(age>=-1 && age<90){
-                long stamp=Stopwatch.GetTimestamp()-(long)(age*Stopwatch.Frequency);
+            long stamp;string reason;
+            if(LogEventTime.FromWall(wall,DateTime.Now,Stopwatch.GetTimestamp(),out stamp,out reason)){
                 if(isDemo)demo(demoStart,stamp);else change(start,stamp);
-            }
+            }else CaptureDiagnostics.RecordRejection("场景",reason,logPath);
         }
     }
 }
