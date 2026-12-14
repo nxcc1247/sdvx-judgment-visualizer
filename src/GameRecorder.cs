@@ -77,15 +77,23 @@ namespace VoltexScope {
             return ResolveLogPath(home,root,fileName);
         }
         internal static string ResolveLogPath(string home,string root,string fileName="log.txt"){
-            string inRoot=Path.Combine(root,fileName);
-            if(string.IsNullOrEmpty(home))return inRoot;
-            string inHome=Path.Combine(home,fileName);
-            if(string.Equals(Path.GetFullPath(inHome),Path.GetFullPath(inRoot),StringComparison.OrdinalIgnoreCase))return inRoot;
-            bool homeExists=File.Exists(inHome),rootExists=File.Exists(inRoot);
-            if(homeExists && !rootExists)return inHome;
-            if(rootExists && !homeExists)return inRoot;
-            if(homeExists && rootExists)return File.GetLastWriteTimeUtc(inHome)>=File.GetLastWriteTimeUtc(inRoot)?inHome:inRoot;
-            return inHome;
+            var candidates=new List<string>();
+            Action<string> add=dir=>{
+                if(string.IsNullOrEmpty(dir))return;
+                string full=Path.GetFullPath(Path.Combine(dir,fileName));
+                if(!candidates.Any(c=>string.Equals(c,full,StringComparison.OrdinalIgnoreCase)))candidates.Add(full);
+            };
+            add(home);
+            add(root);
+            var parent=Directory.GetParent(root.TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar));
+            if(parent!=null)add(parent.FullName);
+            string best=null;DateTime bestTime=DateTime.MinValue;
+            foreach(string path in candidates){
+                if(!File.Exists(path))continue;
+                DateTime t=File.GetLastWriteTimeUtc(path);
+                if(best==null || t>bestTime){best=path;bestTime=t;}
+            }
+            return best??candidates[0];
         }
         internal void Watch(Process game,string fixtureRoot=null){
             string root=fixtureRoot??GameRoot(game);

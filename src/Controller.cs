@@ -58,11 +58,12 @@ namespace VoltexScope {
         }
         internal static string FindForGame(Process game,string root){
             try{
-                string home=Path.GetDirectoryName(game.MainModule.FileName),log=Path.Combine(home,"log.txt");
+                string home=Path.GetDirectoryName(game.MainModule.FileName);
+                string log=GameRecorder.ResolveLogPath(home,root,"log.txt");
                 if(File.GetLastWriteTime(log)>=game.StartTime.AddSeconds(-2)){
                     using(var stream=new FileStream(log,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
                     using(var reader=new StreamReader(stream)){
-                        string specified=LauncherConfig(reader,home);
+                        string specified=LauncherConfig(reader,Path.GetDirectoryName(log));
                         if(specified!=null)return File.Exists(specified)?specified:null;
                     }
                 }

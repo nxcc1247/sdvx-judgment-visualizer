@@ -1546,6 +1546,7 @@ namespace VoltexScope {
                 File.SetLastWriteTimeUtc(contentsLog,DateTime.UtcNow.AddMinutes(-5));
                 File.SetLastWriteTimeUtc(parentLog,DateTime.UtcNow);
                 Check(GameRecorder.ResolveLogPath(parentHome,contentsRoot)==parentLog,"prefers newer log.txt in spice parent directory over stale contents log");
+                Check(GameRecorder.ResolveLogPath(contentsRoot,contentsRoot)==parentLog,"finds newer log.txt in parent directory even when spice64.exe is inside contents");
             }finally{Environment.SetEnvironmentVariable("VOLTEX_REPLAY_DIR",old);}
         }
         static void Peer(string password,bool unavailableHid=false){
