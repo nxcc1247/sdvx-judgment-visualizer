@@ -113,6 +113,15 @@ namespace VoltexScope {
             return files.TryGetValue(path,out entry) && entry.Value<=limit?Read(path):null;
         }
         internal bool HasStageFile(string name){return files.ContainsKey("afp/"+Md5(name));}
+        internal IEnumerable<string> StageNames(){
+            const string path="afp/afplist.xml";
+            KeyValuePair<long,int> entry;
+            if(!files.TryGetValue(path,out entry) || entry.Value>1<<20)yield break;
+            foreach(var item in KBin.Parse(Read(path)).Kids){
+                string name;
+                if(item.Attr.TryGetValue("name",out name) && name.Length<=128 && HasStageFile(name))yield return name;
+            }
+        }
         byte[] Read(string name){
             KeyValuePair<long,int> entry;
             if(!files.TryGetValue(name,out entry))return null;

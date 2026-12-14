@@ -178,6 +178,7 @@ namespace VoltexScope {
         internal string StageError {get{return cast==null?null:cast.Failure;}}
         StagePlayback movies;
         internal int MovieObjects {get{return movies==null?0:movies.Objects;}}
+        internal StageChannel[] MovieChannels {get{return movies==null?null:movies.Channels;}}
         internal int CutObjects {get{return movies==null?0:movies.CutObjects;}}
         internal string MovieError {get{return movies==null?null:movies.Error;}}
         StageTimeline timeline;

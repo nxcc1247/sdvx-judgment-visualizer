@@ -6,6 +6,62 @@ using System.Linq;
 using System.Threading.Tasks;
 
 namespace VoltexScope {
+    // An EXMC address selects an instance, not necessarily a separate AFP file. Within
+    // an EXGATE export the set of in/inN labels identifies the instance across charts.
+    internal sealed class StageChannel {
+        internal readonly string Address;
+        internal readonly StageCue[] Points;
+        internal readonly HashSet<string> Labels;
+        internal string Target;
+        StageChannel(string address,IEnumerable<StageCue> cues){
+            Address=address;
+            Points=cues.OrderBy(c=>c.Time).ToArray();
+            Labels=new HashSet<string>(Points.Select(c=>c.Channel),StringComparer.OrdinalIgnoreCase);
+        }
+        internal static StageChannel[] Read(IEnumerable<StageCue> events){
+            var points=new List<StageCue>();
+            foreach(var item in events){
+                if(item.Kind!="EXMC_LABEL" || string.IsNullOrEmpty(item.Value) || string.IsNullOrEmpty(item.Channel))continue;
+                int n;uint address;
+                if(item.Value.Length!=9 || item.Value[0]!='x' ||
+                   !uint.TryParse(item.Value.Substring(1),NumberStyles.AllowHexSpecifier,CultureInfo.InvariantCulture,out address) ||
+                   item.Channel[0]!='i' || !int.TryParse(item.Channel.Substring(1),NumberStyles.None,CultureInfo.InvariantCulture,out n))continue;
+                var cue=item;
+                cue.Channel=n==0?"in":"in"+n.ToString(CultureInfo.InvariantCulture);
+                points.Add(cue);
+            }
+            return points.GroupBy(c=>c.Value,StringComparer.OrdinalIgnoreCase).Select(g=>new StageChannel(g.Key,g)).ToArray();
+        }
+        internal bool HasEntry {get{return Labels.Any(s=>s!="in");}}
+        // A target and a channel must both be unique in this pass. Two channels with
+        // identical signatures must not be resolved by the order of the VOX lines.
+        internal static void Bind<T>(StageChannel[] channels,Dictionary<T,HashSet<string>> targets,
+            Func<T,string> name,Action<T,StageChannel> connect,bool exact){
+            var choices=new Dictionary<T,List<StageChannel>>();
+            foreach(var channel in channels){
+                if(channel.Target!=null || !channel.HasEntry)continue;
+                var matches=targets.Where(t=>exact?channel.Labels.SetEquals(t.Value):channel.Labels.IsSubsetOf(t.Value))
+                    .Select(t=>t.Key).Take(2).ToArray();
+                if(matches.Length!=1)continue;
+                List<StageChannel> candidates;
+                if(!choices.TryGetValue(matches[0],out candidates))choices.Add(matches[0],candidates=new List<StageChannel>());
+                candidates.Add(channel);
+            }
+            foreach(var pair in choices){
+                if(pair.Value.Count!=1)continue;
+                var channel=pair.Value[0];
+                channel.Target=name(pair.Key);connect(pair.Key,channel);
+                targets.Remove(pair.Key);
+            }
+        }
+        internal bool At(double time,out StageCue point){
+            int a=0,b=Points.Length;
+            while(a<b){int mid=(a+b)/2;if(Points[mid].Time<=time)a=mid+1;else b=mid;}
+            point=a==0?default(StageCue):Points[a-1];
+            return a>0;
+        }
+    }
+
     // The VOX labels address independent layers. Each layer has its own clock; another layer's
     // cue never resets it. Build the per-song sequence once, then select it from any seek position.
     internal sealed class StagePlayback : IDisposable {
@@ -28,7 +84,7 @@ namespace VoltexScope {
                     if(end>0 && Movie.Label(cue.Label)+age>=end)return 0;
                 }
                 int lifetime=(int)Math.Floor((now-cue.Origin)*Movie.Rate+1e-7);
-                return Movie.Draw(images,Movie.Segment(cue.Label,elapsed),Opacity,lifetime,540,Y,Scale);
+                return Movie.Draw(images,Movie.Segment(cue.Label,elapsed),Opacity,lifetime,now,540,Y,Scale);
             }
         }
         readonly string root,pack;
@@ -43,6 +99,7 @@ namespace VoltexScope {
         internal string Error {get;private set;}
         internal int Objects {get;private set;}
         internal int CutObjects {get;private set;}
+        internal StageChannel[] Channels {get;private set;}
         internal StagePlayback(string graphics,string pack,int background,StageCue[] cues){
             root=graphics;this.pack=pack;id=background;
             events=cues.Where(e=>e.Kind=="EXMC_LABEL" || e.Kind=="EXBG" || e.Kind=="EXBGTEX").ToArray();
@@ -127,13 +184,6 @@ namespace VoltexScope {
                     else if(!movie.Has(label))continue;
                     points.Add(new Cue{Time=e.Time,Label=label});
                 }
-                if(name.EndsWith("_maingate",StringComparison.Ordinal) && (id==113 || id==118)){
-                    // Opening the aperture reveals the cherry trees or volcanic backdrop below.
-                    foreach(var e in events)if(e.Kind=="EXMC_LABEL" && e.Value==(id==113?"x00000002":"x00010002")){
-                        if(e.Channel=="i5")points.Add(new Cue{Time=e.Time+.24,Label=null});
-                        if(e.Channel=="i9")points.Add(new Cue{Time=e.Time,Label="in"});
-                    }
-                }
                 if(points.Count==0)return;
                 var ordered=points.OrderBy(c=>c.Time).ToArray();
                 for(int j=0;j<ordered.Length;j++){
@@ -143,17 +193,38 @@ namespace VoltexScope {
                 var layer=new Layer{Name=name,Movie=movie,Cues=ordered,Foreground=front};
                 if(id==120)layer.Y=888;
                 if(id==106)layer.Y=1010;
-                if(name.EndsWith("_gate",StringComparison.Ordinal) && movie.Width==1920){layer.Y=660;layer.Scale=1.06f;}
                 if(name=="bg_monitor"){layer.Y=444;layer.Scale=.65f;}
                 if(name=="mixxion")layer.Opacity=.76f;
                 if(name=="sky_flash_white" || name=="x_sky_flash_red"){layer.Y=550;layer.Opacity=.79f;}
                 if(name.StartsWith("on_raindrop",StringComparison.Ordinal))layer.Opacity=.79f;
                 if(name=="bg_hanten")layer.Opacity=.65f;
-                if(name=="bg_kn_maingate")layer.Y=952;
                 layers.Add(layer);
             }catch(Exception ex){Error=name+": "+ex.Message;}
         }
         void Compose(IfsArchive a){
+            if(pack=="exgate" || pack.StartsWith("exgate_",StringComparison.Ordinal)){
+                // These masters already place the door, window, effects and any embedded
+                // characters with their authored transforms. Only detached actors need a layer.
+                string master=pack=="exgate"?"bg_all":"bg_"+pack.Substring("exgate_".Length);
+                var movie=new StageMovie(a,pack,master);
+                Channels=StageChannel.Read(events);
+                movie.BindInstances(Channels);
+                layers.Add(new Layer{Name=master,Movie=movie,Cues=new[]{new Cue{Label="in"}}});
+                if(Channels.Any(c=>c.HasEntry && c.Target==null)){
+                    var detached=new Dictionary<StageMovie,HashSet<string>>();
+                    foreach(string name in a.StageNames().Where(s=>s.StartsWith(master+"_",StringComparison.Ordinal)).Distinct().Take(16)){
+                        if(closed)return;
+                        var extra=new StageMovie(a,pack,name);
+                        var labels=extra.EntryLabels;
+                        if(Channels.Any(c=>c.Target==null && c.Labels.SetEquals(labels)))detached.Add(extra,labels);
+                    }
+                    StageChannel.Bind(Channels,detached,m=>m.Name,(extra,match)=>{
+                        layers.Insert(0,new Layer{Name=extra.Name,Movie=extra,Cues=match.Points.Select(c=>
+                            new Cue{Time=c.Time,Label=c.Channel,Origin=match.Points[0].Time}).ToArray()});
+                    },true);
+                }
+                return;
+            }
             switch(id){
                 case 119:Add(a,"bg_all");return;
                 case 121:Add(a,"bg_vnmxm","EX2");return;
@@ -176,16 +247,6 @@ namespace VoltexScope {
                 case 106:
                     Add(a,"bg_back","BASE");
                     Add(a,"bg_bpls3_on","Main","in",true);
-                    return;
-                case 113:case 36:case 118:case 110:case 114:
-                    string prefix=id==113?"bg_kn":id==36?"bg_elm":id==118?"bg_alive":"bg";
-                    string group=id==118?"x0001000":"x0000000";
-                    Add(a,id==113?"bg_kannagi":id==36?"bg_everlast":id==118?"bg_alive":"bg_all");
-                    if(id==36 || id==113 || id==118)
-                        Add(a,prefix+(id==113?"_sethu":id==118?"_satan":"_rasis"),id==118?"x00020000":group+"3");
-                    Add(a,prefix+"_maingate",id==36?"x00000002":group+"1");
-                    Add(a,prefix+"_gate",group+"2");
-                    Add(a,prefix+"_eff_on",group+"0","in",true);
                     return;
                 case 105:
                     Add(a,"bg_all");Add(a,"bg_top","BASE");Add(a,"bg_blind","EX2",null);

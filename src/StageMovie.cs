@@ -117,9 +117,14 @@ namespace VoltexScope {
         }
         struct Key {
             internal int Frame,Born,Source,Blend;
+            internal Instance Instance;
             internal Matrix M;
             internal float PivotX,PivotY,Z;
             internal Tint Color;
+        }
+        sealed class Instance {
+            internal string Name;
+            internal StageChannel Channel;
         }
         sealed class Track {
             internal readonly List<Key> Keys=new List<Key>();
@@ -222,7 +227,7 @@ namespace VoltexScope {
                     int depth=data.U(ptr+(kind==127?4:2));Track layer;
                     if(!layers.TryGetValue(depth,out layer))layers.Add(depth,layer=new Track());
                     int last=layer.Keys.Count-1;
-                    var key=kind==128?new Key():Place(data,ptr,n,frame,last<0?new Key():layer.Keys[last]);
+                    var key=kind==128?new Key():Place(data,ptr,n,frame,last<0?new Key():layer.Keys[last],strings,size);
                     key.Frame=frame;
                     if(last>=0 && layer.Keys[last].Frame==frame)layer.Keys[last]=key;else layer.Keys.Add(key);
                 }
@@ -234,14 +239,23 @@ namespace VoltexScope {
             clip.Layers=layers.Values.ToArray();
             return clip;
         }
-        static Key Place(Data b,int start,int length,int frame,Key previous){
+        static Key Place(Data b,int start,int length,int frame,Key previous,int strings,int size){
             uint f=(uint)b.I(start);int p=start+8,end=start+length;
             var k=(f&1)==0?new Key{M=Matrix.Identity,Color=Tint.White,Born=frame}:previous;
             uint extended=0;
             if((f&0x80000000)!=0){extended=(uint)b.I(p);p+=4;}
             if((f&2)!=0){k.Source=b.U(p);p+=2;}
             if((f&16)!=0)p+=2;
-            if((f&32)!=0)p+=2;
+            if((f&32)!=0){
+                if(p+2>end)return previous;
+                int off=b.U(p);p+=2;k.Instance=null;
+                int endName=off<size?Array.IndexOf(b.Bytes,(byte)0,strings+off,Math.Min(128,size-off)):-1;
+                if(endName>strings+off){
+                    string instance=Encoding.ASCII.GetString(b.Bytes,strings+off,endName-strings-off);
+                    if(instance.StartsWith("usr_",StringComparison.Ordinal) || instance.EndsWith("_usr",StringComparison.Ordinal))
+                        k.Instance=new Instance{Name=instance};
+                }
+            }
             if((f&64)!=0)p+=2;
             if((f&0x20000)!=0)k.Blend=b.Bytes[p++];
             p=(p+3)&~3;
@@ -305,10 +319,38 @@ namespace VoltexScope {
             mesh.Premultiplied="~"+mesh.Id;
             return mesh;
         }
-        internal StageCursor Segment(string label,double elapsed){
-            int start=Label(label);if(start<0)start=0;
-            int stop=root.Length,loop=-1;
-            foreach(var kv in root.Labels){
+        static HashSet<string> Entries(Clip clip){
+            return new HashSet<string>(clip.Labels.Keys.Where(k=>k.StartsWith("in",StringComparison.OrdinalIgnoreCase) &&
+                k.Skip(2).All(c=>c>='0' && c<='9')),StringComparer.OrdinalIgnoreCase);
+        }
+        internal string Name {get{return name;}}
+        internal HashSet<string> EntryLabels {get{return Entries(root);}}
+        internal void BindInstances(StageChannel[] channels){
+            if(channels.Length==0)return;
+            // Follow placements from the master. The export also contains unused copies
+            // of entire subtrees. Counting those would make every label set ambiguous.
+            var targets=new Dictionary<Instance,HashSet<string>>();
+            var seen=new HashSet<Clip>{root};
+            var pending=new Stack<Clip>();pending.Push(root);
+            while(pending.Count>0){
+                var clip=pending.Pop();
+                foreach(var layer in clip.Layers)foreach(var key in layer.Keys){
+                    Clip child;
+                    if(!clips.TryGetValue(key.Source,out child))continue;
+                    if(seen.Add(child))pending.Push(child);
+                    if(key.Instance!=null && !targets.ContainsKey(key.Instance))targets.Add(key.Instance,Entries(child));
+                }
+            }
+            // Prefer complete signatures. Some difficulties use only a subset of a
+            // movie's labels. Leave ties on their authored clocks instead of guessing.
+            foreach(bool exact in new[]{true,false})
+                StageChannel.Bind(channels,targets,t=>t.Name,(t,c)=>t.Channel=c,exact);
+        }
+        internal StageCursor Segment(string label,double elapsed){return Segment(root,label,elapsed);}
+        StageCursor Segment(Clip clip,string label,double elapsed){
+            int start;if(!clip.Labels.TryGetValue(label,out start))start=0;
+            int stop=clip.Length,loop=-1;
+            foreach(var kv in clip.Labels){
                 if(kv.Value<=start)continue;
                 if(!kv.Key.EndsWith("_end",StringComparison.Ordinal) && kv.Key!="loopend" &&
                    (kv.Key.StartsWith("loop",StringComparison.Ordinal) || kv.Key.EndsWith("_loop",StringComparison.Ordinal))){
@@ -317,18 +359,18 @@ namespace VoltexScope {
             }
             int tick=(int)Math.Floor(Math.Max(0,elapsed)*Rate+1e-7);
             if(label.StartsWith("loop",StringComparison.Ordinal) || label.EndsWith("_loop",StringComparison.Ordinal))loop=start;
-            return root.Clock.Position(start,tick,root.Length,loop,stop);
+            return clip.Clock.Position(start,tick,clip.Length,loop,stop);
         }
-        internal int Draw(StageImages images,StageCursor cursor,float opacity,int age,float x=540,float y=960,float scale=1){
+        internal int Draw(StageImages images,StageCursor cursor,float opacity,int age,double now,float x=540,float y=960,float scale=1){
             if(opacity<=0)return 0;
             float zoom=1080f/Width*scale;
             var parent=new Matrix{A=zoom,D=zoom,X=x-Width*zoom*.5f,Y=y-Height*zoom*.5f};
             int budget=5500,drawn=0;
-            Paint(images,root,cursor,age,parent,new Tint{R=1,G=1,B=1,A=opacity},0,0,ref budget,ref drawn);
+            Paint(images,root,cursor,age,now,parent,new Tint{R=1,G=1,B=1,A=opacity},0,0,ref budget,ref drawn);
             GL.glBlendFunc(GL.SRC_ALPHA,GL.ONE_MINUS_SRC_ALPHA);GL.glColor4f(1,1,1,1);
             return drawn;
         }
-        void Paint(StageImages images,Clip clip,StageCursor cursor,int age,Matrix parent,Tint color,int mode,int level,ref int budget,ref int drawn){
+        void Paint(StageImages images,Clip clip,StageCursor cursor,int age,double now,Matrix parent,Tint color,int mode,int level,ref int budget,ref int drawn){
             if(level>=24 || budget<=0)return;
             int frame=cursor.Frame;
             int ramp=Math.Max(2,(int)Math.Round(Rate*.083));
@@ -347,9 +389,14 @@ namespace VoltexScope {
                 if(clips.TryGetValue(k.Source,out child)){
                     bool tied=level>0 && child.Length==clip.Length && !child.Clock.HasMarkers && child.Labels.Count==0;
                     int childAge=(k.Born==0?cursor.SharedFrame(age,tied):cursor.ChildAge(k.Born))+layer.Offset;
-                    int loop; if(!child.Labels.TryGetValue("loop",out loop))loop=-1;
-                    var sub=child.Clock.Position(0,childAge,child.Length,loop);
-                    Paint(images,child,sub,childAge,m,tint,blend,level+1,ref budget,ref drawn);
+                    StageCursor sub;StageCue point;
+                    if(k.Instance!=null && k.Instance.Channel!=null && k.Instance.Channel.At(now,out point)){
+                        sub=Segment(child,point.Channel,now-point.Time);
+                    }else{
+                        int loop;if(!child.Labels.TryGetValue("loop",out loop))loop=-1;
+                        sub=child.Clock.Position(0,childAge,child.Length,loop);
+                    }
+                    Paint(images,child,sub,childAge,now,m,tint,blend,level+1,ref budget,ref drawn);
                 }
                 else if(shapes.TryGetValue(k.Source,out mesh)){
                     float cx=(mesh.L+mesh.R)*.5f,cy=(mesh.T+mesh.B)*.5f;

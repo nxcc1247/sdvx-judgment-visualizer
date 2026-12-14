@@ -38,6 +38,23 @@ namespace VoltexScope {
             Check(!GameScene.OverFxChip(new Note{Lane=0,Time=1,End=1.5},notes) && !GameScene.OverFxChip(notes[0],notes),"only BT chips change");
         }
         static void CheckStageContinuity(){
+            var commands=new[]{"i0","i4","i6","i7","bogus"}.Select((value,i)=>new StageCue{
+                Kind="EXMC_LABEL",Channel=value,Value="x00000004",Time=new[]{0,3,7,7,9}[i]
+            }).ToArray();
+            var nested=StageChannel.Read(commands);
+            StageCue sample;
+            Check(nested.Length==1 && nested[0].Points.Length==4 && commands[1].Channel=="i4" &&
+                !nested[0].At(-1,out sample) && nested[0].At(7,out sample) && sample.Channel=="in7" &&
+                nested[0].At(3,out sample) && sample.Channel=="in4","nested VOX steps preserve ties and rewind");
+            var slots=new Dictionary<string,HashSet<string>>{
+                {"left",new HashSet<string>{"in","in4","in6","in7"}},
+                {"right",new HashSet<string>{"in","in4","in6","in7"}}
+            };
+            StageChannel.Bind(nested,slots,s=>s,(s,c)=>{},true);
+            Check(nested[0].Target==null,"ambiguous labels must not select the first instance");
+            slots.Remove("left");
+            StageChannel.Bind(nested,slots,s=>s,(s,c)=>{},true);
+            Check(nested[0].Target=="right","EXMC matches by labels without a song ID");
             var clock=new StageClock();
             clock.Add(10,0);clock.Add(1080,960);clock.Add(4200,4080);
             Check(clock.Position(20,1059,12000).Frame==1079 && clock.Position(20,1060,12000).Frame==960,
@@ -152,7 +169,7 @@ namespace VoltexScope {
                     var stage=StageCatalog.Pack(group.Key);
                     string label=group.Key+" "+song.Id+" "+stage;
                     bool drew=false;
-                    foreach(double time in new[]{Math.Min(12.0,chart.Duration*.25),Math.Min(71.25,chart.Duration*.8)}){
+                    Action<double> draw=time=>{
                         var f=new Frame{Time=time,Tempo=chart.Tempo,Scroll=chart.Scroll,HiSpeed=3,FixedLane=700,
                             PreviewChart=chart,KnobTargets=true,Notes=chart.Visible(time-3,time+3).ToList()};
                         f.ReadInputTrack(chart,false);
@@ -168,6 +185,30 @@ namespace VoltexScope {
                         Check(game.Scene.MovieError==null,label+" "+game.Scene.MovieError);
                         Check(game.Scene.ActorsDrawn==0,label+" stage-only mode started a model");
                         drew|=game.Scene.MovieObjects>0;
+                    };
+                    draw(Math.Min(12.0,chart.Duration*.25));
+                    draw(Math.Min(71.25,chart.Duration*.8));
+                    if(stage!=null && stage.StartsWith("exgate",StringComparison.Ordinal)){
+                        var routes=game.Scene.MovieChannels;
+                        Check(routes!=null && routes.All(c=>c.Target!=null),label+" unmatched subclip");
+                        Console.WriteLine(label+" "+string.Join(" ",routes.OrderBy(c=>c.Address).Select(c=>c.Target)));
+                        if(song.Id==636 && item.Kind=="ULT"){
+                            var expected=new[]{"usr_eff","usr_maingate","usr_gate","usr_window","usr_rasis","usr_rasis_a","usr_rasis_b2"};
+                            Check(routes.OrderBy(c=>c.Address).Select(c=>c.Target).SequenceEqual(expected),label+" nested stage routing");
+                            // Compare the same frame with and without the character entrance.
+                            // Comparing two different times would also pick up changes in the notes.
+                            Func<int[]> sample=()=>Enumerable.Range(0,40).Select(i=>image.GetPixel(111+i%8*4,95+i/8*5).ToArgb()).ToArray();
+                            const double at=71.34783;
+                            draw(at);var shown=sample();draw(93);draw(at);
+                            Check(shown.SequenceEqual(sample()),label+" restore character at chain 2236 after seek");
+                            var original=chart.Stage;
+                            chart.Stage=original.Where(c=>!(c.Kind=="EXMC_LABEL" && c.Value=="x00000004" && c.Channel=="i4")).ToArray();
+                            draw(at);
+                            Check(!shown.SequenceEqual(sample()),label+" character entrance changes the image behind the lane");
+                            chart.Stage=original;
+                            draw(at);
+                            Check(shown.SequenceEqual(sample()),label+" restore after changing cues");
+                        }
                     }
                     if(!drew)missing.Add(label);
                     else{count++;packs.Add(stage);}
