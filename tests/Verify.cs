@@ -1536,6 +1536,16 @@ namespace VoltexScope {
                 string map=ControllerBindings.BindingMap(root);Directory.CreateDirectory(Path.GetDirectoryName(map));File.WriteAllText(map,external);
                 Check(ControllerBindings.FindFile(root)==external,"game B explicit external mapping");
                 Check(ControllerBindings.LauncherConfig(new StringReader("[x] I:launcher: arguments:\n  -cfgpath \"my bind.xml\"\n[next]"),root)==Path.Combine(root,"my bind.xml"),"launcher custom config takes precedence");
+                string parentHome=Path.Combine(dir,"lazy-pack"),contentsRoot=Path.Combine(parentHome,"contents");
+                Directory.CreateDirectory(contentsRoot);
+                Check(GameRecorder.ResolveLogPath(parentHome,contentsRoot)==Path.Combine(parentHome,"log.txt"),"missing log defaults to spice home directory");
+                string parentLog=Path.Combine(parentHome,"log.txt"),contentsLog=Path.Combine(contentsRoot,"log.txt");
+                File.WriteAllText(parentLog,"[2026/12/14 23:39:53] I:launcher: SpiceTools\n");
+                Check(GameRecorder.ResolveLogPath(parentHome,contentsRoot)==parentLog,"finds log.txt in spice parent directory");
+                File.WriteAllText(contentsLog,"stale\n");
+                File.SetLastWriteTimeUtc(contentsLog,DateTime.UtcNow.AddMinutes(-5));
+                File.SetLastWriteTimeUtc(parentLog,DateTime.UtcNow);
+                Check(GameRecorder.ResolveLogPath(parentHome,contentsRoot)==parentLog,"prefers newer log.txt in spice parent directory over stale contents log");
             }finally{Environment.SetEnvironmentVariable("VOLTEX_REPLAY_DIR",old);}
         }
         static void Peer(string password,bool unavailableHid=false){

@@ -68,6 +68,25 @@ namespace VoltexScope {
         [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]
         static extern uint QueryDosDevice(string drive,StringBuilder target,int size);
         struct Opened {public string Path;public long Stamp;}
+        internal static string GameLog(Process game,string root,string fileName="log.txt",bool useFixture=false){
+            string inRoot=Path.Combine(root,fileName);
+            if(useFixture || game==null)return inRoot;
+            string home=null;
+            try{home=Path.GetDirectoryName(game.MainModule.FileName);}
+            catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
+            return ResolveLogPath(home,root,fileName);
+        }
+        internal static string ResolveLogPath(string home,string root,string fileName="log.txt"){
+            string inRoot=Path.Combine(root,fileName);
+            if(string.IsNullOrEmpty(home))return inRoot;
+            string inHome=Path.Combine(home,fileName);
+            if(string.Equals(Path.GetFullPath(inHome),Path.GetFullPath(inRoot),StringComparison.OrdinalIgnoreCase))return inRoot;
+            bool homeExists=File.Exists(inHome),rootExists=File.Exists(inRoot);
+            if(homeExists && !rootExists)return inHome;
+            if(rootExists && !homeExists)return inRoot;
+            if(homeExists && rootExists)return File.GetLastWriteTimeUtc(inHome)>=File.GetLastWriteTimeUtc(inRoot)?inHome:inRoot;
+            return inHome;
+        }
         internal void Watch(Process game,string fixtureRoot=null){
             string root=fixtureRoot??GameRoot(game);
             if(root==null)throw new IOException("运行中的游戏曲库位置已失效。");
@@ -81,10 +100,10 @@ namespace VoltexScope {
             if(QueryDosDevice(volume.Substring(0,2),device,device.Capacity)==0)throw new IOException("无法解析游戏所在的磁盘。");
             string devicePrefix=device.ToString()+"\\";
             var opened=new Queue<Opened>();
-            string gameLog=Path.Combine(root,"log.txt");
+            string gameLog=GameLog(game,root,"log.txt",fixtureRoot!=null);
             bool skipLog=(DateTime.Now-game.StartTime).TotalSeconds>8 || File.GetLastWriteTime(gameLog)<game.StartTime.AddSeconds(-2);
             var tail=new SceneLog(gameLog,skipLog);
-            var providerLog=new SceneLog(Path.Combine(root,"sdvx_accuracy.log"),true);
+            var providerLog=new SceneLog(GameLog(game,root,"sdvx_accuracy.log",fixtureRoot!=null),true);
             Opened latest=new Opened();AutoTake take=null;GameGrades finalGrades=null;
             long end=0,finishAt=0;
             Task<double?> speedProbe=null;string probedPath=null;double? observedSpeed=null;

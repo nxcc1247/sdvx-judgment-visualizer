@@ -102,6 +102,10 @@ namespace VoltexScope {
                     if(!h.IsInvalid)online.Add(d);
                 }
                 bool keys=Enumerable.Range(0,6).All(i=>online.Any(d=>d.Buttons[i]>=0));
+                if(!keys && online.Count==0){
+                    try{var api=new LocalGameApi(game,path);if(api.GameOwnsPort())return "手台将通过本机 SpiceAPI 读取";}
+                    catch(IOException){}catch(XmlException){}catch(UnauthorizedAccessException){}
+                }
                 return "六键"+(keys?"可读":"未就绪")+" / 左旋钮"+(online.Any(d=>d.HasKnob(0))?"已绑定":"未就绪")+
                     " / 右旋钮"+(online.Any(d=>d.HasKnob(1))?"已绑定":"未就绪");
             }catch(Exception e){
