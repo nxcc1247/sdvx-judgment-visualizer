@@ -395,16 +395,19 @@ namespace VoltexScope {
                     Add(a,"bg_all");
                     Add(a,"bg_top","Main");
                     switch(id){
-                        case 41:case 42:case 43:case 44:case 45:case 47:case 48:case 49:case 53:case 54:case 74:case 77:
+                        case 41:case 42:case 43:case 44:case 45:case 47:case 48:case 49:case 53:case 54:case 77:
                             Add(a,"bg_grace","Main",null);
                             if(id==77)Add(a,"bg_red_blue","8THKAC",null,true);
                             break;
                         case 66:Add(a,"bg_hiyuki","Main",null);break;
                         case 67:Add(a,"bg_rasis","Main",null);break;
-                        case 73:case 78:Add(a,"bg_kanade","Main",null);break;
+                        case 73:Add(a,"bg_tama","Main",null);break;
+                        case 74:Add(a,"bg_maxma","Main",null);break;
+                        case 78:Add(a,"bg_kanade","Main",null);break;
                         case 80:Add(a,"bg_inoten","Main",null);break;
+                        case 81:Add(a,"bg_chara","Main",null);break;
                         case 84:Add(a,"bg_rishna","Main",null);break;
-                        case 81:case 87:Add(a,"bg_noisya","Main",null);break;
+                        case 87:Add(a,"bg_noisya","Main",null);break;
                         case 90:case 95:Add(a,"bg_pilica","Main",null);Add(a,"bg_effect","EX2",null,true);break;
                         case 97:Add(a,"bg_haruka_main","HARUKA",null);Add(a,"bg_haruka_1","HARUKA",null);
                             Add(a,"bg_effect_on","HARUKA",null,true);break;

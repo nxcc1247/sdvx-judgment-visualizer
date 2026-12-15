@@ -48,14 +48,14 @@ namespace VoltexScope {
                 case 67:return "kac7th_rasis_s";
                 case 68:return "aprilfool2018";
                 case 69:case 70:case 71:return "0406_twilight";
-                case 73:return "kac8th_kanade_s";
-                case 74:return "kac8th_lefrigh_s";
+                case 73:return "omega18_tama";
+                case 74:return "omega18_maxma";
                 case 72:case 75:case 76:return "0501_stage";
                 case 77:return "kac8th_lefrigh_s";
                 case 78:return "kac8th_kanade_s";
                 case 79:return "diver_basic01";
                 case 80:return "omega_inoten";
-                case 81:return "diver_03_noisya";
+                case 81:return "omega_capsaicin";
                 case 82:return "diver_basic02";
                 case 83:return "kac9th_kureha";
                 case 84:return "diver_02_rishna";
