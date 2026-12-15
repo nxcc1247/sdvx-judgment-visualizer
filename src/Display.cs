@@ -56,10 +56,14 @@ namespace VoltexScope {
         internal int ButtonMaskAt(double at){return ReplayChart!=null?ReplayChart.MaskAt(at):PreviewChart!=null?PreviewChart.PreviewMaskAt(at):Mask;}
         internal PreviewChain PreviewChain {get;set;}
         internal ChainTally? ChainAt(double at){
-            if(Review)return ReplayChart==null?null:ReplayChart.ReplayChain.RecordedChainAt(at);
+            if(Review)return ReplayChart==null?null:ReplayChart.ReplayChain.DisplayChainAt(at);
             if(PreviewChain==null)return null;
             int chain=PreviewChain.At(at);
             return new ChainTally{Chain=chain,MaxChain=chain};
+        }
+        internal ChainTally? ScoreTallyAt(double at){
+            if(Review)return ReplayChart==null?null:ReplayChart.ReplayChain.RecordedChainAt(at);
+            return ChainAt(at);
         }
         public KeySpan[] Presses=new KeySpan[0];
         public KeyAction[] InputEdges=new KeyAction[0];

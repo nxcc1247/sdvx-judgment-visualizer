@@ -734,15 +734,15 @@ namespace VoltexScope {
         }
         void DrawHud(Frame f,HudInfo info,double now,ChainTally? tally){
             Color white=Color.White,soft=Color.FromArgb(210,220,230);
-            bool showChain=tally.HasValue;
-            if(showChain && f.ShowChain){
+            if(tally.HasValue && f.ShowChain){
                 Sprite(Tex(Hud+"font_chain"),W/2,1098,102,22);
                 Counter(tally.Value.Chain,64,Color.FromArgb(240,190,60),W/2,1150,true,true,Color.FromArgb(255,250,200));
             }
             float shift=state.HudOffset(now);
             if(shift<=-560)return;
+            var scoreTally=f.ScoreTallyAt(now);
             GL.glPushMatrix();GL.glTranslatef(0,shift,0);
-            try{DrawHudPanels(f,info,now,tally,showChain,white,soft);}
+            try{DrawHudPanels(f,info,now,scoreTally,scoreTally.HasValue,white,soft);}
             finally{GL.glPopMatrix();}
         }
         void DrawHudPanels(Frame f,HudInfo info,double now,ChainTally? tally,bool showChain,Color white,Color soft){

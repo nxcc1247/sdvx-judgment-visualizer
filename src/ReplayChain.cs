@@ -135,6 +135,7 @@ namespace VoltexScope {
         internal int? ScoreAt(double time){return gameScore && time<firstUnknown?(int?)At(time).Score:null;}
         // Only the uninterrupted prefix of the game's own judgement stream has a known chain.
         internal ChainTally? RecordedChainAt(double time){return gameScore && time<firstUnknown?(ChainTally?)At(time):null;}
+        internal ChainTally? DisplayChainAt(double time){return gameScore?RecordedChainAt(time):times.Length>0?(ChainTally?)At(time):null;}
         internal ChainTally At(double time){
             int lo=0,hi=times.Length;
             while(lo<hi){int mid=lo+(hi-lo)/2;if(times[mid]<=time+1e-7)lo=mid+1;else hi=mid;}
