@@ -614,14 +614,17 @@ namespace VoltexScope {
             Directory.CreateDirectory(folder);Environment.SetEnvironmentVariable("VOLTEX_REPLAY_DIR",root);
             try{
                 var options=SoftwareOptions.Load();Check(options.RecordReplay && !options.OpenWithGame && options.ReplayLimit==0 && !options.UnlimitedFrames &&
-                    options.Volume==50 && options.StageMode==2,"factory software options");
+                    options.Volume==35 && options.StageMode==2,"factory software options");
+                Check(SongAudio.MciVolume(0)==0 && SongAudio.MciVolume(50)==250 && SongAudio.MciVolume(100)==1000 && SongAudio.MciVolume(50,0.75)<250,"perceptual volume curve attenuates mid-range and preview");
+                SongAudio.MasterVolume=28;SongAudio.SaveMasterVolume();
+                Check(SoftwareOptions.Load().Volume==28,"global master volume persists across reloads");
                 foreach(string legacy in new[]{"recordReplay=1","frameLimit=invalid"}){
                     File.WriteAllText(Path.Combine(root,"software-options.txt"),legacy);
                     Check(!SoftwareOptions.Load().UnlimitedFrames,"old and invalid frame settings default to 120");
                 }
                 foreach(string invalid in new[]{"volume=300","volume=-5","volume=x"}){
                     File.WriteAllText(Path.Combine(root,"software-options.txt"),invalid);
-                    Check(SoftwareOptions.Load().Volume==50,"invalid volume falls back to half");
+                    Check(SoftwareOptions.Load().Volume==35,"invalid volume falls back to gentle default");
                 }
                 for(int i=0;i<55;i++)File.WriteAllText(Path.Combine(folder,i.ToString("D3")+".take"),"fixture");
                 LocalTakes.TrimToLimit();Check(LocalTakes.List().Length==55,"unlimited by default");

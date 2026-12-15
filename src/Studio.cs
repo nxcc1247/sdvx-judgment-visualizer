@@ -44,12 +44,19 @@ namespace VoltexScope {
             timingWord=new ChoiceStrip("EARLY / LATE",new[]{"关闭","NEAR 以下","CRIT 以下"}),
             timingMs=new ChoiceStrip("毫秒偏差",new[]{"关闭","NEAR 以下","CRIT 以下","全部"}),
             timingPlace=new ChoiceStrip("偏移位置",new[]{"下方","标准","上方","最上方"}),
-            scorePanel=new ChoiceStrip("右上角计分",new[]{"普通分","EX SCORE"});
+            scorePanel=new ChoiceStrip("右上角计分",new[]{"普通分","EX SCORE"}),
+            constantSpeed=new ChoiceStrip("变速处理",new[]{"跟随变速","固定流速"}),
+            chainDisplay=new ChoiceStrip("连击显示",new[]{"隐藏","显示"});
+        readonly VolumeSlider studioVolume=new VolumeSlider();
+        readonly System.Windows.Forms.Timer studioVolumeSave=new System.Windows.Forms.Timer{Interval=150};
+        bool syncingStudioVolume;
         void ConfigureReplayDisplay(){
-            var choices=new[]{replayLabels,timingWord,timingMs,timingPlace,scorePanel};
+            var choices=new[]{replayLabels,timingWord,timingMs,timingPlace,scorePanel,constantSpeed,chainDisplay};
             string path=Path.Combine(LocalTakes.Root,"replay-display.txt");
             timingWord.SelectedIndex=timingMs.SelectedIndex=(int)TimingRange.Near;
             timingPlace.SelectedIndex=(int)TimingPosition.Standard;
+            constantSpeed.SelectedIndex=0;
+            chainDisplay.SelectedIndex=1;
             try{
                 if(File.Exists(path)){
                     var values=File.ReadAllLines(path);
@@ -707,17 +714,19 @@ namespace VoltexScope {
             }
             if(offscreen && channel==null)return;
             double bpm=chart.Tempo==null?120:chart.Tempo.BpmAt(now);
+            bool fixedScroll=constantSpeed.SelectedIndex==1;
             double hi=(double)speed.Value*100/ReferenceBpm;
-            double lane=hi*(chart.Scroll==null?bpm:chart.Scroll.BpmAt(now));
-            if(fixedRecordedLane>0){hi=fixedRecordedLane/bpm;lane=fixedRecordedLane;}
+            double lane=fixedScroll?(double)speed.Value*100:hi*(chart.Scroll==null?bpm:chart.Scroll.BpmAt(now));
+            if(!fixedScroll && fixedRecordedLane>0){hi=fixedRecordedLane/bpm;lane=fixedRecordedLane;}
             bool review=Reviewing;
             bool game=(review?replayView:previewView).SelectedIndex==1 && gameView!=null && !gameView.Failed;
             var frame=new Frame{Time=now,Stamp=frameStamp,ClockRate=clockRate,Moving=running,Tempo=chart.Tempo,Scroll=chart.Scroll,HiSpeed=hi,Side=(InputSide)inputSide.SelectedIndex,
                 Strict=judgment.SelectedIndex==1,KnobTargets=!chart.Replay && !chart.Estimated,
                 HideReplayLabels=review && replayLabels.SelectedIndex==0,ExScoreMain=review && scorePanel.SelectedIndex==1,
+                ShowChain=chainDisplay.SelectedIndex==1,
                 TimingWord=(TimingRange)timingWord.SelectedIndex,TimingMs=(TimingRange)timingMs.SelectedIndex,
                 TimingPlace=(TimingPosition)timingPlace.SelectedIndex,
-                FixedLane=fixedRecordedLane>0 || chart.Tempo==null?lane:0,Source=mode,
+                FixedLane=fixedScroll || fixedRecordedLane>0 || chart.Tempo==null?lane:0,Source=mode,
                 Knobs=chart.KnobsAt(now),Mask=chart.MaskAt(now),Corner=corner.SelectedIndex,Monitor=monitor.SelectedIndex};
             var visible=chart.Visible(now-Math.Max(1.5,frame.Behind),now+frame.Ahead+.15).Take(4096).ToList();
             if(frame.KnobTargets){

@@ -24,7 +24,10 @@ namespace VoltexScope {
         readonly Timer delay=new Timer{Interval=320},finish=new Timer();
         // The studio's volume: it takes effect at once on every track, and the setting is written once dragging or stepping has paused.
         readonly VolumeSlider volume=new VolumeSlider();
-        readonly Timer volumeSave=new Timer{Interval=600};
+        readonly Timer volumeSave=new Timer{Interval=150};
+        readonly Timer fadeIn=new Timer{Interval=45};
+        int fadeStep;
+        bool syncingVolume;
         readonly SongAudio sample=new SongAudio();
         readonly Dictionary<string,Image> thumbs=new Dictionary<string,Image>();
         readonly Queue<string> thumbOrder=new Queue<string>();
@@ -66,11 +69,22 @@ namespace VoltexScope {
             preview.Click+=delegate{TogglePreview();};play.Click+=delegate{SelectChart();};
             Controls.AddRange(new Control[]{search,kind,level,list,count,status,play,preview,volume,rootButton,importButton,backButton,softwareButton,titleCaption});
             volume.Value=SongAudio.MasterVolume;
+            SongAudio.MasterVolumeChanged+=SyncVolume;
             volume.ValueChanged+=delegate{
+                if(syncingVolume)return;
                 try{SongAudio.MasterVolume=volume.Value;}catch(IOException e){status.Text=e.Message;}
                 volumeSave.Stop();volumeSave.Start();
             };
+            volume.MouseUp+=delegate{if(volumeSave.Enabled)SaveVolume();};
             volumeSave.Tick+=delegate{SaveVolume();};
+            fadeIn.Tick+=delegate{
+                if(!sample.IsOpen){fadeIn.Stop();return;}
+                fadeStep++;
+                const int steps=7;
+                double t=Math.Min(1.0,(double)fadeStep/steps);
+                try{sample.SetGain(0.75*t);}catch(IOException){}
+                if(fadeStep>=steps)fadeIn.Stop();
+            };
             search.TextChanged+=delegate{Filter(true);};kind.SelectedIndexChanged+=delegate{Filter();};level.SelectedIndexChanged+=delegate{Filter();};
             list.SelectedIndexChanged+=delegate{if(!filtering)ShowSong();};list.Activated+=delegate{SelectChart();};
             delay.Tick+=delegate{delay.Stop();StartSample();};finish.Tick+=delegate{StopSample();};
@@ -306,28 +320,35 @@ namespace VoltexScope {
             UiSkin.Text(g,s.Title,UiSkin.Title,28*u,Color.White,textLeft,row.Y+34*u,0,false,FontStyle.Regular,textWidth);
             UiSkin.Text(g,s.Artist,UiSkin.Subtitle,19*u,UiSkin.Muted,textLeft+2*u,row.Y+72*u,0,false,FontStyle.Regular,textWidth);
         }
-        void StopSample(){delay.Stop();finish.Stop();sample.Dispose();preview.Text="试听";preview.On=false;preview.Invalidate();}
+        void SyncVolume(object sender,EventArgs e){
+            if(IsDisposed || volume.Value==SongAudio.MasterVolume)return;
+            syncingVolume=true;
+            try{volume.Value=SongAudio.MasterVolume;}finally{syncingVolume=false;}
+        }
+        void StopSample(){delay.Stop();finish.Stop();fadeIn.Stop();sample.Dispose();preview.Text="试听";preview.On=false;preview.Invalidate();}
         void TogglePreview(){if(sample.IsOpen || delay.Enabled){StopSample();}else StartSample();}
         void StartSample(){
             if(!active || Chart==null)return;
             StopSample();
             try{
                 var clip=Chart.Preview;sample.Open(clip??Chart.Audio);
+                fadeStep=0;sample.SetGain(0.05);
                 double start=clip!=null?0:Math.Min(25,sample.Length*.3);
                 double duration=Math.Min(clip!=null?sample.Length:12,sample.Length-start);
                 sample.Play(start,start+duration);
+                fadeIn.Start();
                 finish.Interval=Math.Max(1,(int)(duration*1000)+150);finish.Start();preview.Text="停止试听";preview.On=true;preview.Invalidate();
             }catch(Exception e){StopSample();status.Text=e.Message;}
         }
         void SaveVolume(){
             volumeSave.Stop();
-            try{var options=SoftwareOptions.Load();options.Volume=volume.Value;options.Save();}
+            try{SongAudio.SaveMasterVolume();}
             catch(IOException e){status.Text="音量未能保存："+e.Message;}
             catch(UnauthorizedAccessException e){status.Text="音量未能保存："+e.Message;}
         }
         void SelectChart(){if(Current!=null && Chart!=null){StopSample();choose(Current,Chart,false);}}
         protected override void Dispose(bool disposing){
-            if(disposing){active=false;generation++;if(scanStop!=null)scanStop.Cancel();retry.Dispose();StopSample();delay.Dispose();finish.Dispose();
+            if(disposing){active=false;generation++;SongAudio.MasterVolumeChanged-=SyncVolume;if(scanStop!=null)scanStop.Cancel();retry.Dispose();StopSample();delay.Dispose();finish.Dispose();fadeIn.Dispose();
                 if(volumeSave.Enabled)SaveVolume();volumeSave.Dispose();
                 if(cover!=null)cover.Dispose();foreach(var image in thumbs.Values)if(image!=null)image.Dispose();layer.Dispose();
                 foreach(var font in ownFonts.Values)font.Dispose();ownFonts.Clear();}

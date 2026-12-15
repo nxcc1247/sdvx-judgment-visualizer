@@ -26,7 +26,7 @@ namespace VoltexScope {
         public long Stamp;
         public double ClockRate=1;
         public bool Moving, Strict, KnobTargets, Review, Perspective;
-        internal bool HideReplayLabels,ExScoreMain=false;
+        internal bool HideReplayLabels,ExScoreMain=false,ShowChain=true;
         internal TimingRange TimingWord=TimingRange.Off,TimingMs=TimingRange.Off;
         internal TimingPosition TimingPlace=TimingPosition.Standard;
         internal Note TimingAt(double now,out bool word,out bool ms){
@@ -586,10 +586,27 @@ namespace VoltexScope {
                 DrawKnobRail(g,left,w,RailRow(lanes,1),knobs.Right,Palette.Pink);
                 DrawKnobText(g,mainClip,bottom+TextTop,knobs);
                 var tally=f.ChainAt(now);
+                if(f.ShowChain && tally.HasValue && tally.Value.Chain>0)DrawRailChain(g,lanes,top,judge,tally.Value.Chain);
                 string status=f.Review && f.HideReplayLabels?"":f.Latest;
-                string chain=tally.HasValue?"CHAIN  "+tally.Value.Chain:"";
+                string chain=f.ShowChain && tally.HasValue?"CHAIN  "+tally.Value.Chain:"";
                 if(tally.HasValue && !f.Review)status="";
                 DrawStatus(g,mainClip,bottom+TextTop+TextRow,chain,status,f.LatestIsNear);
+            }
+        }
+        static void DrawRailChain(Graphics g,RectangleF lanes,float top,float judge,int count){
+            float cy=top+(judge-top)*.40f,cx=lanes.Left+lanes.Width*.5f;
+            float numSize=Math.Max(18f,Math.Min(42f,lanes.Width*.21f));
+            float capSize=Math.Max(9f,numSize*.29f);
+            using(var capFont=new Font("Segoe UI",capSize,FontStyle.Bold))
+            using(var numFont=new Font("Consolas",numSize,FontStyle.Bold))
+            using(var capBrush=new SolidBrush(Color.FromArgb(145,224,236,242)))
+            using(var shadowBrush=new SolidBrush(Color.FromArgb(130,6,10,16)))
+            using(var numBrush=new SolidBrush(Color.FromArgb(195,255,214,96)))
+            using(var fmt=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center}){
+                string digits=count.ToString(CultureInfo.InvariantCulture);
+                g.DrawString("CHAIN",capFont,capBrush,cx,cy-numSize*.62f,fmt);
+                g.DrawString(digits,numFont,shadowBrush,cx+1.5f,cy+1.5f,fmt);
+                g.DrawString(digits,numFont,numBrush,cx,cy,fmt);
             }
         }
         void DrawHeader(Graphics g,RectangleF area,string time,int? score){

@@ -12,8 +12,8 @@ namespace VoltexScope {
     internal sealed class SoftwareOptions {
         internal bool OpenWithGame, RecordReplay=true, UnlimitedFrames;
         internal int ReplayLimit,StageMode=2;
-        // The studio's volume in percent (SongAudio.MasterVolume); half by default, so nothing starts at full volume.
-        internal int Volume=50;
+        // The studio's volume in percent (SongAudio.MasterVolume); gentle by default, so nothing startles the user.
+        internal int Volume=35;
         const string VolumeKey="volume=";
         static string FileName {get{return Path.Combine(LocalTakes.Root,"software-options.txt");}}
         internal static SoftwareOptions Load(){

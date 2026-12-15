@@ -735,7 +735,7 @@ namespace VoltexScope {
         void DrawHud(Frame f,HudInfo info,double now,ChainTally? tally){
             Color white=Color.White,soft=Color.FromArgb(210,220,230);
             bool showChain=tally.HasValue;
-            if(showChain){
+            if(showChain && f.ShowChain){
                 Sprite(Tex(Hud+"font_chain"),W/2,1098,102,22);
                 Counter(tally.Value.Chain,64,Color.FromArgb(240,190,60),W/2,1150,true,true,Color.FromArgb(255,250,200));
             }

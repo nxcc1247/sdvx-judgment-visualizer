@@ -13,16 +13,36 @@ namespace VoltexScope {
         public bool IsOpen {get{return opened;}}
         // The studio's one volume, 0–100 %, for every track it plays: the song select preview and the music of demos and
         // replays. A change reaches the tracks already open at once.
-        static int master=100;
+        static int master=35;
+        double gain=1.0;
         static readonly System.Collections.Generic.HashSet<SongAudio> playing=new System.Collections.Generic.HashSet<SongAudio>();
+        internal static event EventHandler MasterVolumeChanged;
+        internal static int MciVolume(int percent,double scale=1.0){
+            int p=Math.Max(0,Math.Min(100,percent));
+            if(p==0 || scale<=0)return 0;
+            double v=p/100.0;
+            return Math.Max(1,Math.Min(1000,(int)Math.Round(1000.0*v*v*scale)));
+        }
         internal static int MasterVolume {
             get{return master;}
             set{
-                master=Math.Max(0,Math.Min(100,value));
+                int next=Math.Max(0,Math.Min(100,value));
+                bool changed=next!=master;
+                master=next;
                 foreach(var track in new System.Collections.Generic.List<SongAudio>(playing))track.ApplyVolume();
+                if(changed && MasterVolumeChanged!=null)MasterVolumeChanged(null,EventArgs.Empty);
             }
         }
-        void ApplyVolume(){Command("setaudio "+alias+" volume to "+master*10);} // MCI volume runs from 0 to 1000
+        internal static void SaveMasterVolume(){
+            var options=SoftwareOptions.Load();
+            options.Volume=master;
+            options.Save();
+        }
+        internal void SetGain(double scale){
+            gain=Math.Max(0,Math.Min(1.0,scale));
+            if(opened)ApplyVolume();
+        }
+        void ApplyVolume(){Command("setaudio "+alias+" volume to "+MciVolume(master,gain));} // MCI volume runs from 0 to 1000
         [DllImport("winmm.dll",CharSet=CharSet.Unicode)]
         static extern int mciSendString(string command,StringBuilder result,int size,IntPtr callback);
         [DllImport("winmm.dll",CharSet=CharSet.Unicode)]
@@ -55,6 +75,7 @@ namespace VoltexScope {
         }
         public void Open(string file){
             Dispose();
+            gain=1.0;
             if(string.IsNullOrEmpty(file))throw new FileNotFoundException("这份谱面缺少本地音频。");
             try{
                 if(Path.GetExtension(file).Equals(".2dx",StringComparison.OrdinalIgnoreCase)){

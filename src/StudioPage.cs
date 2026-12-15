@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
@@ -19,6 +20,7 @@ namespace VoltexScope {
         readonly FieldLabel judgeLabel=new FieldLabel("判定显示"),sideLabel=new FieldLabel("副轨位置"),replayLabel=new FieldLabel("回放视角"),
             gradeTextLabel=new FieldLabel("主轨判定文字"),timingLabel=new FieldLabel("早晚提示"),msLabel=new FieldLabel("毫秒偏差"),
             placeLabel=new FieldLabel("偏移位置"),scoreLabel=new FieldLabel("右上角计分"),
+            constantSpeedLabel=new FieldLabel("变速处理"),chainLabel=new FieldLabel("连击显示"),
             previewLabel=new FieldLabel("演示视角"),linkNote=new FieldLabel("两项均在进入工作台时生效。");
         readonly InfoRows linkStatus=new InfoRows("当前状态","自动录制","游戏中呼出");
         readonly TimeReadout clockText=new TimeReadout();
@@ -26,7 +28,7 @@ namespace VoltexScope {
         readonly GameButton problemsToggle=new GameButton("问题操作");
         Button libraryButton,takesButton;
         bool gameLinkSettings;
-        readonly GameButton fullButton=new GameButton("全屏");
+        readonly GameButton fullButton=new GameButton("全屏"),exitFullButton=new GameButton("退出全屏 (Esc)");
         bool trackFullscreen;
         Point dragAnchor;PointF? landscapeSide,portraitSide;
         PointF? FloatedSide {
@@ -68,6 +70,8 @@ namespace VoltexScope {
             if(on){openDrawers.Clear();trackHost.BringToFront();ActiveControl=null;}
             foreach(Control c in new Control[]{libraryButton,takesButton,settings,softwareButton,fullButton,play,clockText,statusLine})
                 c.Visible=!on;
+            exitFullButton.Visible=on;
+            if(on)exitFullButton.BringToFront();
             pictureButton.Visible=!on && gameDesk;
             PlaceWindowButtons();LayoutReplay();UpdateView();
         }
@@ -99,10 +103,38 @@ namespace VoltexScope {
         ReviewDigest digest=ReviewDigest.Empty;Chart digestChart;bool digestStrict;
 
 
+        void SyncStudioVolume(object sender,EventArgs e){
+            if(IsDisposed || studioVolume.Value==SongAudio.MasterVolume)return;
+            syncingStudioVolume=true;
+            try{studioVolume.Value=SongAudio.MasterVolume;}finally{syncingStudioVolume=false;}
+        }
+        void SaveStudioVolume(){
+            studioVolumeSave.Stop();
+            try{SongAudio.SaveMasterVolume();}
+            catch(IOException e){message="音量未能保存："+e.Message;}
+            catch(UnauthorizedAccessException e){message="音量未能保存："+e.Message;}
+        }
+
         void BuildReplayPage(){
             problems=new ProblemList(PauseAt);
             StyleButton(fullButton,"全屏",delegate{SetTrackFullscreen(true);});
             fullButton.AccessibleDescription="F11 进入或退出全屏，Esc 退出";
+            StyleButton(exitFullButton,"退出全屏 (Esc)",delegate{SetTrackFullscreen(false);});
+            exitFullButton.Visible=false;
+            studioVolume.Value=SongAudio.MasterVolume;
+            SongAudio.MasterVolumeChanged+=SyncStudioVolume;
+            studioVolume.ValueChanged+=delegate{
+                if(syncingStudioVolume)return;
+                try{SongAudio.MasterVolume=studioVolume.Value;}catch(IOException e){message=e.Message;}
+                studioVolumeSave.Stop();studioVolumeSave.Start();
+            };
+            studioVolume.MouseUp+=delegate{if(studioVolumeSave.Enabled)SaveStudioVolume();};
+            studioVolumeSave.Tick+=delegate{SaveStudioVolume();};
+            Disposed+=delegate{
+                SongAudio.MasterVolumeChanged-=SyncStudioVolume;
+                if(studioVolumeSave.Enabled)SaveStudioVolume();
+                studioVolumeSave.Dispose();
+            };
             gameInputs.MouseDown+=delegate(object sender,MouseEventArgs e){
                 if(e.Button==MouseButtons.Left){dragAnchor=e.Location;gameInputs.Capture=true;}
             };
@@ -117,9 +149,10 @@ namespace VoltexScope {
             };
             gameInputs.MouseUp+=delegate{gameInputs.Capture=false;};
             root.Dock=DockStyle.Fill;Controls.Add(root);
-            root.Controls.AddRange(new Control[]{libraryButton,takesButton,pictureButton,settings,softwareButton,fullButton,trackHost,strip,problemsToggle,play,clockText,seek,statusLine,leftPanel,settingsPanel});
+            root.Controls.AddRange(new Control[]{libraryButton,takesButton,pictureButton,settings,softwareButton,fullButton,exitFullButton,trackHost,strip,problemsToggle,play,clockText,seek,statusLine,leftPanel,settingsPanel});
             leftPanel.Controls.AddRange(new Control[]{summary,checkTitle,eventsButton,problems});
-            settingsPanel.Controls.AddRange(new Control[]{playTitle,speed,speedMode,judgeLabel,judgment,sideLabel,inputSide,replayLabel,replayView,previewLabel,previewView,
+            settingsPanel.Controls.AddRange(new Control[]{playTitle,speed,speedMode,constantSpeedLabel,constantSpeed,chainLabel,chainDisplay,studioVolume,
+                judgeLabel,judgment,sideLabel,inputSide,replayLabel,replayView,previewLabel,previewView,
                 gradeTextLabel,replayLabels,timingLabel,timingWord,msLabel,timingMs,placeLabel,timingPlace,scoreLabel,scorePanel,
                 linkTitle,lockInput,muteGame,linkNote,linkStatus,localTitle,save});
             settingsPanel.AutoScroll=true;Chrome.Dark(settingsPanel,"DarkMode_Explorer");
@@ -148,14 +181,18 @@ namespace VoltexScope {
                 int stageHeight=Math.Max(1,size.Height-barHeight-2*pad);
                 trackHost.SetBounds(0,0,size.Width,stageHeight);
                 seek.SetScale(barScale);seek.SetBounds(inset,stageHeight+pad,size.Width-2*inset,barHeight);
-                seek.BringToFront();LayoutTrackViews();return;
+                int ew=(int)Math.Round(156*barScale),eh=(int)Math.Round(40*barScale),em=(int)Math.Round(16*barScale);
+                exitFullButton.Visible=true;exitFullButton.SetBounds(Math.Max(em,size.Width-ew-em),em,ew,eh);
+                seek.BringToFront();exitFullButton.BringToFront();LayoutTrackViews();return;
             }
+            exitFullButton.Visible=false;
             bool portrait=size.Height>size.Width;
             float k=portrait?Math.Min(size.Width/1080f,size.Height/1920f):Math.Min(size.Width/1920f,size.Height/1080f);
             float W=size.Width/k,H=size.Height/k;
             Func<float,float,float,float,Rectangle> R=(x,y,w,h)=>Rectangle.FromLTRB((int)Math.Round(x*k),(int)Math.Round(y*k),(int)Math.Round((x+w)*k),(int)Math.Round((y+h)*k));
             root.SuspendLayout();
             foreach(var c in new SkinControl[]{summary,strip,problems,checkTitle,playTitle,linkTitle,localTitle,judgeLabel,sideLabel,replayLabel,previewLabel,
+                constantSpeedLabel,constantSpeed,chainLabel,chainDisplay,studioVolume,
                 gradeTextLabel,replayLabels,timingLabel,timingWord,msLabel,timingMs,placeLabel,timingPlace,scoreLabel,scorePanel,
                 linkNote,linkStatus,clockText,statusLine,speed,speedMode,judgment,inputSide,replayView,previewView,corner})c.SetScale(k);
             seek.SetScale(k);
@@ -244,7 +281,7 @@ namespace VoltexScope {
             Func<float,float,float,float,Rectangle> R=(px,py,pw,ph)=>Rectangle.FromLTRB((int)Math.Round((x+px)*k)+scroll.X,(int)Math.Round((y+py)*k)+scroll.Y,
                 (int)Math.Round((x+px+pw)*k)+scroll.X,(int)Math.Round((y+py+ph)*k)+scroll.Y);
             bool review=Reviewing,link=gameLinkSettings;
-            foreach(var c in new Control[]{playTitle,speedMode,speed})c.Visible=!link;
+            foreach(var c in new Control[]{playTitle,speedMode,speed,constantSpeedLabel,constantSpeed,chainLabel,chainDisplay,studioVolume})c.Visible=!link;
             foreach(var c in new Control[]{judgeLabel,judgment,gradeTextLabel,replayLabels,sideLabel,inputSide,replayLabel,replayView,localTitle,save})c.Visible=!link && review;
             bool gameHud=review && layoutGame;
             foreach(var c in new Control[]{timingLabel,timingWord,msLabel,timingMs,placeLabel,timingPlace,scoreLabel,scorePanel})c.Visible=!link && gameHud;
@@ -259,8 +296,11 @@ namespace VoltexScope {
             playTitle.Text=playTitle.AccessibleName=review?"本地回放设置":"谱面演示设置";
             playTitle.Bounds=R(0,0,w,36);
             speedMode.Bounds=R(0,48,w,42);speed.Bounds=R(0,100,w,104);
-            float row=220;
+            float row=216;
+            studioVolume.Bounds=R(0,row,w,48);row+=58;
             var pairs=new List<Control[]>();
+            pairs.Add(new Control[]{constantSpeedLabel,constantSpeed});
+            pairs.Add(new Control[]{chainLabel,chainDisplay});
             if(review){
                 pairs.AddRange(new[]{new Control[]{replayLabel,replayView},new Control[]{sideLabel,inputSide},new Control[]{gradeTextLabel,replayLabels},
                     new Control[]{judgeLabel,judgment}});
