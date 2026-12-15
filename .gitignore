@@ -4,3 +4,4 @@
 tests/fixtures/IX-EXH/
 tests/*.bom.ps1
 __pycache__/
+Live2DCubismCore.dll
